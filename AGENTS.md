@@ -9,6 +9,7 @@ documentation standards apply to every change, whoever writes it.
 |---|---|
 | `make verify` | Run before every commit. It must pass. |
 | `make test` | Unit and integration tests. |
+| `make generate manifests` | Regenerate code and manifests after changing API types or RBAC markers. |
 | `make lint-fix` | Apply formatter and linter fixes. |
 | `make help` | List every target. |
 
@@ -25,6 +26,8 @@ pinned Helm binary the tests need.
 - **No markers for unfinished work** in any file.
 - **API fields ship with their behavior.** Add nothing ahead of the code that
   implements it.
+- **Generated files are never edited by hand.**
+  [docs/development.md](docs/development.md#changing-the-api) lists them.
 - **Sign off commits** with `git commit --signoff`.
 
 ## Layout

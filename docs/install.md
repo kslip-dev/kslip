@@ -1,15 +1,64 @@
 # Install Slipway
 
-Slipway installs with a Helm chart into a namespace of its own.
+Slipway installs with a Helm chart into a namespace of its own, on a cluster
+that runs kagent.
 
 ## Requirements
 
 - A Kubernetes cluster and a kubeconfig with permission to create namespaces,
-  ClusterRoles and ClusterRoleBindings.
+  CustomResourceDefinitions, ClusterRoles and ClusterRoleBindings.
+- [kagent](https://kagent.dev) on that cluster, serving the
+  `api.kagent.dev/v1alpha3` resources and the `kagent.api.v1` Session API, with
+  [Agent Substrate](https://kagent.dev/docs/kagent/concepts/agent-substrate/)
+  as its runtime.
 - Docker, or another tool that builds OCI images.
 - Go, at the version named in `go.mod`.
 
 Helm is installed into `bin/` by the `make` targets that need it.
+
+## Prepare kagent
+
+### Identity
+
+Slipway creates every Session under one identity, and kagent lets only that
+identity send work to those Sessions. Choose how Slipway identifies itself.
+
+**ServiceAccount authentication.** kagent verifies Kubernetes ServiceAccount
+tokens issued for the `kagent-invocation` audience once an authority is
+configured. In the kagent chart values:
+
+```yaml
+config:
+  server:
+    auth:
+      serviceAccount:
+        authority: kubernetes
+```
+
+The Slipway chart mounts a token for that audience by default. Slipway's
+identity in kagent is then its ServiceAccount, `slipway` in the
+`slipway-system` namespace.
+
+**No authentication.** A kagent installation in `insecure` mode accepts the
+identity a caller names. Set the Slipway chart values
+`kagent.auth.userID` to the identity Slipway uses, and
+`kagent.auth.serviceAccountToken` to `false`.
+
+### Session expiration
+
+kagent deletes a Session that has been idle for longer than
+`config.sessions.idleTtl`, which defaults to seven days. A claim whose Session
+expires binds to another one, and the seat's conversation starts empty.
+
+Set the value to match how long a seat's conversation has to survive without
+work. `0s` turns expiration off, and Sessions then live until their claims are
+deleted:
+
+```yaml
+config:
+  sessions:
+    idleTtl: 0s
+```
 
 ## Build the image
 
@@ -30,22 +79,35 @@ make install IMAGE_REPOSITORY=registry.example.com/slipway IMAGE_TAG=1.0.0
 
 This runs `helm upgrade --install` for a release named `slipway` in the
 `slipway-system` namespace, creating the namespace if it is missing. Set
-`RELEASE` and `NAMESPACE` to change either.
+`RELEASE` and `NAMESPACE` to change either. The chart installs the Slipway
+CustomResourceDefinitions with the release.
 
-To pass other chart values, call Helm directly:
+The chart reaches kagent at
+`http://kagent-controller.kagent.svc.cluster.local:8083`, the address of a
+kagent release named `kagent` in the `kagent` namespace. To use another
+address, or to pass other chart values, call Helm directly:
 
 ```sh
 bin/helm upgrade --install slipway charts/slipway \
   --namespace slipway-system --create-namespace \
   --set image.repository=registry.example.com/slipway \
   --set image.tag=1.0.0 \
-  --set controller.replicas=2
+  --set kagent.apiURL=http://kagent-controller.agents.svc.cluster.local:8083
 ```
 
-The [chart README](../charts/slipway/README.md) lists every value.
+Use the full DNS name of the kagent controller Service. The
+[chart README](../charts/slipway/README.md) lists every value.
 
-`make build-installer` renders the same chart into `dist/install.yaml` for
-clusters that are managed without Helm. Create the namespace before applying it.
+Helm installs CustomResourceDefinitions only with a release's first
+installation. When upgrading, apply them first:
+
+```sh
+kubectl apply --server-side -f config/crd/bases
+```
+
+`make build-installer` renders the same chart, with its
+CustomResourceDefinitions, into `dist/install.yaml` for clusters that are
+managed without Helm. Create the namespace before applying it.
 
 ## Check the installation
 
@@ -60,6 +122,17 @@ active one:
 ```sh
 kubectl --namespace slipway-system get lease controller.slipway.dev
 ```
+
+To check that Slipway reaches kagent, create a claim for an Agent that exists
+and watch it bind:
+
+```sh
+kubectl --namespace team-a apply -f config/samples/agentclaim.yaml
+kubectl --namespace team-a get agentclaims --watch
+```
+
+A claim that stays `Pending` reports the reason in its `Bound` condition.
+[AgentClaim](concepts/agentclaim.md#conditions) lists the reasons.
 
 ## Metrics
 
@@ -82,6 +155,16 @@ Set `controller.metrics.enabled=false` to turn the endpoint off.
 
 ## Uninstall
 
+Delete every AgentClaim first, so that Slipway deletes their Sessions while it
+is still running:
+
 ```sh
+kubectl delete agentclaims --all --all-namespaces
 make uninstall
+```
+
+Helm leaves the CustomResourceDefinitions in place. Remove them with:
+
+```sh
+kubectl delete -f config/crd/bases
 ```

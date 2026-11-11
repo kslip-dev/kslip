@@ -1,20 +1,41 @@
 # Slipway
 
 Slipway is a Kubernetes control plane for teams of AI agents that build software
-together.
+together. It runs on [kagent](https://kagent.dev) and Agent Substrate.
+
+kagent defines an agent as a Kubernetes resource and runs each conversation
+with it as a Session, which is not a Kubernetes resource. Slipway adds the
+resources a team of agents needs on top.
+
+## Resources
+
+| Kind | Purpose |
+|---|---|
+| [`AgentClaim`](docs/concepts/agentclaim.md) | A durable seat for one kagent Agent. It binds to a Session and stays bound as Sessions are lost or outdated. |
+
+```yaml
+apiVersion: slipway.dev/v1alpha1
+kind: AgentClaim
+metadata:
+  name: builder
+spec:
+  agentRef:
+    name: builder
+```
 
 ## Components
 
 | Component | Purpose |
 |---|---|
-| `slipway-controller` | The controller manager. It elects one active replica, serves liveness and readiness probes, and serves metrics to authenticated callers. |
+| `slipway-controller` | The controller manager. It reconciles the resources above against kagent. |
 | `charts/slipway` | The Helm chart that installs Slipway. |
 
 ## Documentation
 
 - [Install Slipway](docs/install.md)
+- [Concepts](docs/README.md#concepts)
+- [Architecture](docs/README.md#architecture)
 - [Develop Slipway](docs/development.md)
-- [Chart values](charts/slipway/README.md)
 
 ## Community
 

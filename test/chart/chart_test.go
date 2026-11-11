@@ -133,6 +133,10 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 		"metrics disabled":         {"controller.metrics.enabled=false"},
 		"leader election disabled": {"controller.leaderElection=false"},
 		"existing service account": {"serviceAccount.create=false", "serviceAccount.name=existing"},
+		"kagent without authentication": {
+			"kagent.auth.serviceAccountToken=false",
+			"kagent.auth.userID=slipway@example.com",
+		},
 		"scheduling and metadata": {
 			"controller.replicas=2",
 			"controller.nodeSelector.zone=a",
@@ -168,19 +172,97 @@ func TestDefaultRendering(t *testing.T) {
 		"--health-probe-bind-address=:8081",
 		"--leader-elect",
 		"--metrics-bind-address=:8443",
+		"--kagent-api-url=http://kagent-controller.kagent.svc.cluster.local:8083",
+		"--kagent-token-file=/var/run/secrets/slipway.dev/kagent/token",
+		"--session-resync-period=1m",
 	))
 
 	for kind, name := range map[string]string{
-		"ServiceAccount":     "slipway",
-		"Role":               "slipway-leader-election",
-		"RoleBinding":        "slipway-leader-election",
-		"ClusterRoleBinding": "slipway-metrics-auth",
-		"Service":            "slipway-controller-metrics",
+		"ServiceAccount": "slipway",
+		"Role":           "slipway-leader-election",
+		"RoleBinding":    "slipway-leader-election",
+		"Service":        "slipway-controller-metrics",
 	} {
 		g.Expect(find(objects, kind, name)).NotTo(BeNil(), "%s %s", kind, name)
 	}
-	g.Expect(find(objects, "ClusterRole", "slipway-metrics-auth")).NotTo(BeNil())
+	for _, name := range []string{"slipway-controller", "slipway-metrics-auth"} {
+		g.Expect(find(objects, "ClusterRole", name)).NotTo(BeNil(), name)
+		g.Expect(find(objects, "ClusterRoleBinding", name)).NotTo(BeNil(), name)
+	}
 	g.Expect(find(objects, "ClusterRole", "slipway-metrics-reader")).NotTo(BeNil())
+}
+
+func TestControllerRoleCarriesTheGeneratedRules(t *testing.T) {
+	g := NewWithT(t)
+	generated, err := os.ReadFile("../../config/rbac/role.yaml")
+	g.Expect(err).NotTo(HaveOccurred())
+	source := &unstructured.Unstructured{}
+	g.Expect(yaml.Unmarshal(generated, &source.Object)).To(Succeed())
+	want, found, err := unstructured.NestedSlice(source.Object, "rules")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(want).NotTo(BeEmpty())
+
+	role := find(render(t), "ClusterRole", "slipway-controller")
+	g.Expect(role).NotTo(BeNil())
+	got, _, err := unstructured.NestedSlice(role.Object, "rules")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(got).To(Equal(want))
+}
+
+func TestServiceAccountTokenForKagent(t *testing.T) {
+	g := NewWithT(t)
+	deployment := find(render(t), "Deployment", "slipway-controller")
+	g.Expect(deployment).NotTo(BeNil())
+
+	volumes, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(volumes).To(HaveLen(1))
+	sources, _, err := unstructured.NestedSlice(volumes[0].(map[string]any), "projected", "sources")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(sources).To(HaveLen(1))
+	token := sources[0].(map[string]any)["serviceAccountToken"].(map[string]any)
+	g.Expect(token["audience"]).To(Equal("kagent-invocation"), "kagent verifies tokens issued for this audience")
+	g.Expect(token["path"]).To(Equal("token"))
+
+	mounts := controllerContainer(g, render(t))["volumeMounts"].([]any)
+	g.Expect(mounts).To(HaveLen(1))
+	g.Expect(mounts[0].(map[string]any)["mountPath"]).To(Equal("/var/run/secrets/slipway.dev/kagent"))
+}
+
+func TestKagentWithoutAuthentication(t *testing.T) {
+	g := NewWithT(t)
+	objects := render(t,
+		"kagent.apiURL=http://kagent.example.svc.cluster.local:8083",
+		"kagent.auth.serviceAccountToken=false",
+		"kagent.auth.userID=slipway@example.com",
+		"controller.sessionResyncPeriod=15s",
+	)
+
+	container := controllerContainer(g, objects)
+	g.Expect(container["args"]).To(ContainElements(
+		"--kagent-api-url=http://kagent.example.svc.cluster.local:8083",
+		"--kagent-user-id=slipway@example.com",
+		"--session-resync-period=15s",
+	))
+	g.Expect(container["args"]).NotTo(ContainElement(ContainSubstring("--kagent-token-file")))
+	g.Expect(container).NotTo(HaveKey("volumeMounts"))
+
+	deployment := find(objects, "Deployment", "slipway-controller")
+	_, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeFalse())
+}
+
+func TestKagentEndpointIsRequired(t *testing.T) {
+	g := NewWithT(t)
+	helm := os.Getenv("HELM")
+	if helm == "" {
+		helm = "helm"
+	}
+	output, err := exec.Command(helm, "template", release, chartPath, "--set", "kagent.apiURL=").CombinedOutput()
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(string(output)).To(ContainSubstring("kagent.apiURL is required"))
 }
 
 func TestImageOverride(t *testing.T) {

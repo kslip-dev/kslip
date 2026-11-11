@@ -16,7 +16,12 @@ limitations under the License.
 
 package app
 
-import "flag"
+import (
+	"flag"
+	"time"
+
+	"github.com/tflynn3/slipway/internal/kagent"
+)
 
 // Options configures the controller manager.
 type Options struct {
@@ -39,6 +44,16 @@ type Options struct {
 	LeaderElectionNamespace string
 	// EnableHTTP2 allows HTTP/2 on the metrics endpoint.
 	EnableHTTP2 bool
+
+	// Kagent locates the kagent control plane and identifies Slipway to it.
+	Kagent kagent.Config
+	// SessionResyncPeriod is how often the Session of each AgentClaim is read
+	// again.
+	SessionResyncPeriod time.Duration
+
+	// skipNameValidation lets one process build several managers, which tests
+	// do and the binary does not.
+	skipNameValidation bool
 }
 
 // NewOptions returns Options holding the default value of every setting.
@@ -47,6 +62,7 @@ func NewOptions() Options {
 		MetricsBindAddress:     "0",
 		MetricsSecure:          true,
 		HealthProbeBindAddress: ":8081",
+		SessionResyncPeriod:    time.Minute,
 	}
 }
 
@@ -67,4 +83,12 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"Namespace holding the leader election Lease. Defaults to the namespace the manager runs in.")
 	fs.BoolVar(&o.EnableHTTP2, "enable-http2", o.EnableHTTP2,
 		"Allow HTTP/2 on the metrics endpoint.")
+	fs.StringVar(&o.Kagent.APIURL, "kagent-api-url", o.Kagent.APIURL,
+		"The kagent API endpoint, as a scheme and authority: http://kagent-controller.kagent.svc.cluster.local:8083. Required.")
+	fs.StringVar(&o.Kagent.TokenFile, "kagent-token-file", o.Kagent.TokenFile,
+		"File holding the bearer token sent to kagent: a ServiceAccount token issued for the kagent-invocation audience.")
+	fs.StringVar(&o.Kagent.UserID, "kagent-user-id", o.Kagent.UserID,
+		"Identity sent to a kagent installation that runs without authentication.")
+	fs.DurationVar(&o.SessionResyncPeriod, "session-resync-period", o.SessionResyncPeriod,
+		"How often the Session of each AgentClaim is read again.")
 }

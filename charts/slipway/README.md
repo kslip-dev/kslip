@@ -1,8 +1,10 @@
 # Slipway Helm chart
 
-Installs the Slipway controller manager.
+Installs the Slipway controller manager and the Slipway
+CustomResourceDefinitions.
 
-See the [installation guide](../../docs/install.md) for the full procedure.
+See the [installation guide](../../docs/install.md) for the full procedure,
+including how to prepare kagent.
 
 ## Values
 
@@ -17,7 +19,11 @@ See the [installation guide](../../docs/install.md) for the full procedure.
 | `serviceAccount.create` | `true` | Create the ServiceAccount the workloads run as. |
 | `serviceAccount.name` | resource name prefix | Name of the ServiceAccount. |
 | `serviceAccount.annotations` | `{}` | Annotations on the ServiceAccount. |
+| `kagent.apiURL` | `http://kagent-controller.kagent.svc.cluster.local:8083` | URL of the kagent API, as a scheme and authority. Required. |
+| `kagent.auth.serviceAccountToken` | `true` | Present a ServiceAccount token issued for the `kagent-invocation` audience. |
+| `kagent.auth.userID` | `""` | Identity presented to a kagent installation that runs without authentication. |
 | `controller.replicas` | `1` | Number of controller manager replicas. One replica is active at a time. |
+| `controller.sessionResyncPeriod` | `1m` | How often the Session of each AgentClaim is read again. |
 | `controller.leaderElection` | `true` | Elect the active replica through a Lease in the release namespace. |
 | `controller.metrics.enabled` | `true` | Serve authenticated metrics over HTTPS. |
 | `controller.metrics.port` | `8443` | Port of the metrics endpoint. |
@@ -30,3 +36,9 @@ See the [installation guide](../../docs/install.md) for the full procedure.
 | `controller.affinity` | `{}` | Affinity for the controller manager Pods. |
 
 Run more than one replica only with `controller.leaderElection` enabled.
+
+## CustomResourceDefinitions
+
+The chart carries the CustomResourceDefinitions in its `crds/` directory. Helm
+installs them with the release's first installation and leaves them untouched
+on upgrade and uninstall.

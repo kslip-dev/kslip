@@ -27,6 +27,23 @@ help: ## Display this help.
 
 ##@ Development
 
+.PHONY: generate
+generate: controller-gen ## Generate DeepCopy implementations for the API types.
+	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
+
+.PHONY: manifests
+manifests: controller-gen ## Generate the CRDs and the controller's RBAC rules, and copy them into the chart.
+	"$(CONTROLLER_GEN)" crd rbac:roleName=slipway-controller paths="./api/...;./internal/..." \
+		output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
+	mkdir -p charts/slipway/crds charts/slipway/files
+	cp config/crd/bases/*.yaml charts/slipway/crds/
+	cp config/rbac/role.yaml charts/slipway/files/controller-role.yaml
+
+.PHONY: kagent-crds
+kagent-crds: controller-gen ## Generate the kagent CRDs the integration tests install, from the kagent version in go.mod.
+	"$(CONTROLLER_GEN)" crd paths="github.com/kagent-dev/kagent/go/api/v1alpha3" \
+		output:crd:artifacts:config="$(KAGENT_CRDS)"
+
 .PHONY: fmt
 fmt: golangci-lint ## Format Go code.
 	"$(GOLANGCI_LINT)" fmt
@@ -45,14 +62,19 @@ TEST_PACKAGES ?= ./...
 TEST_ARGS ?=
 
 .PHONY: test
-test: setup-envtest helm ## Run unit and integration tests.
+test: setup-envtest helm kagent-crds ## Run unit and integration tests.
 	KUBEBUILDER_ASSETS="$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
+	KAGENT_CRDS="$(KAGENT_CRDS)" \
 	HELM="$(HELM)" \
 	go test $(TEST_PACKAGES) -coverprofile cover.out $(TEST_ARGS)
 
 .PHONY: verify-mod
 verify-mod: ## Check that go.mod and go.sum are tidy.
 	go mod tidy -diff
+
+.PHONY: verify-generated
+verify-generated: controller-gen ## Check that generated code, CRDs, RBAC rules and their chart copies are current.
+	hack/verify-generated.sh
 
 .PHONY: verify-docs
 verify-docs: ## Check documentation against the documentation standards.
@@ -63,7 +85,7 @@ verify-chart: helm ## Lint the Helm chart.
 	"$(HELM)" lint --strict charts/slipway
 
 .PHONY: verify
-verify: lint verify-mod verify-docs verify-chart test ## Run every check a change must pass.
+verify: lint verify-mod verify-generated verify-docs verify-chart test ## Run every check a change must pass.
 
 ##@ Build
 
@@ -71,9 +93,12 @@ verify: lint verify-mod verify-docs verify-chart test ## Run every check a chang
 build: ## Build the binaries into bin/.
 	go build -o bin/slipway-controller ./cmd/controller
 
+# Arguments `make run` passes to the controller manager.
+ARGS ?=
+
 .PHONY: run
 run: ## Run the controller manager against the cluster in the current kubeconfig.
-	go run ./cmd/controller
+	go run ./cmd/controller $(ARGS)
 
 .PHONY: docker-build
 docker-build: ## Build the image for the local platform.
@@ -90,7 +115,7 @@ docker-buildx: ## Build the image for every platform in PLATFORMS and push it.
 .PHONY: build-installer
 build-installer: helm ## Render the chart into dist/install.yaml.
 	mkdir -p dist
-	"$(HELM)" template $(RELEASE) charts/slipway --namespace $(NAMESPACE) \
+	"$(HELM)" template $(RELEASE) charts/slipway --namespace $(NAMESPACE) --include-crds \
 		--set image.repository=$(IMAGE_REPOSITORY) --set image.tag=$(IMAGE_TAG) > dist/install.yaml
 
 ##@ Deployment
@@ -112,10 +137,15 @@ $(LOCALBIN):
 	mkdir -p "$(LOCALBIN)"
 
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
+CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 HELM ?= $(LOCALBIN)/helm
 
+# Where the kagent CRDs used by the integration tests are generated.
+KAGENT_CRDS ?= $(LOCALBIN)/crds/kagent
+
 GOLANGCI_LINT_VERSION ?= v2.15.0
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v3.22.1
 # setup-envtest tracks the controller-runtime release in go.mod, and the test
 # control plane tracks the Kubernetes minor version of k8s.io/api.
@@ -126,6 +156,11 @@ ENVTEST_K8S_VERSION ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | sed -E 
 golangci-lint: $(GOLANGCI_LINT) ## Install golangci-lint into bin/.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: controller-gen
+controller-gen: $(CONTROLLER_GEN) ## Install controller-gen into bin/.
+$(CONTROLLER_GEN): $(LOCALBIN)
+	$(call go-install-tool,$(CONTROLLER_GEN),sigs.k8s.io/controller-tools/cmd/controller-gen,$(CONTROLLER_TOOLS_VERSION))
 
 .PHONY: envtest
 envtest: $(ENVTEST) ## Install setup-envtest into bin/.

@@ -1,10 +1,24 @@
 # Slipway documentation
 
+## Guides
+
 | Document | Covers |
 |---|---|
-| [Install](install.md) | Building the image, installing the chart, reading metrics, uninstalling. |
-| [Development](development.md) | Repository layout, building, testing, and the checks a change must pass. |
+| [Install](install.md) | Preparing kagent, building the image, installing the chart, reading metrics, uninstalling. |
+| [Development](development.md) | Repository layout, changing the API, testing, and the checks a change must pass. |
 | [Chart values](../charts/slipway/README.md) | Every setting the Helm chart accepts. |
+
+## Concepts
+
+| Document | Covers |
+|---|---|
+| [AgentClaim](concepts/agentclaim.md) | A durable seat for one kagent Agent: its fields, conditions and lifecycle. |
+
+## Architecture
+
+| Document | Covers |
+|---|---|
+| [Binding](architecture/binding.md) | How the controller keeps a claim bound to a kagent Session. |
 
 The standards these documents follow are in
 [CONTRIBUTING.md](../CONTRIBUTING.md#documentation-standards).

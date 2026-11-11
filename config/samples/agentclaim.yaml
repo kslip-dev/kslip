@@ -1,0 +1,12 @@
+# A seat for the kagent Agent named builder, in the same namespace. The claim
+# binds to a kagent Session and stays bound as Sessions are replaced.
+apiVersion: slipway.dev/v1alpha1
+kind: AgentClaim
+metadata:
+  name: builder
+spec:
+  agentRef:
+    name: builder
+  # Always follows the Agent to each revision it compiles. OnLoss keeps the seat
+  # on the revision its Session pins.
+  rebindPolicy: Always

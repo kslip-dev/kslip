@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package app_test
+package app
 
 import (
 	"context"
@@ -34,10 +34,10 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"github.com/tflynn3/slipway/cmd/controller/app"
+	"github.com/tflynn3/slipway/internal/kagent"
+	"github.com/tflynn3/slipway/internal/testenv"
 )
 
 var cfg *rest.Config
@@ -45,15 +45,15 @@ var cfg *rest.Config
 func TestMain(m *testing.M) {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 
-	env := &envtest.Environment{}
+	var stop func() error
 	var err error
-	cfg, err = env.Start()
+	cfg, stop, err = testenv.Start()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "start test control plane (run through `make test`): %v\n", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 	code := m.Run()
-	if err := env.Stop(); err != nil {
+	if err := stop(); err != nil {
 		fmt.Fprintf(os.Stderr, "stop test control plane: %v\n", err)
 		os.Exit(1)
 	}
@@ -74,11 +74,21 @@ func freeAddress(t *testing.T) string {
 	return address
 }
 
+// testOptions returns the default options, adjusted so several managers can
+// run in one process and none reaches a kagent control plane.
+func testOptions() Options {
+	opts := NewOptions()
+	opts.HealthProbeBindAddress = "0"
+	opts.Kagent.APIURL = "http://127.0.0.1:1"
+	opts.skipNameValidation = true
+	return opts
+}
+
 // start runs a manager built from opts and returns a function that stops it
 // and reports the error it exited with.
-func start(t *testing.T, opts app.Options) (stop func() error) {
+func start(t *testing.T, opts Options) (stop func() error) {
 	t.Helper()
-	mgr, err := app.NewManager(cfg, opts)
+	mgr, err := NewManager(cfg, opts)
 	if err != nil {
 		t.Fatalf("create manager: %v", err)
 	}
@@ -117,7 +127,7 @@ func status(g Gomega, httpClient *http.Client, url string) int {
 
 func TestManagerServesProbes(t *testing.T) {
 	g := NewWithT(t)
-	opts := app.NewOptions()
+	opts := testOptions()
 	opts.HealthProbeBindAddress = freeAddress(t)
 	start(t, opts)
 
@@ -130,8 +140,7 @@ func TestManagerServesProbes(t *testing.T) {
 
 func TestManagerRejectsUnauthenticatedMetricsRequests(t *testing.T) {
 	g := NewWithT(t)
-	opts := app.NewOptions()
-	opts.HealthProbeBindAddress = "0"
+	opts := testOptions()
 	opts.MetricsBindAddress = freeAddress(t)
 	start(t, opts)
 
@@ -146,8 +155,7 @@ func TestManagerRejectsUnauthenticatedMetricsRequests(t *testing.T) {
 
 func TestManagerServesMetricsWithoutAuthenticationWhenInsecure(t *testing.T) {
 	g := NewWithT(t)
-	opts := app.NewOptions()
-	opts.HealthProbeBindAddress = "0"
+	opts := testOptions()
 	opts.MetricsBindAddress = freeAddress(t)
 	opts.MetricsSecure = false
 	start(t, opts)
@@ -159,15 +167,14 @@ func TestManagerServesMetricsWithoutAuthenticationWhenInsecure(t *testing.T) {
 
 func TestManagerHoldsAndReleasesLeaderLease(t *testing.T) {
 	g := NewWithT(t)
-	opts := app.NewOptions()
-	opts.HealthProbeBindAddress = "0"
+	opts := testOptions()
 	opts.LeaderElect = true
 	opts.LeaderElectionNamespace = "default"
 	stop := start(t, opts)
 
 	kube, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	g.Expect(err).NotTo(HaveOccurred())
-	key := types.NamespacedName{Namespace: opts.LeaderElectionNamespace, Name: app.LeaderElectionID}
+	key := types.NamespacedName{Namespace: opts.LeaderElectionNamespace, Name: LeaderElectionID}
 	holder := func(g Gomega) string {
 		lease := &coordinationv1.Lease{}
 		g.Expect(kube.Get(context.Background(), key, lease)).To(Succeed())
@@ -185,17 +192,18 @@ func TestManagerHoldsAndReleasesLeaderLease(t *testing.T) {
 func TestOptionsFlags(t *testing.T) {
 	g := NewWithT(t)
 
-	defaults := app.NewOptions()
+	defaults := NewOptions()
 	fs := flag.NewFlagSet("defaults", flag.ContinueOnError)
 	defaults.AddFlags(fs)
 	g.Expect(fs.Parse(nil)).To(Succeed())
-	g.Expect(defaults).To(Equal(app.Options{
+	g.Expect(defaults).To(Equal(Options{
 		MetricsBindAddress:     "0",
 		MetricsSecure:          true,
 		HealthProbeBindAddress: ":8081",
+		SessionResyncPeriod:    time.Minute,
 	}))
 
-	parsed := app.NewOptions()
+	parsed := NewOptions()
 	fs = flag.NewFlagSet("parsed", flag.ContinueOnError)
 	parsed.AddFlags(fs)
 	g.Expect(fs.Parse([]string{
@@ -206,8 +214,12 @@ func TestOptionsFlags(t *testing.T) {
 		"--leader-elect",
 		"--leader-election-namespace=slipway-system",
 		"--enable-http2",
+		"--kagent-api-url=http://kagent-controller.kagent.svc.cluster.local:8083",
+		"--kagent-token-file=/var/run/secrets/slipway.dev/kagent/token",
+		"--kagent-user-id=slipway@example.com",
+		"--session-resync-period=30s",
 	})).To(Succeed())
-	g.Expect(parsed).To(Equal(app.Options{
+	g.Expect(parsed).To(Equal(Options{
 		MetricsBindAddress:      ":8443",
 		MetricsSecure:           false,
 		MetricsCertDir:          "/certs",
@@ -215,5 +227,27 @@ func TestOptionsFlags(t *testing.T) {
 		LeaderElect:             true,
 		LeaderElectionNamespace: "slipway-system",
 		EnableHTTP2:             true,
+		Kagent: kagent.Config{
+			APIURL:    "http://kagent-controller.kagent.svc.cluster.local:8083",
+			TokenFile: "/var/run/secrets/slipway.dev/kagent/token",
+			UserID:    "slipway@example.com",
+		},
+		SessionResyncPeriod: 30 * time.Second,
 	}))
+}
+
+func TestManagerRequiresAKagentEndpoint(t *testing.T) {
+	g := NewWithT(t)
+	opts := testOptions()
+	opts.Kagent.APIURL = ""
+	_, err := NewManager(cfg, opts)
+	g.Expect(err).To(MatchError(ContainSubstring("kagent API URL is required")))
+}
+
+func TestManagerRequiresAPositiveResyncPeriod(t *testing.T) {
+	g := NewWithT(t)
+	opts := testOptions()
+	opts.SessionResyncPeriod = 0
+	_, err := NewManager(cfg, opts)
+	g.Expect(err).To(MatchError(ContainSubstring("session resync period must be positive")))
 }
