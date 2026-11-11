@@ -1,0 +1,22 @@
+# Build output and locally installed tools
+/bin/
+/dist/
+
+# Test output
+*.test
+*.out
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Kubeconfig files can hold credentials
+*.kubeconfig

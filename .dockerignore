@@ -1,0 +1,8 @@
+# Send only Go sources and module files to the builder.
+**
+
+!**/*.go
+**/*_test.go
+
+!go.mod
+!go.sum

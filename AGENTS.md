@@ -1,0 +1,33 @@
+# Guide for AI agents working on Slipway
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Its change standards and
+documentation standards apply to every change, whoever writes it.
+
+## Commands
+
+| Command | Use |
+|---|---|
+| `make verify` | Run before every commit. It must pass. |
+| `make test` | Unit and integration tests. |
+| `make lint-fix` | Apply formatter and linter fixes. |
+| `make help` | List every target. |
+
+Run tests through `make`, which supplies the local API server binaries and the
+pinned Helm binary the tests need.
+
+## Rules
+
+- **Complete changes.** A commit carries code, tests, documentation and chart
+  updates together, and leaves the project finished for the scope it covers.
+- **Documentation describes the system as it is.** Present tense, behavior that
+  exists, no dates, status or plans. `make verify-docs` enforces this for
+  Markdown files and API type comments.
+- **No markers for unfinished work** in any file.
+- **API fields ship with their behavior.** Add nothing ahead of the code that
+  implements it.
+- **Sign off commits** with `git commit --signoff`.
+
+## Layout
+
+[docs/development.md](docs/development.md) describes the repository layout and
+the tests.

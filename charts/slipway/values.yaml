@@ -1,0 +1,46 @@
+# Overrides the chart name in resource names.
+nameOverride: ""
+# Overrides the full resource name prefix.
+fullnameOverride: ""
+
+image:
+  # Image repository holding the Slipway binaries.
+  repository: slipway
+  # Image tag. Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Secrets used to pull the image.
+imagePullSecrets: []
+
+serviceAccount:
+  # Create the ServiceAccount the Slipway workloads run as.
+  create: true
+  # Name of the ServiceAccount. Defaults to the full resource name prefix.
+  name: ""
+  annotations: {}
+
+controller:
+  # Number of controller manager replicas. One replica is active at a time.
+  replicas: 1
+  # Elect the active replica through a Lease in the release namespace.
+  leaderElection: true
+  metrics:
+    # Serve metrics over HTTPS, restricted to callers the Kubernetes API server
+    # authenticates and authorizes for GET on /metrics.
+    enabled: true
+    port: 8443
+  # Additional command-line arguments for the controller manager.
+  extraArgs: []
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 10m
+      memory: 64Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
