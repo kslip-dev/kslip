@@ -1,0 +1,13 @@
+# kagent chart values for the end-to-end cluster.
+config:
+  server:
+    auth:
+      # Slipway identifies itself with its ServiceAccount token.
+      serviceAccount:
+        authority: kubernetes
+
+# The tests use neither the dashboard nor the built-in tool server.
+ui:
+  replicas: 0
+kagent-tools:
+  enabled: false

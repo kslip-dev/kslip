@@ -10,6 +10,7 @@ documentation standards apply to every change, whoever writes it.
 | `make verify` | Run before every commit. It must pass. |
 | `make test` | Unit and integration tests. |
 | `make generate manifests` | Regenerate code and manifests after changing API types or RBAC markers. |
+| `make e2e-up`, `make test-e2e` | Create a kind cluster with kagent and Slipway, and run the end-to-end tests in it. |
 | `make lint-fix` | Apply formatter and linter fixes. |
 | `make help` | List every target. |
 

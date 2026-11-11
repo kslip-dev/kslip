@@ -21,7 +21,8 @@ rewrite in review.
 2. Set up your environment as described in [docs/development.md](docs/development.md).
 3. Make the change, following the standards below.
 4. Run `make verify` until it passes.
-5. Open a pull request and fill in the template.
+5. Open a pull request and fill in the template. Continuous integration runs
+   `make verify` and the end-to-end tests on it.
 
 A maintainer reviews every pull request. Changes merge once a maintainer
 approves and the checks pass. [GOVERNANCE.md](GOVERNANCE.md) describes how
