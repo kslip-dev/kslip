@@ -129,6 +129,34 @@ install: helm ## Install or upgrade the chart in the cluster in the current kube
 uninstall: helm ## Remove the chart from the cluster in the current kubeconfig.
 	"$(HELM)" uninstall $(RELEASE) --namespace $(NAMESPACE)
 
+##@ End-to-end
+
+# The kind cluster the end-to-end tests run in, its kubeconfig, and the image
+# built for it.
+KIND_CLUSTER ?= slipway-e2e
+KIND_NODE_IMAGE ?= kindest/node:v1.35.0
+E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
+E2E_IMG ?= slipway:e2e
+
+.PHONY: e2e-up
+e2e-up: kind helm kagent-cli ## Create the end-to-end cluster and install kagent, Agent Substrate and Slipway into it.
+	KIND="$(KIND)" HELM="$(HELM)" KAGENT="$(KAGENT)" CONTAINER_TOOL="$(CONTAINER_TOOL)" \
+	KIND_CLUSTER="$(KIND_CLUSTER)" KIND_NODE_IMAGE="$(KIND_NODE_IMAGE)" \
+	KUBECONFIG="$(E2E_KUBECONFIG)" IMG="$(E2E_IMG)" \
+	hack/e2e/up.sh
+
+.PHONY: test-e2e
+test-e2e: ## Run the end-to-end tests against the cluster e2e-up created.
+	KUBECONFIG="$(E2E_KUBECONFIG)" go test -tags e2e ./test/e2e/... -count=1 -timeout 45m -v
+
+.PHONY: e2e-diagnose
+e2e-diagnose: ## Print the state of the end-to-end cluster.
+	KUBECONFIG="$(E2E_KUBECONFIG)" hack/e2e/diagnose.sh
+
+.PHONY: e2e-down
+e2e-down: kind ## Delete the end-to-end cluster.
+	"$(KIND)" delete cluster --name "$(KIND_CLUSTER)"
+
 ##@ Dependencies
 
 # Tools install into bin/, at the versions pinned here.
@@ -144,9 +172,16 @@ HELM ?= $(LOCALBIN)/helm
 # Where the kagent CRDs used by the integration tests are generated.
 KAGENT_CRDS ?= $(LOCALBIN)/crds/kagent
 
+KIND ?= $(LOCALBIN)/kind
+KAGENT ?= $(LOCALBIN)/kagent
+
 GOLANGCI_LINT_VERSION ?= v2.15.0
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v3.22.1
+KIND_VERSION ?= v0.33.0
+# The kagent release the end-to-end cluster installs is the one go.mod pins:
+# kagent publishes its charts and images for a commit as 0.0.0-alpha.g<commit>.
+KAGENT_VERSION ?= $(shell go list -m -f '{{.Version}}' github.com/kagent-dev/kagent/go | sed -E 's/^v0\.0\.0-[0-9]{14}-([0-9a-f]{12})$$/0.0.0-alpha.g\1/')
 # setup-envtest tracks the controller-runtime release in go.mod, and the test
 # control plane tracks the Kubernetes minor version of k8s.io/api.
 ENVTEST_VERSION ?= $(shell go list -m -f '{{.Version}}' sigs.k8s.io/controller-runtime | sed -E 's/^v([0-9]+\.[0-9]+).*/release-\1/')
@@ -175,6 +210,15 @@ setup-envtest: envtest ## Download the test control plane binaries into bin/.
 helm: $(HELM) ## Install Helm into bin/.
 $(HELM): $(LOCALBIN)
 	$(call go-install-tool,$(HELM),helm.sh/helm/v3/cmd/helm,$(HELM_VERSION))
+
+.PHONY: kind
+kind: $(KIND) ## Install kind into bin/.
+$(KIND): $(LOCALBIN)
+	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+
+.PHONY: kagent-cli
+kagent-cli: $(LOCALBIN) ## Build the kagent CLI into bin/, from the kagent version in go.mod.
+	hack/build-kagent-cli.sh "$(KAGENT)" "$(KAGENT_VERSION)"
 
 # go-install-tool installs a Go program at a pinned version and links it at a
 # stable path, so a version bump replaces the binary.

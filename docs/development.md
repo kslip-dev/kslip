@@ -24,6 +24,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `config/samples` | Example resources. |
 | `charts/slipway` | The Helm chart. Its `crds/` and `files/` directories hold copies of the generated manifests. |
 | `test/chart` | Tests that render the chart and check the result against an API server. |
+| `test/e2e` | End-to-end tests and the configuration of the cluster they run in. |
 | `hack` | Scripts used by the `Makefile`. |
 | `docs` | Documentation. |
 
@@ -43,6 +44,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `make verify` | Runs every check a change must pass. |
 | `make docker-build` | Builds the image. |
 | `make install` | Installs the chart into the cluster in the current kubeconfig. |
+| `make e2e-up`, `make test-e2e` | Create the end-to-end cluster, and run the end-to-end tests in it. |
 
 ## Changing the API
 
@@ -98,9 +100,47 @@ make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run TestClaimBindsToAS
 
 A verbose run of `internal/controller` also prints the controller's logs.
 
+## End-to-end tests
+
+The end-to-end tests run Slipway against a kagent control plane on Agent
+Substrate, in a [kind](https://kind.sigs.k8s.io) cluster. They need Docker and
+`kubectl`.
+
+```sh
+make e2e-up      # create the cluster and install kagent, Agent Substrate and Slipway
+make test-e2e    # run the tests
+make e2e-down    # delete the cluster
+```
+
+`make e2e-up`:
+
+1. Creates a kind cluster named `slipway-e2e`, with the certificate APIs Agent
+   Substrate uses, and writes its kubeconfig to `bin/e2e.kubeconfig`.
+2. Builds the kagent CLI from the kagent version in `go.mod` and runs its
+   installer. The installer installs the kagent and Agent Substrate charts
+   published for that version, so the cluster runs the kagent release Slipway
+   is compiled against.
+3. Builds the Slipway image, loads it into the cluster and installs the chart
+   with the values in `test/e2e/slipway-values.yaml`.
+
+Run it again after a change to apply the new image and chart to the same
+cluster.
+
+The tests serve a deterministic model from the test process, so they need no
+model provider key. Agent runtimes reach it at the address under which the
+cluster sees the machine that runs the tests: `172.17.0.1`, the Docker bridge
+on Linux, unless `SLIPWAY_E2E_HOST_ADDRESS` names another.
+
+The tests act under Slipway's own identity in kagent, because kagent accepts
+work for a Session only from the identity that created it.
+
+`make e2e-diagnose` prints the state of the cluster: its Pods, the Slipway and
+kagent resources, the controller logs and the events.
+
 ## Checks
 
-`make verify` is what continuous integration runs. It fails when:
+Continuous integration runs `make verify` and, in a workflow of its own, the
+end-to-end tests. `make verify` fails when:
 
 - a linter or the formatter reports a problem;
 - `go.mod` or `go.sum` is not tidy;
