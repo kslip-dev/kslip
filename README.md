@@ -13,6 +13,7 @@ resources a team of agents needs on top.
 |---|---|
 | [`AgentClaim`](docs/concepts/agentclaim.md) | A durable seat for one kagent Agent. It binds to a Session and stays bound as Sessions are lost or outdated. |
 | [`AgentSet`](docs/concepts/agentset.md) | A team of seats: named groups of AgentClaims, created and kept as declared. |
+| [`PathLease`](docs/concepts/pathlease.md) | A claim on the repository paths a piece of work changes and depends on. Slipway orders or holds back work whose paths conflict. |
 
 ```yaml
 apiVersion: slipway.dev/v1alpha1

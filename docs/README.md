@@ -14,12 +14,14 @@
 |---|---|
 | [AgentClaim](concepts/agentclaim.md) | A durable seat for one kagent Agent: its fields, conditions and lifecycle. |
 | [AgentSet](concepts/agentset.md) | A team of seats: groups of claims, how they are named, and how changes to the set reach them. |
+| [PathLease](concepts/pathlease.md) | A claim on repository paths: patterns, conflicts, modes and the life of a lease. |
 
 ## Architecture
 
 | Document | Covers |
 |---|---|
 | [Binding](architecture/binding.md) | How the controller keeps a claim bound to a kagent Session. |
+| [Leases](architecture/leases.md) | How the controller decides which leases are held, and how patterns are compared. |
 
 The standards these documents follow are in
 [CONTRIBUTING.md](../CONTRIBUTING.md#documentation-standards).

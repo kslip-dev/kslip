@@ -134,6 +134,10 @@ func run(m *testing.M) int {
 	if err := sets.SetupWithManager(mgr); err != nil {
 		return fail("register AgentSet reconciler", err)
 	}
+	leases := &controller.PathLeaseReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("slipway-controller")}
+	if err := leases.SetupWithManager(mgr); err != nil {
+		return fail("register PathLease reconciler", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	exited := make(chan error, 1)

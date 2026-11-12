@@ -1,0 +1,22 @@
+# A claim on the paths one piece of work touches in a repository. Work on
+# other paths proceeds freely. Work that conflicts with these paths merges
+# after this lease's work, or before it when its own lease is earlier.
+apiVersion: slipway.dev/v1alpha1
+kind: PathLease
+metadata:
+  name: cart-totals
+spec:
+  repository: github.com/acme/checkout
+  # The paths the work changes.
+  writes:
+    - internal/cart/**
+    - api/cart.proto
+  # The paths the work depends on without changing them.
+  reads:
+    - internal/pricing/**
+  # Ordered lets conflicting work proceed and fixes the order it merges in.
+  # Exclusive makes later conflicting work wait.
+  mode: Ordered
+  holder: change-142/task-3
+  # The holder renews the lease by setting spec.renewTime before this runs out.
+  leaseDurationSeconds: 3600
