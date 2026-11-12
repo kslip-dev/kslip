@@ -62,7 +62,8 @@ config:
 
 ## Build the image
 
-Build the image and push it to a registry the cluster pulls from:
+The controller and worker use the same image. Build it and push it to a
+registry the cluster pulls from:
 
 ```sh
 make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/slipway IMAGE_TAG=1.0.0
@@ -109,6 +110,47 @@ kubectl apply --server-side -f config/crd/bases
 CustomResourceDefinitions, into `dist/install.yaml` for clusters that are
 managed without Helm. Create the namespace before applying it.
 
+## Enable seat dispatch
+
+The worker is disabled by default. To enable it, supply a reachable Temporal
+address and an existing Temporal namespace in your Slipway Helm values:
+
+```yaml
+worker:
+  enabled: true
+  temporal:
+    address: temporal.example.com:7233
+    namespace: default
+```
+
+The controller and worker use the same ServiceAccount and kagent settings.
+kagent authorizes the worker to send tasks to the Sessions the controller
+creates under that identity. Use `worker.env` to pass Temporal TLS settings
+and credentials such as `TEMPORAL_API_KEY` from Kubernetes Secrets.
+
+### Enable kagent callbacks
+
+The worker polls kagent for task updates by default. Set
+`worker.callback.enabled` to `true` to expose a ClusterIP Service and let
+kagent notify the worker. The Service uses an in-cluster HTTP URL. Enable
+delivery to that URL in the kagent chart values:
+
+```yaml
+config:
+  push:
+    allowHttp: true
+    allowPrivateNetworks: true
+```
+
+To verify signed notifications, configure kagent's
+`controller.push.signing.secretName` with a Secret containing an
+unencrypted PKCS#8 Ed25519 key in `private-key.pem` and set
+`config.push.issuer` to the signing issuer. Set `worker.callback.jwksURL`
+to kagent's `/.well-known/jwks.json` endpoint. To check the token issuer,
+set `worker.callback.issuer` to the configured issuer with any trailing
+slash removed. An empty JWKS URL allows unsigned notifications. Each
+notification prompts a fresh task read from kagent.
+
 ## Check the installation
 
 ```sh
@@ -121,6 +163,13 @@ active one:
 
 ```sh
 kubectl --namespace slipway-system get lease controller.slipway.dev
+```
+
+When seat dispatch is enabled, check the worker's rollout. Its readiness
+probe checks the connection to Temporal:
+
+```sh
+kubectl --namespace slipway-system rollout status deployment/slipway-worker
 ```
 
 To check that Slipway reaches kagent, create a claim for an Agent that exists

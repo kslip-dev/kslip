@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package fake serves kagent's Session API from memory, with the lifecycle
-// rules Slipway depends on, so tests exercise the real client over gRPC.
+// Package fake serves kagent's Session API and A2A gateway from memory, with
+// the rules Slipway depends on, so tests exercise the real clients over gRPC.
 package fake
 
 import (
@@ -24,6 +24,7 @@ import (
 	"net"
 	"sync"
 
+	a2agrpc "github.com/a2aproject/a2a-go/v2/a2agrpc/v1"
 	"github.com/google/uuid"
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	"google.golang.org/grpc"
@@ -70,6 +71,7 @@ type Server struct {
 	agents      map[types.NamespacedName]agent
 	sessions    map[string]*session
 	requests    map[string]string // request ID to Session ID, kept after deletion
+	tasks       []*task           // every task, oldest first
 	calls       []Call
 	failures    []codes.Code
 	lost        []codes.Code
@@ -93,6 +95,7 @@ func Start() (*Server, error) {
 		grpc:     grpc.NewServer(),
 	}
 	apiv1.RegisterSessionServiceServer(server.grpc, server)
+	a2agrpc.NewHandler(gateway{server: server}).RegisterWith(server.grpc)
 	go func() { _ = server.grpc.Serve(listener) }()
 	return server, nil
 }

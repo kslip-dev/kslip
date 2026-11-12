@@ -14,8 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Creates the end-to-end cluster and installs kagent, Agent Substrate and
-# Slipway into it. Running it again brings an existing cluster up to date.
+# Creates the end-to-end cluster and installs kagent, Agent Substrate,
+# Temporal and Slipway. Running it again brings the cluster up to date.
 #
 # `make e2e-up` supplies the environment this script reads.
 
@@ -54,6 +54,11 @@ EOF
 OPENAI_API_KEY=unused "${KAGENT}" --config "${installer_config}" install --namespace kagent
 kubectl --namespace kagent rollout status deployment/kagent-controller --timeout=5m
 
+echo "==> Temporal"
+kubectl create namespace slipway-system --dry-run=client --output=yaml | kubectl apply -f -
+kubectl --namespace slipway-system apply -f test/e2e/temporal.yaml
+kubectl --namespace slipway-system rollout status deployment/temporal --timeout=3m
+
 echo "==> Slipway"
 "${container_tool}" build --tag "${IMG}" .
 "${KIND}" load docker-image "${IMG}" --name "${KIND_CLUSTER}"
@@ -63,7 +68,9 @@ echo "==> Slipway"
   --values test/e2e/slipway-values.yaml \
   --wait --timeout 5m
 # The image keeps its tag across builds, so restart to run the one just loaded.
-kubectl --namespace slipway-system rollout restart deployment/slipway-controller
-kubectl --namespace slipway-system rollout status deployment/slipway-controller --timeout=5m
+kubectl --namespace slipway-system rollout restart deployment/slipway-controller deployment/slipway-worker
+for component in controller worker; do
+  kubectl --namespace slipway-system rollout status "deployment/slipway-${component}" --timeout=5m
+done
 
 echo "==> Ready. Run 'make test-e2e'."

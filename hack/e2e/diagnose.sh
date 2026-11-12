@@ -58,6 +58,12 @@ show kubectl get harnesses.api.kagent.dev,modelconfigs.api.kagent.dev --all-name
 section "Slipway controller log"
 show kubectl logs --namespace slipway-system deployment/slipway-controller --tail=300
 
+section "Slipway worker log"
+show kubectl logs --namespace slipway-system deployment/slipway-worker --tail=300
+
+section "Temporal log"
+show kubectl logs --namespace slipway-system deployment/temporal --tail=300
+
 section "kagent controller log"
 show kubectl logs --namespace kagent deployment/kagent-controller --tail=400
 

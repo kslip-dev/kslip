@@ -39,5 +39,5 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the image
-        run: make docker-build
+      - name: Build the image and check both binaries
+        run: make test-image

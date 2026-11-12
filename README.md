@@ -40,6 +40,7 @@ spec:
 | Component | Purpose |
 |---|---|
 | `slipway-controller` | The controller manager. It reconciles the resources above against kagent. |
+| `slipway-worker` | The Temporal worker. It [dispatches work](docs/concepts/dispatch.md) to the kagent Sessions bound to seats. |
 | `charts/slipway` | The Helm chart that installs Slipway. |
 
 ## Documentation

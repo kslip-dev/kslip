@@ -32,8 +32,10 @@ import (
 // answers maps a question to what the model replies when the question is the
 // latest user message of a conversation.
 var answers = map[string]string{
-	"What is 2+2?": "The answer is 4.",
-	"What is 3+3?": "The answer is 6.",
+	"What is 2+2?":         "The answer is 4.",
+	"What is 3+3?":         "The answer is 6.",
+	firstDispatchQuestion:  "The answer is 8.",
+	secondDispatchQuestion: "The answer is 10.",
 }
 
 const modelName = "gpt-4.1-mini"
@@ -46,6 +48,29 @@ type model struct {
 
 	mu       sync.Mutex
 	requests []string
+	paused   *pausedAnswer
+}
+
+type pausedAnswer struct {
+	question string
+	arrive   func()
+	release  <-chan struct{}
+}
+
+// pauseAnswer holds a reply until the test releases it, allowing the test to
+// send more work while the task that asked the question is still running.
+func (m *model) pauseAnswer(question string) (<-chan struct{}, func()) {
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	m.mu.Lock()
+	m.paused = &pausedAnswer{question: question, arrive: sync.OnceFunc(func() { close(arrived) }), release: release}
+	m.mu.Unlock()
+	return arrived, sync.OnceFunc(func() {
+		m.mu.Lock()
+		m.paused = nil
+		m.mu.Unlock()
+		close(release)
+	})
 }
 
 // startModel serves the model on every interface, on a port of its own.
@@ -150,6 +175,18 @@ func (m *model) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.record(fmt.Sprintf("%q (stream=%t) -> %q", question, request.Stream, answer))
+
+	m.mu.Lock()
+	paused := m.paused
+	m.mu.Unlock()
+	if paused != nil && strings.Contains(question, paused.question) {
+		paused.arrive()
+		select {
+		case <-paused.release:
+		case <-r.Context().Done():
+			return
+		}
+	}
 
 	if !request.Stream {
 		w.Header().Set("Content-Type", "application/json")

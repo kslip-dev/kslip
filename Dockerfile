@@ -14,10 +14,11 @@ COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -trimpath -o /out/slipway-controller ./cmd/controller
+    go build -trimpath -o /out/ ./cmd/controller ./cmd/worker
 
 FROM gcr.io/distroless/static:nonroot
-COPY --from=builder /out/slipway-controller /slipway-controller
+COPY --from=builder /out/controller /slipway-controller
+COPY --from=builder /out/worker /slipway-worker
 USER 65532:65532
 
 ENTRYPOINT ["/slipway-controller"]

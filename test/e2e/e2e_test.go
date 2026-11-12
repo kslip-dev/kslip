@@ -130,11 +130,12 @@ func run(m *testing.M) int {
 		return fail("create clientset", err)
 	}
 
-	apiURL, stopForward, err := forwardKagent()
+	address, stopForward, err := forwardPort(kagentNamespace, "service/kagent-controller", 8083)
 	if err != nil {
 		return fail("reach the kagent API", err)
 	}
 	defer stopForward()
+	apiURL := "http://" + address
 
 	// Only the identity that created a Session can send it work, so the tests
 	// act as Slipway's ServiceAccount.
@@ -174,8 +175,8 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
-// forwardKagent forwards a local port to the kagent API and returns its URL.
-func forwardKagent() (string, func(), error) {
+// forwardPort forwards a local port to a cluster resource and returns the local address.
+func forwardPort(namespace, resource string, targetPort int) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -185,8 +186,8 @@ func forwardKagent() (string, func(), error) {
 		return "", nil, err
 	}
 
-	forward := exec.Command("kubectl", "--namespace", kagentNamespace, "port-forward",
-		"service/kagent-controller", fmt.Sprintf("%d:8083", port))
+	forward := exec.Command("kubectl", "--namespace", namespace, "port-forward",
+		resource, fmt.Sprintf("%d:%d", port, targetPort))
 	forward.Stderr = os.Stderr
 	if err := forward.Start(); err != nil {
 		return "", nil, fmt.Errorf("start kubectl port-forward: %w", err)
@@ -202,11 +203,11 @@ func forwardKagent() (string, func(), error) {
 		connection, err := net.DialTimeout("tcp", address, time.Second)
 		if err == nil {
 			_ = connection.Close()
-			return "http://" + address, stop, nil
+			return address, stop, nil
 		}
 		if time.Now().After(deadline) {
 			stop()
-			return "", nil, fmt.Errorf("port-forward to the kagent API did not open: %w", err)
+			return "", nil, fmt.Errorf("port-forward to %s/%s did not open: %w", namespace, resource, err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -403,16 +404,21 @@ func newAgent(t *testing.T, g Gomega) (*kagentv1alpha3.Agent, func(other string)
 	return agent, revision
 }
 
-func TestSeat(t *testing.T) {
-	g := newGomega(t)
-	agent, revision := newAgent(t, g)
-	firstRevision := revision("")
-
+func newClaim(t *testing.T, g Gomega, agent *kagentv1alpha3.Agent) *slipwayv1alpha1.AgentClaim {
+	t.Helper()
 	claim := &slipwayv1alpha1.AgentClaim{}
 	claim.Namespace, claim.Name = kagentNamespace, agent.Name
 	claim.Spec.AgentRef.Name = agent.Name
 	g.Expect(kube.Create(ctx, claim)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), claim) })
+	return claim
+}
+
+func TestSeat(t *testing.T) {
+	g := newGomega(t)
+	agent, revision := newAgent(t, g)
+	firstRevision := revision("")
+	claim := newClaim(t, g, agent)
 
 	// bound waits for the claim to hold a Session other than the given one.
 	bound := func(other string) *slipwayv1alpha1.AgentClaim {
