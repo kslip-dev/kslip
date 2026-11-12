@@ -16,6 +16,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `cmd/controller` | Entry point of the controller manager. |
 | `cmd/controller/app` | The controller manager's options and assembly. |
 | `internal/controller` | The reconcilers. |
+| `internal/pathset` | Path patterns and whether two of them can describe a common path. |
 | `internal/kagent` | Slipway's client for the kagent Session API. |
 | `internal/kagent/fake` | An in-memory kagent Session API for tests. |
 | `internal/testenv` | The local control plane integration tests run against. |

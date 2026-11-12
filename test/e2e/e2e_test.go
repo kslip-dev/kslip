@@ -47,6 +47,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -554,4 +555,49 @@ func TestSet(t *testing.T) {
 		g.Expect(claims(g)).To(BeEmpty())
 	}).Should(Succeed())
 	g.Expect(sessionExists(g, kept)).To(BeFalse())
+}
+
+func TestLeases(t *testing.T) {
+	g := newGomega(t)
+	// A repository of the test's own keeps leases left in the cluster by
+	// other runs out of the comparison.
+	prefix := "slipway-e2e-" + utilrand.String(5)
+	lease := func(suffix string, mode slipwayv1alpha1.PathLeaseMode, writes ...slipwayv1alpha1.PathPattern) *slipwayv1alpha1.PathLease {
+		created := &slipwayv1alpha1.PathLease{}
+		created.Namespace, created.Name = kagentNamespace, prefix+"-"+suffix
+		created.Spec.Repository = "github.com/example/" + prefix
+		created.Spec.Mode = mode
+		created.Spec.Writes = writes
+		created.Spec.Holder = t.Name()
+		g.Expect(kube.Create(ctx, created)).To(Succeed())
+		t.Cleanup(func() { _ = kube.Delete(context.Background(), created) })
+		return created
+	}
+	// stands waits until a lease has the given phase and readiness to merge.
+	stands := func(lease *slipwayv1alpha1.PathLease, phase slipwayv1alpha1.PathLeasePhase, mergeReady bool) {
+		g.Eventually(func(g Gomega) {
+			g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
+			g.Expect(lease.Status.Phase).To(Equal(phase), "conditions: %+v", lease.Status.Conditions)
+			g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).
+				To(Equal(mergeReady))
+		}).Should(Succeed())
+	}
+
+	t.Log("An exclusive lease holds later work on its paths back.")
+	first := lease("a", slipwayv1alpha1.PathLeaseExclusive, "internal/cart/**")
+	second := lease("b", slipwayv1alpha1.PathLeaseOrdered, "internal/cart/cart.go")
+	stands(first, slipwayv1alpha1.PathLeaseHeld, true)
+	stands(second, slipwayv1alpha1.PathLeasePending, false)
+	g.Expect(second.Status.WaitingFor).To(Equal([]string{first.Name}))
+
+	t.Log("Deleting a lease releases the work behind it.")
+	g.Expect(kube.Delete(ctx, first)).To(Succeed())
+	stands(second, slipwayv1alpha1.PathLeaseHeld, true)
+
+	t.Log("Ordered leases proceed together and merge in order.")
+	third := lease("c", slipwayv1alpha1.PathLeaseOrdered, "internal/**/cart.go")
+	stands(third, slipwayv1alpha1.PathLeaseHeld, false)
+	g.Expect(third.Status.MergeAfter).To(Equal([]string{second.Name}))
+	g.Expect(kube.Delete(ctx, second)).To(Succeed())
+	stands(third, slipwayv1alpha1.PathLeaseHeld, true)
 }
