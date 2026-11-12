@@ -125,6 +125,13 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 	if err := sets.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("register AgentSet reconciler: %w", err)
 	}
+	leases := &controller.PathLeaseReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("slipway-controller"),
+	}
+	if err := leases.SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("register PathLease reconciler: %w", err)
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("add liveness check: %w", err)

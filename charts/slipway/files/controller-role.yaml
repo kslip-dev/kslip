@@ -43,6 +43,7 @@ rules:
   resources:
   - agentclaims/status
   - agentsets/status
+  - pathleases/status
   verbs:
   - get
   - patch
@@ -51,6 +52,7 @@ rules:
   - slipway.dev
   resources:
   - agentsets
+  - pathleases
   verbs:
   - get
   - list
