@@ -90,27 +90,40 @@ func newSeat(t *testing.T) *seat {
 // no successful revision.
 func (s *seat) withAgent(revision string) *seat {
 	s.t.Helper()
-	agent := &kagentv1alpha3.Agent{}
-	agent.Namespace, agent.Name = s.namespace, "builder"
-	agent.Spec.Template.Ref = &corev1.LocalObjectReference{Name: "builder"}
-	agent.Spec.HarnessRef = corev1.LocalObjectReference{Name: "default"}
-	s.g.Expect(kube.Create(ctx, agent)).To(Succeed())
-	s.agent = agent
-	s.setRevision(revision)
+	s.agent = s.addAgent("builder", revision)
 	return s
 }
 
-// setRevision records a successful revision on the Agent, as kagent does once
-// it has compiled one.
+// addAgent creates an Agent in the test's namespace. An empty revision leaves
+// it with no successful revision.
+func (s *seat) addAgent(name, revision string) *kagentv1alpha3.Agent {
+	s.t.Helper()
+	agent := &kagentv1alpha3.Agent{}
+	agent.Namespace, agent.Name = s.namespace, name
+	agent.Spec.Template.Ref = &corev1.LocalObjectReference{Name: name}
+	agent.Spec.HarnessRef = corev1.LocalObjectReference{Name: "default"}
+	s.g.Expect(kube.Create(ctx, agent)).To(Succeed())
+	s.reviseAgent(agent, revision)
+	return agent
+}
+
+// setRevision records a successful revision on the Agent named builder.
 func (s *seat) setRevision(revision string) {
 	s.t.Helper()
-	kagentAPI.SetAgent(client.ObjectKeyFromObject(s.agent), string(s.agent.UID), revision)
+	s.reviseAgent(s.agent, revision)
+}
+
+// reviseAgent records a successful revision on an Agent, as kagent does once
+// it has compiled one.
+func (s *seat) reviseAgent(agent *kagentv1alpha3.Agent, revision string) {
+	s.t.Helper()
+	kagentAPI.SetAgent(client.ObjectKeyFromObject(agent), string(agent.UID), revision)
 	if revision == "" {
 		return
 	}
-	s.g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(s.agent), s.agent)).To(Succeed())
-	s.agent.Status.LatestSuccessfulRevision = revision
-	s.g.Expect(kube.Status().Update(ctx, s.agent)).To(Succeed())
+	s.g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(agent), agent)).To(Succeed())
+	agent.Status.LatestSuccessfulRevision = revision
+	s.g.Expect(kube.Status().Update(ctx, agent)).To(Succeed())
 }
 
 // withClaim creates a claim named seat for the Agent named builder.

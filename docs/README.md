@@ -13,6 +13,7 @@
 | Document | Covers |
 |---|---|
 | [AgentClaim](concepts/agentclaim.md) | A durable seat for one kagent Agent: its fields, conditions and lifecycle. |
+| [AgentSet](concepts/agentset.md) | A team of seats: groups of claims, how they are named, and how changes to the set reach them. |
 
 ## Architecture
 

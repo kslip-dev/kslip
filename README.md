@@ -12,15 +12,26 @@ resources a team of agents needs on top.
 | Kind | Purpose |
 |---|---|
 | [`AgentClaim`](docs/concepts/agentclaim.md) | A durable seat for one kagent Agent. It binds to a Session and stays bound as Sessions are lost or outdated. |
+| [`AgentSet`](docs/concepts/agentset.md) | A team of seats: named groups of AgentClaims, created and kept as declared. |
 
 ```yaml
 apiVersion: slipway.dev/v1alpha1
-kind: AgentClaim
+kind: AgentSet
 metadata:
-  name: builder
+  name: checkout
 spec:
-  agentRef:
-    name: builder
+  claims:
+    - name: planner
+      template:
+        spec:
+          agentRef:
+            name: planner
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: builder
 ```
 
 ## Components

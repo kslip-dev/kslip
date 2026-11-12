@@ -128,7 +128,11 @@ func run(m *testing.M) int {
 		IdleRetryInterval: 50 * time.Millisecond,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
-		return fail("register reconciler", err)
+		return fail("register AgentClaim reconciler", err)
+	}
+	sets := &controller.AgentSetReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("slipway-controller")}
+	if err := sets.SetupWithManager(mgr); err != nil {
+		return fail("register AgentSet reconciler", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

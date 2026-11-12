@@ -41,6 +41,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&AgentClaim{},
 		&AgentClaimList{},
+		&AgentSet{},
+		&AgentSetList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

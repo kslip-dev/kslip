@@ -118,6 +118,13 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 	if err := claims.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("register AgentClaim reconciler: %w", err)
 	}
+	sets := &controller.AgentSetReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("slipway-controller"),
+	}
+	if err := sets.SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("register AgentSet reconciler: %w", err)
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("add liveness check: %w", err)

@@ -24,6 +24,8 @@ rules:
   resources:
   - agentclaims
   verbs:
+  - create
+  - delete
   - get
   - list
   - patch
@@ -33,13 +35,23 @@ rules:
   - slipway.dev
   resources:
   - agentclaims/finalizers
+  - agentsets/finalizers
   verbs:
   - update
 - apiGroups:
   - slipway.dev
   resources:
   - agentclaims/status
+  - agentsets/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - slipway.dev
+  resources:
+  - agentsets
+  verbs:
+  - get
+  - list
+  - watch

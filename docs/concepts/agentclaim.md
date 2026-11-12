@@ -123,7 +123,8 @@ the `slipway.dev/session` finalizer until kagent confirms the deletion, so it
 remains while kagent is unreachable.
 
 Deleting a claim and creating it again is the way to reset a seat to an empty
-conversation.
+conversation. An [AgentSet](agentset.md) creates a deleted claim again by
+itself.
 
 ## Sending work to a seat
 
