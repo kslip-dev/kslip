@@ -2,3 +2,9 @@
 controller:
   # Read Sessions often, so the tests see Slipway react within seconds.
   sessionResyncPeriod: 5s
+worker:
+  enabled: true
+  temporal:
+    address: temporal.slipway-system.svc:7233
+  callback:
+    enabled: true

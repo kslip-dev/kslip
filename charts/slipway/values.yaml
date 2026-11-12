@@ -58,3 +58,30 @@ controller:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+worker:
+  # Run the Temporal worker that delivers work to seats.
+  enabled: false
+  replicas: 1
+  temporal:
+    # Address of the Temporal server as host:port. Required when the worker runs.
+    address: ""
+    namespace: default
+  # Additional Temporal SDK environment variables. Use valueFrom to read
+  # credentials from Secrets.
+  env: []
+  callback:
+    # Receive kagent notices over HTTP through a Service. When disabled, the
+    # worker checks tasks on a timer.
+    enabled: false
+    # URL of the kagent signing keys. An empty URL accepts unsigned notices.
+    jwksURL: ""
+    # Expected issuer when verifying signed notices.
+    issuer: ""
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 10m
+      memory: 64Mi

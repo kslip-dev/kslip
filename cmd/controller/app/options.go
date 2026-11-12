@@ -83,12 +83,7 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"Namespace holding the leader election Lease. Defaults to the namespace the manager runs in.")
 	fs.BoolVar(&o.EnableHTTP2, "enable-http2", o.EnableHTTP2,
 		"Allow HTTP/2 on the metrics endpoint.")
-	fs.StringVar(&o.Kagent.APIURL, "kagent-api-url", o.Kagent.APIURL,
-		"The kagent API endpoint, as a scheme and authority: http://kagent-controller.kagent.svc.cluster.local:8083. Required.")
-	fs.StringVar(&o.Kagent.TokenFile, "kagent-token-file", o.Kagent.TokenFile,
-		"File holding the bearer token sent to kagent: a ServiceAccount token issued for the kagent-invocation audience.")
-	fs.StringVar(&o.Kagent.UserID, "kagent-user-id", o.Kagent.UserID,
-		"Identity sent to a kagent installation that runs without authentication.")
+	o.Kagent.AddFlags(fs)
 	fs.DurationVar(&o.SessionResyncPeriod, "session-resync-period", o.SessionResyncPeriod,
 		"How often the Session of each AgentClaim is read again.")
 }

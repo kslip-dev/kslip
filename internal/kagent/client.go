@@ -19,6 +19,7 @@ package kagent
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -59,6 +60,17 @@ type Config struct {
 	UserID string
 	// Timeout bounds each call. Zero selects DefaultTimeout.
 	Timeout time.Duration
+}
+
+// AddFlags registers the flags that locate kagent and identify Slipway to
+// it, using the current field values as defaults.
+func (c *Config) AddFlags(fs *flag.FlagSet) {
+	fs.StringVar(&c.APIURL, "kagent-api-url", c.APIURL,
+		"The kagent API endpoint, as a scheme and authority: http://kagent-controller.kagent.svc.cluster.local:8083. Required.")
+	fs.StringVar(&c.TokenFile, "kagent-token-file", c.TokenFile,
+		"File holding the bearer token sent to kagent: a ServiceAccount token issued for the kagent-invocation audience.")
+	fs.StringVar(&c.UserID, "kagent-user-id", c.UserID,
+		"Identity sent to a kagent installation that runs without authentication.")
 }
 
 // Client performs Session operations against a kagent control plane.

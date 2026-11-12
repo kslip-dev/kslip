@@ -62,10 +62,11 @@ TEST_PACKAGES ?= ./...
 TEST_ARGS ?=
 
 .PHONY: test
-test: setup-envtest helm kagent-crds ## Run unit and integration tests.
+test: setup-envtest helm kagent-crds temporal ## Run unit and integration tests.
 	KUBEBUILDER_ASSETS="$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
 	KAGENT_CRDS="$(KAGENT_CRDS)" \
 	HELM="$(HELM)" \
+	TEMPORAL_CLI="$(TEMPORAL)" \
 	go test $(TEST_PACKAGES) -coverprofile cover.out $(TEST_ARGS)
 
 .PHONY: verify-mod
@@ -92,6 +93,7 @@ verify: lint verify-mod verify-generated verify-docs verify-chart test ## Run ev
 .PHONY: build
 build: ## Build the binaries into bin/.
 	go build -o bin/slipway-controller ./cmd/controller
+	go build -o bin/slipway-worker ./cmd/worker
 
 # Arguments `make run` passes to the controller manager.
 ARGS ?=
@@ -103,6 +105,11 @@ run: ## Run the controller manager against the cluster in the current kubeconfig
 .PHONY: docker-build
 docker-build: ## Build the image for the local platform.
 	$(CONTAINER_TOOL) build -t $(IMG) .
+
+.PHONY: test-image
+test-image: docker-build ## Check that both binaries in the image start.
+	$(CONTAINER_TOOL) run --rm $(IMG) --metrics-bind-address=0 --help
+	$(CONTAINER_TOOL) run --rm --entrypoint /slipway-worker $(IMG) --callback-bind-address=:8080 --help
 
 .PHONY: docker-push
 docker-push: ## Push the image.
@@ -139,7 +146,7 @@ E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
 E2E_IMG ?= slipway:e2e
 
 .PHONY: e2e-up
-e2e-up: kind helm kagent-cli ## Create the end-to-end cluster and install kagent, Agent Substrate and Slipway into it.
+e2e-up: kind helm kagent-cli ## Create the end-to-end cluster with kagent, Agent Substrate, Temporal and Slipway.
 	KIND="$(KIND)" HELM="$(HELM)" KAGENT="$(KAGENT)" CONTAINER_TOOL="$(CONTAINER_TOOL)" \
 	KIND_CLUSTER="$(KIND_CLUSTER)" KIND_NODE_IMAGE="$(KIND_NODE_IMAGE)" \
 	KUBECONFIG="$(E2E_KUBECONFIG)" IMG="$(E2E_IMG)" \
@@ -174,11 +181,15 @@ KAGENT_CRDS ?= $(LOCALBIN)/crds/kagent
 
 KIND ?= $(LOCALBIN)/kind
 KAGENT ?= $(LOCALBIN)/kagent
+TEMPORAL ?= $(LOCALBIN)/temporal
 
 GOLANGCI_LINT_VERSION ?= v2.15.0
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v3.22.1
 KIND_VERSION ?= v0.33.0
+# The Temporal CLI runs the integration tests' Temporal server.
+# hack/install-temporal.sh pins its checksums.
+TEMPORAL_CLI_VERSION ?= v1.10.0
 # The kagent release the end-to-end cluster installs is the one go.mod pins:
 # kagent publishes its charts and images for a commit as 0.0.0-alpha.g<commit>.
 KAGENT_VERSION ?= $(shell go list -m -f '{{.Version}}' github.com/kagent-dev/kagent/go | sed -E 's/^v0\.0\.0-[0-9]{14}-([0-9a-f]{12})$$/0.0.0-alpha.g\1/')
@@ -219,6 +230,10 @@ $(KIND): $(LOCALBIN)
 .PHONY: kagent-cli
 kagent-cli: $(LOCALBIN) ## Build the kagent CLI into bin/, from the kagent version in go.mod.
 	hack/build-kagent-cli.sh "$(KAGENT)" "$(KAGENT_VERSION)"
+
+.PHONY: temporal
+temporal: $(LOCALBIN) ## Install the Temporal CLI into bin/.
+	hack/install-temporal.sh "$(TEMPORAL)" "$(TEMPORAL_CLI_VERSION)"
 
 # go-install-tool installs a Go program at a pinned version and links it at a
 # stable path, so a version bump replaces the binary.

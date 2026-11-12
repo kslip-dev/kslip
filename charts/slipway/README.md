@@ -1,7 +1,8 @@
 # Slipway Helm chart
 
 Installs the Slipway controller manager and the Slipway
-CustomResourceDefinitions.
+CustomResourceDefinitions. The chart also runs the Temporal worker when
+`worker.enabled` is set.
 
 See the [installation guide](../../docs/install.md) for the full procedure,
 including how to prepare kagent.
@@ -34,8 +35,20 @@ including how to prepare kagent.
 | `controller.nodeSelector` | `{}` | Node selector for the controller manager Pods. |
 | `controller.tolerations` | `[]` | Tolerations for the controller manager Pods. |
 | `controller.affinity` | `{}` | Affinity for the controller manager Pods. |
+| `worker.enabled` | `false` | Run the Temporal worker that delivers work to seats. |
+| `worker.replicas` | `1` | Number of worker replicas that poll Temporal. |
+| `worker.temporal.address` | `""` | Address of the Temporal server as `host:port`. Required when the worker runs. |
+| `worker.temporal.namespace` | `default` | Temporal namespace for seat workflows. |
+| `worker.env` | `[]` | Additional Temporal SDK environment variables. Use `valueFrom` to read credentials from Secrets. |
+| `worker.callback.enabled` | `false` | Create an HTTP Service that receives notices from kagent. The worker checks tasks on a timer when disabled. |
+| `worker.callback.jwksURL` | `""` | URL of kagent's signing keys. An empty URL accepts unsigned notices. |
+| `worker.callback.issuer` | `""` | Expected issuer when verifying notices. Requires `worker.callback.jwksURL` when callbacks are enabled. |
+| `worker.resources` | see `values.yaml` | Worker resource requests and limits. |
 
 Run more than one replica only with `controller.leaderElection` enabled.
+
+The controller and worker use the same ServiceAccount and kagent identity.
+kagent accepts work for each Session from the identity that created it.
 
 ## CustomResourceDefinitions
 

@@ -48,13 +48,7 @@ spec:
             {{- if .Values.controller.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.controller.metrics.port }}
             {{- end }}
-            - --kagent-api-url={{ required "kagent.apiURL is required" .Values.kagent.apiURL }}
-            {{- if .Values.kagent.auth.serviceAccountToken }}
-            - --kagent-token-file=/var/run/secrets/slipway.dev/kagent/token
-            {{- end }}
-            {{- with .Values.kagent.auth.userID }}
-            - --kagent-user-id={{ . }}
-            {{- end }}
+            {{- include "slipway.kagent.args" . | nindent 12 }}
             - --session-resync-period={{ .Values.controller.sessionResyncPeriod }}
             {{- with .Values.controller.extraArgs }}
             {{- toYaml . | nindent 12 }}
@@ -92,21 +86,11 @@ spec:
           {{- end }}
           {{- if .Values.kagent.auth.serviceAccountToken }}
           volumeMounts:
-            - name: kagent-token
-              mountPath: /var/run/secrets/slipway.dev/kagent
-              readOnly: true
+            {{- include "slipway.kagent.tokenMount" . | nindent 12 }}
           {{- end }}
       {{- if .Values.kagent.auth.serviceAccountToken }}
       volumes:
-        # The kubelet rotates this token, and the controller manager reads the
-        # file on every call to kagent.
-        - name: kagent-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: kagent-invocation
-                  expirationSeconds: 3600
-                  path: token
+        {{- include "slipway.kagent.tokenVolume" . | nindent 8 }}
       {{- end }}
       {{- with .Values.controller.nodeSelector }}
       nodeSelector:

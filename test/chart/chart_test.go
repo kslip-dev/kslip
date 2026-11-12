@@ -74,24 +74,13 @@ func TestMain(m *testing.M) {
 // render returns the objects the chart produces with the given value overrides.
 func render(t *testing.T, set ...string) []*unstructured.Unstructured {
 	t.Helper()
-	helm := os.Getenv("HELM")
-	if helm == "" {
-		helm = "helm"
-	}
-	args := make([]string, 0, 5+2*len(set))
-	args = append(args, "template", release, chartPath, "--namespace", namespace)
-	for _, value := range set {
-		args = append(args, "--set", value)
-	}
-	var stdout, stderr bytes.Buffer
-	command := exec.Command(helm, args...)
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("helm %v: %v\n%s", args, err, stderr.String())
+	stdout, stderr, err := helmTemplate(set...)
+	if err != nil {
+		t.Fatalf("render chart with values %v: %v\n%s", set, err, stderr)
 	}
 
 	var objects []*unstructured.Unstructured
-	decoder := yaml.NewYAMLOrJSONDecoder(&stdout, 4096)
+	decoder := yaml.NewYAMLOrJSONDecoder(stdout, 4096)
 	for {
 		object := &unstructured.Unstructured{}
 		err := decoder.Decode(object)
@@ -105,6 +94,23 @@ func render(t *testing.T, set ...string) []*unstructured.Unstructured {
 			objects = append(objects, object)
 		}
 	}
+}
+
+func helmTemplate(set ...string) (*bytes.Buffer, string, error) {
+	helm := os.Getenv("HELM")
+	if helm == "" {
+		helm = "helm"
+	}
+	args := make([]string, 0, 5+2*len(set))
+	args = append(args, "template", release, chartPath, "--namespace", namespace)
+	for _, value := range set {
+		args = append(args, "--set", value)
+	}
+	var stdout, stderr bytes.Buffer
+	command := exec.Command(helm, args...)
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	return &stdout, stderr.String(), err
 }
 
 // find returns the rendered object of a kind and name, or nil.
@@ -133,6 +139,8 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 		"metrics disabled":         {"controller.metrics.enabled=false"},
 		"leader election disabled": {"controller.leaderElection=false"},
 		"existing service account": {"serviceAccount.create=false", "serviceAccount.name=existing"},
+		"worker with polling":      {"worker.enabled=true", "worker.temporal.address=temporal:7233"},
+		"worker with callbacks":    {"worker.enabled=true", "worker.temporal.address=temporal:7233", "worker.callback.enabled=true"},
 		"kagent without authentication": {
 			"kagent.auth.serviceAccountToken=false",
 			"kagent.auth.userID=slipway@example.com",
@@ -256,13 +264,9 @@ func TestKagentWithoutAuthentication(t *testing.T) {
 
 func TestKagentEndpointIsRequired(t *testing.T) {
 	g := NewWithT(t)
-	helm := os.Getenv("HELM")
-	if helm == "" {
-		helm = "helm"
-	}
-	output, err := exec.Command(helm, "template", release, chartPath, "--set", "kagent.apiURL=").CombinedOutput()
+	_, stderr, err := helmTemplate("kagent.apiURL=")
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(string(output)).To(ContainSubstring("kagent.apiURL is required"))
+	g.Expect(stderr).To(ContainSubstring("kagent.apiURL is required"))
 }
 
 func TestImageOverride(t *testing.T) {

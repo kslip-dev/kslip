@@ -5,6 +5,9 @@ config:
       # Slipway identifies itself with its ServiceAccount token.
       serviceAccount:
         authority: kubernetes
+  push:
+    allowHttp: true
+    allowPrivateNetworks: true
 
 # The tests use neither the dashboard nor the built-in tool server.
 ui:
