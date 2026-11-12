@@ -49,9 +49,8 @@ const (
 // AgentClaimSpec describes the seat an AgentClaim holds.
 type AgentClaimSpec struct {
 	// AgentRef names the kagent Agent, in the claim's namespace, that fills
-	// the seat. It cannot be changed: a seat for another Agent is another
+	// the seat. A claim cannot change it: a seat for another Agent is another
 	// claim.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="agentRef is immutable"
 	// +required
 	AgentRef AgentReference `json:"agentRef"`
 
@@ -187,6 +186,7 @@ type AgentClaim struct {
 	// +optional
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="self.agentRef == oldSelf.agentRef",message="agentRef is immutable"
 	// +required
 	Spec AgentClaimSpec `json:"spec"`
 	// +optional

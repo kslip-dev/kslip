@@ -1,0 +1,23 @@
+# A team of seats: one planner and two builders. The set creates the claims
+# checkout-planner-0, checkout-builder-0 and checkout-builder-1, each bound to
+# a Session of its own.
+apiVersion: slipway.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: checkout
+spec:
+  claims:
+    - name: planner
+      template:
+        spec:
+          agentRef:
+            name: planner
+    - name: builder
+      replicas: 2
+      template:
+        metadata:
+          labels:
+            team: checkout
+        spec:
+          agentRef:
+            name: builder

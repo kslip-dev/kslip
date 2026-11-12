@@ -43,6 +43,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -359,9 +360,12 @@ func sessionExists(g Gomega, sessionID string) bool {
 	return true
 }
 
-func TestSeat(t *testing.T) {
-	g := newGomega(t)
-
+// newAgent creates an Agent that answers from the test's model. It returns
+// the Agent and a function that waits for the Agent to compile a revision
+// other than the given one; kagent pulls the runtime image and snapshots it
+// before the first.
+func newAgent(t *testing.T, g Gomega) (*kagentv1alpha3.Agent, func(other string) string) {
+	t.Helper()
 	model := &kagentv1alpha3.ModelConfig{}
 	model.Namespace, model.GenerateName = kagentNamespace, "slipway-e2e-"
 	model.Spec = kagentv1alpha3.ModelConfigSpec{
@@ -385,8 +389,6 @@ func TestSeat(t *testing.T) {
 	g.Expect(kube.Create(ctx, agent)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), agent) })
 
-	// revision waits for the Agent to compile a revision other than the given
-	// one. kagent pulls the runtime image and snapshots it first.
 	revision := func(other string) string {
 		var latest string
 		g.Eventually(func(g Gomega) {
@@ -397,6 +399,12 @@ func TestSeat(t *testing.T) {
 		}).WithTimeout(15 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 		return latest
 	}
+	return agent, revision
+}
+
+func TestSeat(t *testing.T) {
+	g := newGomega(t)
+	agent, revision := newAgent(t, g)
 	firstRevision := revision("")
 
 	claim := &slipwayv1alpha1.AgentClaim{}
@@ -474,4 +482,76 @@ func TestSeat(t *testing.T) {
 		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), &slipwayv1alpha1.AgentClaim{}))
 	}).Should(BeTrue())
 	g.Expect(sessionExists(g, second)).To(BeFalse())
+}
+
+func TestSet(t *testing.T) {
+	g := newGomega(t)
+	agent, revision := newAgent(t, g)
+	revision("")
+
+	replicas := int32(2)
+	builders := slipwayv1alpha1.ClaimGroup{Name: "builder", Replicas: &replicas}
+	builders.Template.Spec.AgentRef.Name = agent.Name
+	set := &slipwayv1alpha1.AgentSet{}
+	set.Namespace, set.Name = kagentNamespace, agent.Name
+	set.Spec.Claims = []slipwayv1alpha1.ClaimGroup{builders}
+	g.Expect(kube.Create(ctx, set)).To(Succeed())
+	t.Cleanup(func() { _ = kube.Delete(context.Background(), set) })
+
+	// claims returns the set's claims, by name.
+	claims := func(g Gomega) map[string]slipwayv1alpha1.AgentClaim {
+		list := &slipwayv1alpha1.AgentClaimList{}
+		g.Expect(kube.List(ctx, list, client.InNamespace(kagentNamespace),
+			client.MatchingLabels{slipwayv1alpha1.LabelAgentSetName: set.Name})).To(Succeed())
+		found := map[string]slipwayv1alpha1.AgentClaim{}
+		for _, claim := range list.Items {
+			found[claim.Name] = claim
+		}
+		return found
+	}
+	// ready waits until the set has the given number of claims, all bound,
+	// and returns them.
+	ready := func(count int) map[string]slipwayv1alpha1.AgentClaim {
+		var found map[string]slipwayv1alpha1.AgentClaim
+		g.Eventually(func(g Gomega) {
+			g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
+			g.Expect(set.Status.ObservedGeneration).To(Equal(set.Generation))
+			g.Expect(set.Status.Replicas).To(BeEquivalentTo(count))
+			g.Expect(set.Status.BoundReplicas).To(BeEquivalentTo(count), "conditions: %+v", set.Status.Conditions)
+			g.Expect(meta.IsStatusConditionTrue(set.Status.Conditions, slipwayv1alpha1.AgentSetConditionReady)).To(BeTrue())
+			found = claims(g)
+			g.Expect(found).To(HaveLen(count))
+		}).Should(Succeed())
+		return found
+	}
+	zero, one := set.Name+"-builder-0", set.Name+"-builder-1"
+
+	t.Log("A set creates its claims, and each binds to a Session of its own.")
+	both := ready(2)
+	g.Expect(both).To(HaveKey(zero))
+	g.Expect(both).To(HaveKey(one))
+	kept, dropped := both[zero].Status.Session.ID, both[one].Status.Session.ID
+	g.Expect(kept).NotTo(Equal(dropped))
+	g.Expect(sessionExists(g, kept)).To(BeTrue())
+	g.Expect(sessionExists(g, dropped)).To(BeTrue())
+
+	t.Log("Lowering replicas deletes the claim with the highest index, and its Session.")
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
+		*set.Spec.Claims[0].Replicas = 1
+		g.Expect(kube.Update(ctx, set)).To(Succeed())
+	}).Should(Succeed())
+	remaining := ready(1)
+	g.Expect(remaining).To(HaveKey(zero))
+	g.Expect(remaining[zero].Status.Session.ID).To(Equal(kept), "the remaining seat keeps its Session")
+	g.Eventually(func(g Gomega) {
+		g.Expect(sessionExists(g, dropped)).To(BeFalse())
+	}).Should(Succeed())
+
+	t.Log("Deleting the set deletes its claims and their Sessions.")
+	g.Expect(kube.Delete(ctx, set)).To(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(claims(g)).To(BeEmpty())
+	}).Should(Succeed())
+	g.Expect(sessionExists(g, kept)).To(BeFalse())
 }
