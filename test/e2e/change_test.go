@@ -93,7 +93,9 @@ func TestChange(t *testing.T) {
 	})
 
 	t.Log("Both tasks push branches while the first task holds its merge position.")
-	g.Eventually(script.first).WithTimeout(5 * time.Minute).Should(BeClosed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(script.first).To(BeClosed(), "%s", served.log())
+	}).WithTimeout(5 * time.Minute).Should(Succeed())
 	taskBranch := "slipway/" + run.GetRunID()
 	branchOne, branchTwo := taskBranch+"-01", taskBranch+"-02"
 	firstTip := git.tip(g, branchOne)

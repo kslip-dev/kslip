@@ -59,6 +59,16 @@ func (s *changeScript) build(m *model, w http.ResponseWriter, r *http.Request, r
 	}
 	isRebase := strings.HasPrefix(prompt, "Rebase this task")
 	isFirst := strings.HasSuffix(branch, "-01")
+	if !isRebase {
+		want := changeSecondTask
+		if isFirst {
+			want = changeFirstTask
+		}
+		if !strings.HasSuffix(prompt, "Instructions:\n"+want) {
+			m.scriptError(w, fmt.Sprintf("unexpected instructions for %s", branch))
+			return
+		}
+	}
 	directory := shellWord("build-" + strings.TrimPrefix(branch, "slipway/"))
 	operation := "build"
 	command := buildCommand(s.url, directory, branch, isFirst)
