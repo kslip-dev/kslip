@@ -18,6 +18,7 @@ package kagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -69,6 +70,8 @@ type Task struct {
 	State TaskState
 	// Text is what the agent said in the task.
 	Text string
+	// Data holds the last structured result the agent returned.
+	Data json.RawMessage
 	// Messages holds the IDs of the messages the task has taken and given,
 	// oldest first.
 	Messages []string

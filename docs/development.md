@@ -3,6 +3,7 @@
 ## Requirements
 
 - Go, at the version named in `go.mod`.
+- Git, to run the Change tests and merge activities outside the image.
 - Docker, to build the image.
 - `kubectl` and a cluster that runs kagent, to run the controller manager.
 
@@ -22,6 +23,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `internal/kagent` | Slipway's clients for kagent Sessions and A2A tasks. |
 | `internal/kagent/fake` | In-memory kagent APIs for tests. |
 | `internal/seat` | Seat dispatch workflows, activities and the callback receiver. |
+| `internal/change` | The Change workflow and its Kubernetes and Git activities. |
 | `internal/testenv` | The Kubernetes control plane and Temporal server integration tests run against. |
 | `config/crd/bases` | Generated CustomResourceDefinitions. |
 | `config/rbac` | Generated RBAC rules of the controller manager. |
@@ -47,7 +49,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `make test` | Runs unit and integration tests. |
 | `make verify` | Runs every check a change must pass. |
 | `make docker-build` | Builds the image. |
-| `make test-image` | Builds the image and runs both packaged binaries with `--help`. |
+| `make test-image` | Builds the image and checks the Slipway binaries and Git. |
 | `make install` | Installs the chart into the cluster in the current kubeconfig. |
 | `make e2e-up`, `make test-e2e` | Create the end-to-end cluster, and run the end-to-end tests in it. |
 
@@ -96,6 +98,8 @@ version in `go.mod`, and installs them into that API server.
 - `internal/seat` checks dispatch workflows, activities and callback
   verification. `cmd/worker/app` runs the worker against a Temporal
   development server, the Kubernetes API server and the in-memory kagent.
+- `internal/change` checks planning, lease handling, and fast-forward
+  updates against a Git HTTP server.
 - `test/chart` renders the chart with several sets of values and submits every
   object to the API server as a dry run.
 
@@ -128,10 +132,14 @@ make e2e-down    # delete the cluster
    installer. The installer installs the kagent and Agent Substrate charts
    published for that version, so the cluster runs the kagent release Slipway
    is compiled against.
-3. Deploys an in-memory Temporal development server in the cluster.
+3. Deploys an in-memory Temporal development server and a test Git server.
 4. Builds the Slipway image, loads it into the cluster and installs the chart
    with the values in `test/e2e/slipway-values.yaml`. The chart runs both
    the controller and the worker, with kagent callbacks enabled.
+
+The Change end-to-end test runs an in-cluster Git server and uses scripted
+model replies and tool calls. It checks that overlapping work merges in
+lease order and that the second builder rebases its branch.
 
 Run it again after a change to apply the new image and chart to the same
 cluster.

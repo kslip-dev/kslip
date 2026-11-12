@@ -25,6 +25,7 @@ limitations under the License.
 package seat
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -125,6 +126,8 @@ type Outcome struct {
 	State kagent.TaskState `json:"state,omitempty"`
 	// Text is what the seat said.
 	Text string `json:"text,omitempty"`
+	// Data holds the seat's structured result.
+	Data json.RawMessage `json:"data,omitempty"`
 	// Failure says why the work did not reach the seat, or why its task was
 	// lost. The work may have been done in part.
 	Failure string `json:"failure,omitempty"`
@@ -357,7 +360,7 @@ func (b *inbox) send(ctx workflow.Context, position int) {
 			b.waiting = nil
 		}
 		if sent.State.Settled() {
-			b.settle(ctx, held, sent.State, sent.Text)
+			b.settle(ctx, held, sent.State, sent.Text, sent.Data)
 			return
 		}
 		b.inFlight = &held
@@ -406,7 +409,7 @@ func (b *inbox) await(ctx workflow.Context) {
 		return
 	default:
 		b.inFlight = nil
-		b.settle(ctx, current, checked.State, checked.Text)
+		b.settle(ctx, current, checked.State, checked.Text, checked.Data)
 		return
 	}
 	b.inFlight = nil
@@ -415,7 +418,7 @@ func (b *inbox) await(ctx workflow.Context) {
 
 // settle finishes an assignment whose task has settled. A task that settled
 // waiting for an answer keeps the seat.
-func (b *inbox) settle(ctx workflow.Context, settled InFlight, state kagent.TaskState, text string) {
+func (b *inbox) settle(ctx workflow.Context, settled InFlight, state kagent.TaskState, text string, data json.RawMessage) {
 	if state.Waiting() {
 		b.waiting = &Waiting{SessionID: settled.SessionID, TaskID: settled.TaskID, Since: workflow.Now(ctx)}
 	}
@@ -425,6 +428,7 @@ func (b *inbox) settle(ctx workflow.Context, settled InFlight, state kagent.Task
 		TaskID:       settled.TaskID,
 		State:        state,
 		Text:         text,
+		Data:         data,
 	})
 }
 

@@ -151,6 +151,33 @@ set `worker.callback.issuer` to the configured issuer with any trailing
 slash removed. An empty JWKS URL allows unsigned notifications. Each
 notification prompts a fresh task read from kagent.
 
+### Configure Git for changes
+
+The worker image includes Git and uses a scratch directory for each
+merge. It connects to the repository over HTTP or HTTPS. Use an HTTPS
+remote and supply credentials through `worker.env` when the repository
+requires authentication. Git accepts a URL-scoped authorization header
+from a Kubernetes Secret.
+
+```yaml
+worker:
+  env:
+    - name: GIT_CONFIG_COUNT
+      value: "1"
+    - name: GIT_CONFIG_KEY_0
+      value: "http.https://git.example.com/team/checkout.git.extraHeader"
+    - name: GIT_CONFIG_VALUE_0
+      valueFrom:
+        secretKeyRef:
+          name: slipway-git
+          key: authorization-header
+```
+
+The Secret value holds the complete HTTP authorization header. The
+Temporal workflow input uses a credential-free repository URL. The
+[Change guide](concepts/change.md) describes how to configure the planner
+and builders.
+
 ## Check the installation
 
 ```sh

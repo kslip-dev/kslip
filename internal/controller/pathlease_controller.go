@@ -92,7 +92,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if !lease.DeletionTimestamp.IsZero() {
 			continue
 		}
-		expiry := expiryOf(lease)
+		expiry := lease.ExpiresAt()
 		if lease.Status.Phase == slipwayv1alpha1.PathLeaseExpired || !now.Before(expiry) {
 			if err := r.report(ctx, lease, expiredStatus(lease)); err != nil {
 				return ctrl.Result{}, err
@@ -173,15 +173,6 @@ func (c *claimedPaths) conflictsWith(other *claimedPaths) bool {
 	return pathset.AnyIntersect(c.writes, other.writes) ||
 		pathset.AnyIntersect(c.writes, other.reads) ||
 		pathset.AnyIntersect(c.reads, other.writes)
-}
-
-// expiryOf returns when a lease expires unless it is renewed.
-func expiryOf(lease *slipwayv1alpha1.PathLease) time.Time {
-	renewed := lease.CreationTimestamp.Time
-	if lease.Spec.RenewTime != nil {
-		renewed = lease.Spec.RenewTime.Time
-	}
-	return renewed.Add(time.Duration(lease.Spec.LeaseDurationSeconds) * time.Second)
 }
 
 func expiredStatus(lease *slipwayv1alpha1.PathLease) slipwayv1alpha1.PathLeaseStatus {

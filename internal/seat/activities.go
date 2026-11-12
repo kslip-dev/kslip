@@ -18,6 +18,7 @@ package seat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -80,12 +81,14 @@ type Sent struct {
 	TaskID    string           `json:"taskID"`
 	State     kagent.TaskState `json:"state"`
 	Text      string           `json:"text,omitempty"`
+	Data      json.RawMessage  `json:"data,omitempty"`
 }
 
 // Checked is the state of a task when it was read.
 type Checked struct {
 	State kagent.TaskState `json:"state,omitempty"`
 	Text  string           `json:"text,omitempty"`
+	Data  json.RawMessage  `json:"data,omitempty"`
 	// Lost is set when the task does not exist any more, which is what
 	// replacing a seat's Session does to the tasks in it.
 	Lost bool `json:"lost,omitempty"`
@@ -167,7 +170,7 @@ func (a *Activities) Check(ctx context.Context, sessionID, taskID string) (Check
 	case err != nil:
 		return Checked{}, err
 	}
-	return Checked{State: task.State, Text: task.Text}, nil
+	return Checked{State: task.State, Text: task.Text, Data: task.Data}, nil
 }
 
 // callbackURL is where kagent reports that a task of the seat settled.
@@ -180,7 +183,7 @@ func (a *Activities) callbackURL(seat Seat) string {
 }
 
 func sentFrom(task *kagent.Task) Sent {
-	return Sent{SessionID: task.SessionID, TaskID: task.ID, State: task.State, Text: task.Text}
+	return Sent{SessionID: task.SessionID, TaskID: task.ID, State: task.State, Text: task.Text, Data: task.Data}
 }
 
 // refused turns a failed call into the error the activity fails with.

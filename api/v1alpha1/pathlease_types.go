@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -205,6 +207,15 @@ type PathLease struct {
 	Spec PathLeaseSpec `json:"spec"`
 	// +optional
 	Status PathLeaseStatus `json:"status,omitempty"`
+}
+
+// ExpiresAt returns the time the lease reaches its deadline without another renewal.
+func (l *PathLease) ExpiresAt() time.Time {
+	renewed := l.CreationTimestamp.Time
+	if l.Spec.RenewTime != nil {
+		renewed = l.Spec.RenewTime.Time
+	}
+	return renewed.Add(time.Duration(l.Spec.LeaseDurationSeconds) * time.Second)
 }
 
 // PathLeaseList contains a list of PathLeases.

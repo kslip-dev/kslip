@@ -17,6 +17,7 @@ temporal workflow execute --type Assign --task-queue slipway \
 
 The result includes the kagent Session ID and task ID when the assignment
 reaches kagent. It reports the task state and the agent's text when available.
+Structured results are returned in the `data` field.
 A `failure` field describes a dispatch failure, such as a claim that does
 not exist or a task that disappears.
 

@@ -67,7 +67,7 @@ worker:
     # Address of the Temporal server as host:port. Required when the worker runs.
     address: ""
     namespace: default
-  # Additional Temporal SDK environment variables. Use valueFrom to read
+  # Additional Temporal and Git environment variables. Use valueFrom to read
   # credentials from Secrets.
   env: []
   callback:

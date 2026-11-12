@@ -49,6 +49,7 @@ type model struct {
 	mu       sync.Mutex
 	requests []string
 	paused   *pausedAnswer
+	change   *changeScript
 }
 
 type pausedAnswer struct {
@@ -117,10 +118,12 @@ func (m *model) record(entry string) {
 
 // chatRequest is the part of a chat completions request the model reads.
 type chatRequest struct {
-	Stream   bool `json:"stream"`
-	Messages []struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
+	Stream         bool            `json:"stream"`
+	ResponseFormat json.RawMessage `json:"response_format"`
+	Messages       []struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallID string          `json:"tool_call_id"`
 	} `json:"messages"`
 }
 
@@ -163,6 +166,12 @@ func (m *model) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	question := request.latestUserText()
+	m.mu.Lock()
+	change := m.change
+	m.mu.Unlock()
+	if change != nil && change.serve(m, w, r, request, question) {
+		return
+	}
 	answer := ""
 	for known, reply := range answers {
 		if strings.Contains(question, known) {
@@ -188,20 +197,24 @@ func (m *model) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !request.Stream {
+	writeCompletion(w, request.Stream, map[string]any{"content": answer}, "stop")
+}
+
+func writeCompletion(w http.ResponseWriter, stream bool, payload map[string]any, reason string) {
+	if !stream {
 		w.Header().Set("Content-Type", "application/json")
+		payload["role"] = "assistant"
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "chatcmpl-slipway-e2e", "object": "chat.completion", "created": 1, "model": modelName,
 			"choices": []any{map[string]any{
-				"index": 0, "finish_reason": "stop",
-				"message": map[string]any{"role": "assistant", "content": answer},
+				"index": 0, "finish_reason": reason, "message": payload,
 			}},
 			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
 		})
 		return
 	}
 
-	// A stream is a role chunk, a content chunk, a finish chunk and a
+	// A stream is a role chunk, a message delta, a finish chunk and a
 	// terminator, each a server-sent event.
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -217,8 +230,8 @@ func (m *model) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	chunk(map[string]any{"role": "assistant", "content": ""}, nil)
-	chunk(map[string]any{"content": answer}, nil)
-	chunk(map[string]any{}, "stop")
+	chunk(payload, nil)
+	chunk(map[string]any{}, reason)
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	if flusher != nil {
 		flusher.Flush()

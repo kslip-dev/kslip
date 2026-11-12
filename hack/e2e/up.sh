@@ -15,7 +15,8 @@
 # limitations under the License.
 
 # Creates the end-to-end cluster and installs kagent, Agent Substrate,
-# Temporal and Slipway. Running it again brings the cluster up to date.
+# Temporal, the test Git server and Slipway. Running it again brings the
+# cluster up to date.
 #
 # `make e2e-up` supplies the environment this script reads.
 
@@ -58,6 +59,14 @@ echo "==> Temporal"
 kubectl create namespace slipway-system --dry-run=client --output=yaml | kubectl apply -f -
 kubectl --namespace slipway-system apply -f test/e2e/temporal.yaml
 kubectl --namespace slipway-system rollout status deployment/temporal --timeout=3m
+
+echo "==> Test Git server"
+git_image=slipway-e2e-git:dev
+"${container_tool}" build --tag "${git_image}" test/e2e/git
+"${KIND}" load docker-image "${git_image}" --name "${KIND_CLUSTER}"
+kubectl --namespace slipway-system apply -f test/e2e/git/deployment.yaml
+kubectl --namespace slipway-system rollout restart deployment/slipway-e2e-git
+kubectl --namespace slipway-system rollout status deployment/slipway-e2e-git --timeout=3m
 
 echo "==> Slipway"
 "${container_tool}" build --tag "${IMG}" .
