@@ -95,12 +95,16 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.kagent.auth.serviceAccountToken }}
           volumeMounts:
+            - name: git-scratch
+              mountPath: /tmp
+            {{- if .Values.kagent.auth.serviceAccountToken }}
             {{- include "slipway.kagent.tokenMount" . | nindent 12 }}
-          {{- end }}
-      {{- if .Values.kagent.auth.serviceAccountToken }}
+            {{- end }}
       volumes:
+        - name: git-scratch
+          emptyDir: {}
+        {{- if .Values.kagent.auth.serviceAccountToken }}
         {{- include "slipway.kagent.tokenVolume" . | nindent 8 }}
-      {{- end }}
+        {{- end }}
 {{- end }}

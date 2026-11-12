@@ -64,6 +64,9 @@ show kubectl logs --namespace slipway-system deployment/slipway-worker --tail=30
 section "Temporal log"
 show kubectl logs --namespace slipway-system deployment/temporal --tail=300
 
+section "Test Git server log"
+show kubectl logs --namespace slipway-system deployment/slipway-e2e-git --tail=300
+
 section "kagent controller log"
 show kubectl logs --namespace kagent deployment/kagent-controller --tail=400
 

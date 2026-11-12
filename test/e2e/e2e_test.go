@@ -366,7 +366,7 @@ func sessionExists(g Gomega, sessionID string) bool {
 // the Agent and a function that waits for the Agent to compile a revision
 // other than the given one; kagent pulls the runtime image and snapshots it
 // before the first.
-func newAgent(t *testing.T, g Gomega) (*kagentv1alpha3.Agent, func(other string) string) {
+func newAgent(t *testing.T, g Gomega, configure ...func(*kagentv1alpha3.Agent)) (*kagentv1alpha3.Agent, func(other string) string) {
 	t.Helper()
 	model := &kagentv1alpha3.ModelConfig{}
 	model.Namespace, model.GenerateName = kagentNamespace, "slipway-e2e-"
@@ -388,6 +388,9 @@ func newAgent(t *testing.T, g Gomega) (*kagentv1alpha3.Agent, func(other string)
 		SystemPrompt: "Reply briefly.",
 	}
 	agent.Spec.HarnessRef = corev1.LocalObjectReference{Name: harness}
+	for _, option := range configure {
+		option(agent)
+	}
 	g.Expect(kube.Create(ctx, agent)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), agent) })
 
@@ -568,12 +571,14 @@ func TestLeases(t *testing.T) {
 	// A repository of the test's own keeps leases left in the cluster by
 	// other runs out of the comparison.
 	prefix := "slipway-e2e-" + utilrand.String(5)
-	lease := func(suffix string, mode slipwayv1alpha1.PathLeaseMode, writes ...slipwayv1alpha1.PathPattern) *slipwayv1alpha1.PathLease {
+	lease := func(suffix string, mode slipwayv1alpha1.PathLeaseMode, duration int32, write slipwayv1alpha1.PathPattern,
+	) *slipwayv1alpha1.PathLease {
 		created := &slipwayv1alpha1.PathLease{}
 		created.Namespace, created.Name = kagentNamespace, prefix+"-"+suffix
 		created.Spec.Repository = "github.com/example/" + prefix
 		created.Spec.Mode = mode
-		created.Spec.Writes = writes
+		created.Spec.LeaseDurationSeconds = duration
+		created.Spec.Writes = []slipwayv1alpha1.PathPattern{write}
 		created.Spec.Holder = t.Name()
 		g.Expect(kube.Create(ctx, created)).To(Succeed())
 		t.Cleanup(func() { _ = kube.Delete(context.Background(), created) })
@@ -590,8 +595,8 @@ func TestLeases(t *testing.T) {
 	}
 
 	t.Log("An exclusive lease holds later work on its paths back.")
-	first := lease("a", slipwayv1alpha1.PathLeaseExclusive, "internal/cart/**")
-	second := lease("b", slipwayv1alpha1.PathLeaseOrdered, "internal/cart/cart.go")
+	first := lease("a", slipwayv1alpha1.PathLeaseExclusive, 0, "internal/cart/**")
+	second := lease("b", slipwayv1alpha1.PathLeaseOrdered, 0, "internal/cart/cart.go")
 	stands(first, slipwayv1alpha1.PathLeaseHeld, true)
 	stands(second, slipwayv1alpha1.PathLeasePending, false)
 	g.Expect(second.Status.WaitingFor).To(Equal([]string{first.Name}))
@@ -601,9 +606,17 @@ func TestLeases(t *testing.T) {
 	stands(second, slipwayv1alpha1.PathLeaseHeld, true)
 
 	t.Log("Ordered leases proceed together and merge in order.")
-	third := lease("c", slipwayv1alpha1.PathLeaseOrdered, "internal/**/cart.go")
+	third := lease("c", slipwayv1alpha1.PathLeaseOrdered, 0, "internal/**/cart.go")
 	stands(third, slipwayv1alpha1.PathLeaseHeld, false)
 	g.Expect(third.Status.MergeAfter).To(Equal([]string{second.Name}))
 	g.Expect(kube.Delete(ctx, second)).To(Succeed())
 	stands(third, slipwayv1alpha1.PathLeaseHeld, true)
+
+	t.Log("An expired exclusive lease releases waiting work without being deleted.")
+	expiring := lease("d", slipwayv1alpha1.PathLeaseExclusive, 10, "docs/**")
+	waiting := lease("e", slipwayv1alpha1.PathLeaseOrdered, 0, "docs/install.md")
+	stands(expiring, slipwayv1alpha1.PathLeaseHeld, true)
+	stands(waiting, slipwayv1alpha1.PathLeasePending, false)
+	stands(expiring, slipwayv1alpha1.PathLeaseExpired, false)
+	stands(waiting, slipwayv1alpha1.PathLeaseHeld, true)
 }

@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instructions": { "type": "string" },
+          "writes": { "type": "array", "items": { "type": "string" } },
+          "reads": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["instructions", "writes", "reads"]
+      }
+    }
+  },
+  "required": ["tasks"]
+}

@@ -37,11 +37,13 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	kube "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/kagent"
 	"github.com/tflynn3/slipway/internal/seat"
 )
@@ -99,6 +101,12 @@ func New(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 	if err != nil {
 		return nil, release(fmt.Errorf("create manager: %w", err))
 	}
+	direct, err := kube.New(cfg, kube.Options{
+		Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper(), HTTPClient: mgr.GetHTTPClient(),
+	})
+	if err != nil {
+		return nil, release(fmt.Errorf("create Change client: %w", err))
+	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return nil, release(fmt.Errorf("add liveness check: %w", err))
 	}
@@ -130,6 +138,7 @@ func New(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 		Workflows:       temporal,
 		CallbackBaseURL: opts.CallbackURL,
 	})
+	change.Register(tasks, &change.Kubernetes{Client: direct})
 	run := manager.RunnableFunc(func(ctx context.Context) error {
 		defer func() {
 			temporal.Close()

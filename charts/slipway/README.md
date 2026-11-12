@@ -39,7 +39,7 @@ including how to prepare kagent.
 | `worker.replicas` | `1` | Number of worker replicas that poll Temporal. |
 | `worker.temporal.address` | `""` | Address of the Temporal server as `host:port`. Required when the worker runs. |
 | `worker.temporal.namespace` | `default` | Temporal namespace for seat workflows. |
-| `worker.env` | `[]` | Additional Temporal SDK environment variables. Use `valueFrom` to read credentials from Secrets. |
+| `worker.env` | `[]` | Additional environment variables for Temporal and Git. Use `valueFrom` to read credentials from Secrets. |
 | `worker.callback.enabled` | `false` | Create an HTTP Service that receives notices from kagent. The worker checks tasks on a timer when disabled. |
 | `worker.callback.jwksURL` | `""` | URL of kagent's signing keys. An empty URL accepts unsigned notices. |
 | `worker.callback.issuer` | `""` | Expected issuer when verifying notices. Requires `worker.callback.jwksURL` when callbacks are enabled. |
@@ -49,6 +49,9 @@ Run more than one replica only with `controller.leaderElection` enabled.
 
 The controller and worker use the same ServiceAccount and kagent identity.
 kagent accepts work for each Session from the identity that created it.
+The worker's role also lets it create, renew and delete PathLeases.
+The chart publishes the [Change planner schema](../../docs/concepts/change.md#configure-the-seats)
+in the `<fullname>-change-plan` ConfigMap when the worker is enabled.
 
 ## CustomResourceDefinitions
 

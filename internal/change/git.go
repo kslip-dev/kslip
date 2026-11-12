@@ -1,0 +1,262 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package change
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
+)
+
+const (
+	baseRef     = "refs/slipway/base"
+	taskRef     = "refs/slipway/task"
+	pushTimeout = 10 * time.Second
+)
+
+var leaseRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`)
+
+// RepositoryKey returns the repository identity used to compare PathLeases.
+// HTTP and HTTPS URLs to the same host and path use the same identity.
+func RepositoryKey(repository string) (string, error) {
+	remote, err := url.Parse(repository)
+	if err != nil || remote.User != nil || remote.RawPath != "" || strings.ContainsAny(repository, "?#") ||
+		(remote.Scheme != "http" && remote.Scheme != "https") {
+		return "", errors.New("repository must be an HTTP or HTTPS Git URL with no credentials, query, or fragment")
+	}
+	host := strings.ToLower(strings.TrimSuffix(remote.Hostname(), "."))
+	path := strings.TrimSuffix(strings.TrimSuffix(remote.Path, "/"), ".git")
+	key := host + path
+	if host == "" || len(key) > 253 || !leaseRepositoryPattern.MatchString(key) {
+		return "", errors.New("repository host and path must form a PathLease repository name")
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "." || segment == ".." {
+			return "", errors.New("repository path contains a relative segment")
+		}
+	}
+	return key, nil
+}
+
+// ValidateBranch checks a branch name before it is used to form a Git ref.
+func ValidateBranch(branch string) error {
+	invalid := fmt.Errorf("%q is not a valid Git branch name", branch)
+	if branch == "" || branch == "HEAD" || branch == "@" || strings.HasPrefix(branch, "-") ||
+		strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") ||
+		strings.ContainsAny(branch, " ~^:?*[\\") || strings.ContainsFunc(branch, func(r rune) bool { return r < ' ' || r == 127 }) {
+		return invalid
+	}
+	for part := range strings.SplitSeq(branch, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return invalid
+		}
+	}
+	return nil
+}
+
+// MergeInput identifies the branches and the lease authorizing the merge.
+type MergeInput struct {
+	Repository string
+	BaseBranch string
+	TaskBranch string
+	Lease      LeaseKey
+}
+
+// MergeResult reports the task commit merged into the base, or the current
+// base commit when the builder needs to rebase.
+type MergeResult struct {
+	Commit     string
+	BaseCommit string
+	Moved      bool
+}
+
+// GitActivities merges task branches using the worker's Git credentials.
+type GitActivities struct {
+	CheckLease func(context.Context, LeaseKey) error
+}
+
+// Merge updates the base only when it still points to the commit checked for
+// fast-forward ancestry. Repeating a successful merge leaves the ref alone.
+func (a *GitActivities) Merge(ctx context.Context, in MergeInput) (result MergeResult, resultErr error) {
+	if err := validateMergeInput(in); err != nil {
+		return MergeResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidMergeInput", err)
+	}
+	if a.CheckLease == nil {
+		return MergeResult{}, temporal.NewNonRetryableApplicationError("Git merge requires a lease check", "MissingLeaseCheck", nil)
+	}
+	dir, err := os.MkdirTemp("", "slipway-merge-")
+	if err != nil {
+		return MergeResult{}, fmt.Errorf("create Git scratch directory: %w", err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(dir)) }()
+	repo := gitRepository(dir)
+	if _, err := repo.run(ctx, "init", "--bare", "--template="); err != nil {
+		return MergeResult{}, fmt.Errorf("initialize Git scratch repository: %w", err)
+	}
+
+	base := "refs/heads/" + in.BaseBranch
+	task := "refs/heads/" + in.TaskBranch
+	if err := repo.fetch(ctx, in.Repository, "+"+base+":"+baseRef, "+"+task+":"+taskRef); err != nil {
+		return MergeResult{}, fmt.Errorf("fetch base and task branches: %w", err)
+	}
+	baseCommit, err := repo.revision(ctx, baseRef)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	taskCommit, err := repo.revision(ctx, taskRef)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if landed {
+		return MergeResult{Commit: taskCommit}, a.CheckLease(ctx, in.Lease)
+	}
+	forward, err := repo.ancestor(ctx, baseCommit, taskCommit)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if !forward {
+		return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+	}
+	if err := a.CheckLease(ctx, in.Lease); err != nil {
+		return MergeResult{}, err
+	}
+
+	// The exact expected ref makes the ancestry check and update safe even
+	// when a concurrent writer rewinds or deletes the base branch.
+	pushCtx, cancelPush := context.WithTimeout(ctx, pushTimeout)
+	_, pushErr := repo.run(pushCtx, "push", "--no-verify", "--recurse-submodules=no",
+		"--force-with-lease="+base+":"+baseCommit, "--", in.Repository, taskCommit+":"+base)
+	cancelPush()
+	if pushErr == nil {
+		return MergeResult{Commit: taskCommit}, nil
+	}
+	return repo.checkPush(ctx, in.Repository, base, baseCommit, taskCommit, pushErr)
+}
+
+func validateMergeInput(in MergeInput) error {
+	if _, err := RepositoryKey(in.Repository); err != nil {
+		return err
+	}
+	if err := errors.Join(ValidateBranch(in.BaseBranch), ValidateBranch(in.TaskBranch)); err != nil {
+		return err
+	}
+	if in.BaseBranch == in.TaskBranch {
+		return errors.New("base branch and task branch must be distinct")
+	}
+	return nil
+}
+
+type gitRepository string
+
+func (repo gitRepository) run(ctx context.Context, args ...string) (string, error) {
+	commandArgs := slices.Concat([]string{"-C", string(repo), "-c", "http.followRedirects=false"}, args)
+	cmd := exec.CommandContext(ctx, "git", commandArgs...)
+	cmd.Env = gitEnvironment()
+	// Git starts a transport helper as a child. Stop the helper as well when
+	// an activity is canceled or a push reaches its deadline.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 5 * time.Second
+	// Git or a remote may include credential material in diagnostic output.
+	// Command errors retain the exit status without returning that output.
+	output, err := cmd.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+func gitEnvironment() []string {
+	// Keep Git configuration and credentials while isolating Git's repository
+	// state from the environment in which the worker was started.
+	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		key, _, _ := strings.Cut(variable, "=")
+		switch key {
+		case "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_DIR", "GIT_GRAFT_FILE",
+			"GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_QUARANTINE_PATH",
+			"GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE":
+			return true
+		}
+		return false
+	})
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https", "GIT_NO_REPLACE_OBJECTS=1")
+}
+
+func (repo gitRepository) fetch(ctx context.Context, repository string, refspecs ...string) error {
+	_, err := repo.run(ctx, append([]string{"fetch", "--no-tags", "--no-recurse-submodules", "--", repository}, refspecs...)...)
+	return err
+}
+
+func (repo gitRepository) revision(ctx context.Context, ref string) (string, error) {
+	commit, err := repo.run(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve fetched Git ref %s: %w", ref, err)
+	}
+	return commit, nil
+}
+
+func (repo gitRepository) ancestor(ctx context.Context, earlier, later string) (bool, error) {
+	_, err := repo.run(ctx, "merge-base", "--is-ancestor", earlier, later)
+	if err == nil {
+		return true, nil
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("check Git commit ancestry: %w", err)
+}
+
+// checkPush distinguishes a failed push from a lost response and a racing
+// writer. The task commit comes from the original fetch, even if its branch
+// has since moved.
+func (repo gitRepository) checkPush(ctx context.Context, remote, ref, oldBase, taskCommit string, pushErr error) (MergeResult, error) {
+	if err := repo.fetch(ctx, remote, "+"+ref+":"+baseRef); err != nil {
+		return MergeResult{}, errors.Join(fmt.Errorf("push fast-forward: %w", pushErr), fmt.Errorf("recheck base branch: %w", err))
+	}
+	base, err := repo.revision(ctx, baseRef)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	landed, err := repo.ancestor(ctx, taskCommit, base)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if landed {
+		return MergeResult{Commit: taskCommit}, nil
+	}
+	if base != oldBase {
+		return MergeResult{BaseCommit: base, Moved: true}, nil
+	}
+	return MergeResult{}, fmt.Errorf("push fast-forward: %w", pushErr)
+}

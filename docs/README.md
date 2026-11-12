@@ -16,6 +16,7 @@
 | [AgentSet](concepts/agentset.md) | A team of seats: groups of claims, how they are named, and how changes to the set reach them. |
 | [Seat dispatch](concepts/dispatch.md) | How to send work to a seat and read its outcome. |
 | [PathLease](concepts/pathlease.md) | A claim on repository paths: patterns, conflicts, modes and the life of a lease. |
+| [Change](concepts/change.md) | How planner and builder seats take a request through to Git commits. |
 
 ## Architecture
 

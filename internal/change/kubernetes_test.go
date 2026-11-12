@@ -1,0 +1,127 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package change
+
+import (
+	"testing"
+	"time"
+
+	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
+)
+
+func changeKubernetes(t *testing.T, objects ...client.Object) *Kubernetes {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	NewWithT(t).Expect(slipwayv1alpha1.AddToScheme(scheme)).To(Succeed())
+	return &Kubernetes{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&slipwayv1alpha1.PathLease{}).Build()}
+}
+
+func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
+	g := NewWithT(t)
+	group := func(name string, replicas int32) slipwayv1alpha1.ClaimGroup {
+		return slipwayv1alpha1.ClaimGroup{
+			Name: name, Replicas: &replicas, Template: slipwayv1alpha1.AgentClaimTemplate{
+				Spec: slipwayv1alpha1.AgentClaimSpec{AgentRef: slipwayv1alpha1.AgentReference{Name: name}},
+			},
+		}
+	}
+	set := &slipwayv1alpha1.AgentSet{
+		Namespace: "team", Name: "checkout", UID: "set-uid",
+		Spec: slipwayv1alpha1.AgentSetSpec{Claims: []slipwayv1alpha1.ClaimGroup{group("planner", 1), group("builder", 12)}},
+	}
+	claim := func(name, role, index string) *slipwayv1alpha1.AgentClaim {
+		return &slipwayv1alpha1.AgentClaim{
+			Namespace: set.Namespace, Name: name,
+			Labels: map[string]string{
+				slipwayv1alpha1.LabelAgentSetName: set.Name,
+				slipwayv1alpha1.LabelClaimGroup:   role,
+				slipwayv1alpha1.LabelClaimIndex:   index,
+			},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, slipwayv1alpha1.GroupVersion.WithKind("AgentSet"))},
+			Spec:            slipwayv1alpha1.AgentClaimSpec{AgentRef: slipwayv1alpha1.AgentReference{Name: role}},
+			Status:          slipwayv1alpha1.AgentClaimStatus{Phase: slipwayv1alpha1.AgentClaimBound, Session: &slipwayv1alpha1.BoundSession{}},
+		}
+	}
+	foreign := claim("builder-0", "builder", "0")
+	foreign.OwnerReferences[0].UID = "other-set"
+	stale := claim("builder-12", "builder", "12")
+	planner := claim("planner-0", "planner", "0")
+	first, second := claim("builder-2", "builder", "2"), claim("builder-10", "builder", "10")
+	kube := changeKubernetes(t, set, planner, first, second, foreign, stale)
+
+	resolved, err := kube.ResolveSeats(t.Context(), Input{
+		Namespace: set.Namespace, AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(resolved.Planner).To(Equal(seat.Seat{Namespace: set.Namespace, Claim: planner.Name}))
+	g.Expect(resolved.Builders).To(Equal([]seat.Seat{
+		{Namespace: set.Namespace, Claim: first.Name},
+		{Namespace: set.Namespace, Claim: second.Name},
+	}))
+}
+
+func TestLeaseActivitiesProtectOwnershipAndExpiry(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube := changeKubernetes(t)
+	key := LeaseKey{Namespace: "team", Name: "task-01", Holder: "task-01"}
+	req := LeaseRequest{Key: key, Repository: "git.example.com/team/checkout", Task: Task{
+		Writes: []slipwayv1alpha1.PathPattern{"internal/**"},
+	}}
+	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
+	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
+	unowned := key
+	unowned.Holder = "other-run"
+	g.Expect(kube.ReleaseLease(ctx, unowned)).To(MatchError(ContainSubstring("different holder")))
+	lease := &slipwayv1alpha1.PathLease{}
+	name := client.ObjectKey{Namespace: key.Namespace, Name: key.Name}
+	g.Expect(kube.Client.Get(ctx, name, lease)).To(Succeed())
+	g.Expect(lease.Spec.Repository).To(Equal(req.Repository))
+	g.Expect(lease.Spec.Writes).To(Equal(req.Task.Writes))
+
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-40 * time.Second)))
+	g.Expect(kube.Client.Update(ctx, lease)).To(Succeed())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("waiting to merge")))
+	status, err := kube.RenewLease(ctx, key)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status).To(Equal(LeaseStatus{}))
+	g.Expect(kube.Client.Get(ctx, name, lease)).To(Succeed())
+	g.Expect(time.Until(lease.ExpiresAt())).To(BeNumerically(">", 55*time.Second))
+
+	lease.Status.Phase = slipwayv1alpha1.PathLeaseHeld
+	lease.Status.ObservedGeneration = lease.Generation
+	lease.Status.Conditions = []metav1.Condition{{Type: slipwayv1alpha1.PathLeaseConditionMergeReady, Status: metav1.ConditionTrue}}
+	g.Expect(kube.Client.Status().Update(ctx, lease)).To(Succeed())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(Succeed())
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-time.Minute)))
+	g.Expect(kube.Client.Update(ctx, lease)).To(Succeed())
+	_, err = kube.RenewLease(ctx, key)
+	g.Expect(err).To(MatchError(ContainSubstring("expired")))
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("expired")))
+	g.Expect(kube.ReleaseLease(ctx, key)).To(Succeed())
+	g.Expect(kube.ReleaseLease(ctx, key)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(kube.Client.Get(ctx, name, lease))).To(BeTrue())
+}

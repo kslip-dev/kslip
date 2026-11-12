@@ -107,9 +107,10 @@ docker-build: ## Build the image for the local platform.
 	$(CONTAINER_TOOL) build -t $(IMG) .
 
 .PHONY: test-image
-test-image: docker-build ## Check that both binaries in the image start.
+test-image: docker-build ## Check the Slipway and Git binaries in the image.
 	$(CONTAINER_TOOL) run --rm $(IMG) --metrics-bind-address=0 --help
 	$(CONTAINER_TOOL) run --rm --entrypoint /slipway-worker $(IMG) --callback-bind-address=:8080 --help
+	$(CONTAINER_TOOL) run --rm --entrypoint git $(IMG) --version
 
 .PHONY: docker-push
 docker-push: ## Push the image.
@@ -146,7 +147,7 @@ E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
 E2E_IMG ?= slipway:e2e
 
 .PHONY: e2e-up
-e2e-up: kind helm kagent-cli ## Create the end-to-end cluster with kagent, Agent Substrate, Temporal and Slipway.
+e2e-up: kind helm kagent-cli ## Create the end-to-end cluster and install its components.
 	KIND="$(KIND)" HELM="$(HELM)" KAGENT="$(KAGENT)" CONTAINER_TOOL="$(CONTAINER_TOOL)" \
 	KIND_CLUSTER="$(KIND_CLUSTER)" KIND_NODE_IMAGE="$(KIND_NODE_IMAGE)" \
 	KUBECONFIG="$(E2E_KUBECONFIG)" IMG="$(E2E_IMG)" \

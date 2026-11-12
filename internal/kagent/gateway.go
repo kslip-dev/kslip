@@ -18,6 +18,7 @@ package kagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -95,7 +96,11 @@ func (g *Gateway) Send(ctx context.Context, sessionID string, message Message) (
 		if err != nil {
 			return nil, classifyTask("get task", err)
 		}
-		if answered := fromA2A(read); slices.Contains(answered.Messages, message.ID) {
+		answered, err := fromA2A(read)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(answered.Messages, message.ID) {
 			return answered, nil
 		}
 	}
@@ -116,7 +121,7 @@ func (g *Gateway) Send(ctx context.Context, sessionID string, message Message) (
 	if !isTask {
 		return nil, fmt.Errorf("send message: kagent answered with %T, not a task", result)
 	}
-	return fromA2A(task), nil
+	return fromA2A(task)
 }
 
 // Waiting implements Tasks.
@@ -135,7 +140,7 @@ func (g *Gateway) Waiting(ctx context.Context, sessionID string) (*Task, error) 
 			return nil, classifyTask("list tasks", err)
 		}
 		if len(listed.Tasks) > 0 {
-			return fromA2A(listed.Tasks[0]), nil
+			return fromA2A(listed.Tasks[0])
 		}
 	}
 	return nil, nil
@@ -153,7 +158,7 @@ func (g *Gateway) Get(ctx context.Context, sessionID, taskID string) (*Task, err
 	if err != nil {
 		return nil, classifyTask("get task", err)
 	}
-	return fromA2A(task), nil
+	return fromA2A(task)
 }
 
 // Cancel implements Tasks.
@@ -168,12 +173,16 @@ func (g *Gateway) Cancel(ctx context.Context, sessionID, taskID string) (*Task, 
 	if err != nil {
 		return nil, classifyTask("cancel task", err)
 	}
-	return fromA2A(task), nil
+	return fromA2A(task)
 }
 
 // fromA2A reduces an A2A task to what Slipway acts on.
-func fromA2A(task *a2a.Task) *Task {
-	result := &Task{ID: string(task.ID), SessionID: task.ContextID, Text: said(task)}
+func fromA2A(task *a2a.Task) (*Task, error) {
+	data, err := structuredResult(task)
+	if err != nil {
+		return nil, fmt.Errorf("encode structured result of task %s: %w", task.ID, err)
+	}
+	result := &Task{ID: string(task.ID), SessionID: task.ContextID, Text: said(task), Data: data}
 	for _, message := range task.History {
 		result.Messages = append(result.Messages, message.ID)
 	}
@@ -193,7 +202,19 @@ func fromA2A(task *a2a.Task) *Task {
 	default:
 		result.State = TaskWorking
 	}
-	return result
+	return result, nil
+}
+
+// structuredResult reads the last data part of the task's artifacts.
+func structuredResult(task *a2a.Task) (json.RawMessage, error) {
+	for _, artifact := range slices.Backward(task.Artifacts) {
+		for _, part := range slices.Backward(artifact.Parts) {
+			if data := part.Data(); data != nil {
+				return json.Marshal(data)
+			}
+		}
+	}
+	return nil, nil
 }
 
 // said gathers what the agent said in a task: the text of its artifacts, or
