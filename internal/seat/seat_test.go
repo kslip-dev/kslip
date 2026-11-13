@@ -30,6 +30,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/grpc/codes"
 
@@ -148,6 +149,15 @@ func (r *run) taskID(position int) string {
 		r.t.Fatalf("the seat has %d tasks, not %d", len(tasks), position+1)
 	}
 	return string(tasks[position].ID)
+}
+
+func TestInboxReplaysHistoryFromAnOlderWorker(t *testing.T) {
+	// An older worker ignores the owned assignment flag and cancellation
+	// signal. It polls the task and holds the seat when it asks for input.
+	replayer := worker.NewWorkflowReplayer()
+	replayer.RegisterWorkflowWithOptions(SeatWorkflow, workflow.RegisterOptions{Name: SeatWorkflowName})
+	NewWithT(t).Expect(replayer.ReplayWorkflowHistoryFromJSONFile(nil,
+		"testdata/inbox-before-owned-dispatch.json")).To(Succeed())
 }
 
 func TestInboxWorksThroughAssignmentsInOrder(t *testing.T) {
@@ -371,6 +381,96 @@ func TestInboxKeepsTheSeatForAnAnswer(t *testing.T) {
 			State: kagent.TaskCompleted, Text: "The cart shows a total.",
 		}},
 	}))
+}
+
+func TestInboxReleasesASeatWhenItsOwnerCannotAnswer(t *testing.T) {
+	g := NewWithT(t)
+	r := newRun(newBench(t))
+	r.notices()
+
+	owned := work("owned", "Rename the package.")
+	owned.CancelOnWait = true
+	r.assign(0, owned)
+	r.assign(0, work("other", "Add a total to the cart."))
+	r.settleAt(10*time.Second, a2a.TaskStateInputRequired, "Rename it to what?")
+	r.at(20*time.Second, func() {
+		g.Expect(r.tasks()).To(HaveLen(2), "the next assignment takes the seat promptly")
+		g.Expect(r.tasks()[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+		r.settle(a2a.TaskStateCompleted, "The cart shows a total.")
+	})
+	g.Expect(r.open(SeatInput{Seat: builder})).To(Succeed())
+
+	g.Expect(r.replied()).To(HaveLen(2))
+	g.Expect(r.replied()[0].outcome.State).To(Equal(kagent.TaskInputRequired))
+	g.Expect(r.replied()[1].outcome.State).To(Equal(kagent.TaskCompleted))
+}
+
+func TestInboxCancelsOnlyTheAssignmentsItsOwnersStop(t *testing.T) {
+	g := NewWithT(t)
+	r := newRun(newBench(t))
+	r.notices()
+
+	active := work("active", "Do the work.")
+	active.CancelOnWait = true
+	queued := work("queued", "Do more work.")
+	queued.CancelOnWait = true
+	early := work("early", "Start this work.")
+	early.CancelOnWait = true
+	var canceled []string
+	r.env.OnSignalExternalWorkflow(mock.Anything, "requester", "", "seat-canceled", mock.Anything).Return(
+		func(_, _, _, _ string, arg any) error {
+			outcome := arg.(Outcome)
+			g.Expect(outcome.Failure).To(BeEmpty())
+			canceled = append(canceled, outcome.AssignmentID)
+			return nil
+		})
+
+	r.assign(0, active)
+	r.assign(time.Second, queued)
+	r.assign(2*time.Second, work("other", "Add a total to the cart."))
+	r.at(3*time.Second, func() { r.env.SignalWorkflow("cancel-assignment", early) })
+	r.assign(4*time.Second, early)
+	r.at(5*time.Second, func() { r.env.SignalWorkflow("cancel-assignment", queued) })
+	r.assign(6*time.Second, queued)
+	r.at(7*time.Second, func() { r.env.SignalWorkflow("cancel-assignment", active) })
+	r.at(10*time.Second, func() {
+		g.Expect(r.tasks()).To(HaveLen(2))
+		g.Expect(r.tasks()[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+		g.Expect(r.tasks()[1].History[0].ID).To(Equal("other"))
+		r.settle(a2a.TaskStateCompleted, "Done.")
+	})
+	g.Expect(r.open(SeatInput{Seat: builder})).To(Succeed())
+
+	g.Expect(canceled).To(Equal([]string{"early", "queued", "active"}))
+	g.Expect(r.replied()).To(HaveLen(1))
+	g.Expect(r.replied()[0].outcome.AssignmentID).To(Equal("other"))
+}
+
+func TestInboxCancelsAnAcceptedSendWhoseResponseWasLost(t *testing.T) {
+	g := NewWithT(t)
+	r := newRun(newBench(t))
+	r.notices()
+	owned := work("owned", "Do the work.")
+	owned.CancelOnWait = true
+	r.kagent.LoseNextResponses(codes.Unavailable)
+	var acknowledged bool
+	r.env.OnSignalExternalWorkflow(mock.Anything, "requester", "", canceledSignal, mock.Anything).Return(
+		func(_, _, _, _ string, arg any) error {
+			g.Expect(arg).To(Equal(Outcome{AssignmentID: owned.ID}))
+			acknowledged = true
+			return nil
+		})
+	r.assign(0, owned)
+	r.at(time.Second, func() {
+		g.Expect(r.tasks()).To(HaveLen(1), "kagent accepted the work before the reply was lost")
+		r.env.SignalWorkflow(cancelSignal, owned)
+	})
+	r.at(3*time.Second, func() {
+		g.Expect(acknowledged).To(BeTrue())
+		g.Expect(r.tasks()).To(HaveLen(1))
+		g.Expect(r.tasks()[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+	})
+	g.Expect(r.open(SeatInput{Seat: builder})).To(Succeed())
 }
 
 func TestInboxGivesUpASeatWhoseTaskGetsNoAnswer(t *testing.T) {

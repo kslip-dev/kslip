@@ -51,13 +51,13 @@ type PathPattern string
 // +kubebuilder:validation:XValidation:rule="self.mode == oldSelf.mode",message="mode is immutable"
 // +kubebuilder:validation:XValidation:rule="self.holder == oldSelf.holder",message="holder is immutable"
 type PathLeaseSpec struct {
-	// Repository identifies the repository the paths belong to, as a host and
-	// path without a scheme: github.com/acme/checkout. Leases are compared
-	// only with leases of the same namespace that name the same repository,
-	// written the same way.
+	// Repository identifies the repository the paths belong to, as a host,
+	// optional port and path without a scheme: github.com/acme/checkout.
+	// Leases are compared only with leases of the same namespace that name
+	// the same repository, written the same way.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`
 	// +required
 	Repository string `json:"repository"`
 

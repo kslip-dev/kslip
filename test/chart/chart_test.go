@@ -133,6 +133,17 @@ func controllerContainer(g Gomega, objects []*unstructured.Unstructured) map[str
 	return containers[0].(map[string]any)
 }
 
+func TestWorkerReplacesPollersTogether(t *testing.T) {
+	g := NewWithT(t)
+	objects := render(t, "worker.enabled=true", "worker.temporal.address=temporal:7233")
+	deployment := find(objects, "Deployment", "slipway-worker")
+	g.Expect(deployment).NotTo(BeNil())
+	strategy, found, err := unstructured.NestedString(deployment.Object, "spec", "strategy", "type")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(strategy).To(Equal("Recreate"))
+}
+
 func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 	cases := map[string][]string{
 		"defaults":                 nil,

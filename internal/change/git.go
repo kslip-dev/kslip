@@ -25,10 +25,12 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -38,20 +40,42 @@ const (
 	pushTimeout = 10 * time.Second
 )
 
-var leaseRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`)
+var leaseRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
 
 // RepositoryKey returns the repository identity used to compare PathLeases.
-// HTTP and HTTPS URLs to the same host and path use the same identity.
+// The identity preserves nondefault ports and case-sensitive paths.
 func RepositoryKey(repository string) (string, error) {
+	return repositoryKey(repository, false)
+}
+
+func repositoryKey(repository string, legacy bool) (string, error) {
 	remote, err := url.Parse(repository)
 	if err != nil || remote.User != nil || remote.RawPath != "" || strings.ContainsAny(repository, "?#") ||
 		(remote.Scheme != "http" && remote.Scheme != "https") {
 		return "", errors.New("repository must be an HTTP or HTTPS Git URL with no credentials, query, or fragment")
 	}
 	host := strings.ToLower(strings.TrimSuffix(remote.Hostname(), "."))
-	path := strings.TrimSuffix(strings.TrimSuffix(remote.Path, "/"), ".git")
-	key := host + path
-	if host == "" || len(key) > 253 || !leaseRepositoryPattern.MatchString(key) {
+	path := strings.TrimSuffix(remote.Path, "/")
+	if !legacy && host == "github.com" {
+		path = strings.ToLower(path)
+	}
+	path = strings.TrimSuffix(path, ".git")
+	portSuffix := ""
+	if port := remote.Port(); !legacy && port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return "", errors.New("repository has an invalid port")
+		}
+		defaultPort := uint64(443)
+		if remote.Scheme == "http" {
+			defaultPort = 80
+		}
+		if number != defaultPort {
+			portSuffix = ":" + strconv.FormatUint(number, 10)
+		}
+	}
+	key := host + portSuffix + path
+	if host == "" || strings.Contains(host, ":") || len(key) > 253 || !leaseRepositoryPattern.MatchString(key) {
 		return "", errors.New("repository host and path must form a PathLease repository name")
 	}
 	for segment := range strings.SplitSeq(path, "/") {
@@ -136,7 +160,9 @@ func (a *GitActivities) Merge(ctx context.Context, in MergeInput) (result MergeR
 		return MergeResult{}, err
 	}
 	if landed {
-		return MergeResult{Commit: taskCommit}, a.CheckLease(ctx, in.Lease)
+		// A previous push can land before a retry or lease failure. The lease
+		// authorizes updating the ref, and this path leaves the ref alone.
+		return MergeResult{Commit: taskCommit}, nil
 	}
 	forward, err := repo.ancestor(ctx, baseCommit, taskCommit)
 	if err != nil {
@@ -145,20 +171,39 @@ func (a *GitActivities) Merge(ctx context.Context, in MergeInput) (result MergeR
 	if !forward {
 		return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
 	}
+	// Let Temporal deliver a pending cancellation before obtaining a fresh
+	// merge authorization and starting the push.
+	if activity.IsActivity(ctx) {
+		activity.RecordHeartbeat(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return MergeResult{}, err
+	}
 	if err := a.CheckLease(ctx, in.Lease); err != nil {
+		return MergeResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return MergeResult{}, err
 	}
 
 	// The exact expected ref makes the ancestry check and update safe even
 	// when a concurrent writer rewinds or deletes the base branch.
-	pushCtx, cancelPush := context.WithTimeout(ctx, pushTimeout)
+	// Let the push and its readback finish after cancellation. Keep the
+	// activity deadline so waiting for the outcome stays bounded.
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(2 * pushTimeout)
+	}
+	finishCtx, finish := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer finish()
+	pushCtx, cancelPush := context.WithTimeout(finishCtx, pushTimeout)
 	_, pushErr := repo.run(pushCtx, "push", "--no-verify", "--recurse-submodules=no",
 		"--force-with-lease="+base+":"+baseCommit, "--", in.Repository, taskCommit+":"+base)
 	cancelPush()
 	if pushErr == nil {
 		return MergeResult{Commit: taskCommit}, nil
 	}
-	return repo.checkPush(ctx, in.Repository, base, baseCommit, taskCommit, pushErr)
+	return repo.checkPush(finishCtx, in.Repository, base, baseCommit, taskCommit, pushErr)
 }
 
 func validateMergeInput(in MergeInput) error {

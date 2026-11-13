@@ -338,6 +338,9 @@ func TestLeaseValidation(t *testing.T) {
 		return lease
 	}
 	l.g.Expect(kube.Create(ctx, valid(), client.DryRunAll)).To(Succeed())
+	withPort := valid()
+	withPort.Spec.Repository = "git.example.com:8443/acme/checkout"
+	l.g.Expect(kube.Create(ctx, withPort, client.DryRunAll)).To(Succeed())
 
 	for name, mutate := range map[string]func(*slipwayv1alpha1.PathLeaseSpec){
 		"repository with a scheme": func(spec *slipwayv1alpha1.PathLeaseSpec) {

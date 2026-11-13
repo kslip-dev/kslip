@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,13 +38,14 @@ import (
 )
 
 const (
-	maxTasks          = 32
-	maxPaths          = 64
-	maxPatternLength  = 256
-	maxInstructions   = 16 * 1024
-	maxRebases        = 3
-	renewInterval     = 15 * time.Second
-	maxChangeDuration = 45 * time.Minute
+	maxTasks         = 32
+	maxPaths         = 64
+	maxPatternLength = 256
+	maxInstructions  = 16 * 1024
+	minRebaseBudget  = 3
+	renewInterval    = 15 * time.Second
+	defaultTimeout   = 45 * time.Minute
+	maxTimeout       = 2 * time.Hour
 )
 
 type changeRun struct {
@@ -51,38 +53,87 @@ type changeRun struct {
 	repository string
 	runID      string
 	seats      *seat.Client
+	legacy     bool
 }
 
 // Workflow plans a change, runs one task at a time on each builder, and
 // advances the base branch as the tasks' leases become ready.
-func Workflow(ctx workflow.Context, input Input) (result Result, err error) {
-	repository, err := validateInput(input)
+func Workflow(parent workflow.Context, input Input) (Result, error) {
+	// Existing histories use their original repository key, rebase budget,
+	// and detached dispatch behavior.
+	legacy := workflow.GetVersion(parent, "change-recovery", workflow.DefaultVersion, 1) == workflow.DefaultVersion
+	repository, err := validateInput(input, legacy)
 	if err != nil {
 		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidChange", err)
 	}
-	ctx, cancel := workflow.WithCancel(kubernetesActivities(ctx))
+	timeout := defaultTimeout
+	if input.Timeout != "" {
+		timeout, err = time.ParseDuration(input.Timeout)
+		if err != nil || timeout <= 0 || timeout > maxTimeout {
+			message := fmt.Sprintf("timeout must be a positive Go duration of at most %s", maxTimeout)
+			return Result{}, temporal.NewNonRetryableApplicationError(message, "InvalidChange", err)
+		}
+	}
+	ctx, cancel := workflow.WithCancel(kubernetesActivities(parent))
+	defer cancel()
 	timedOut := false
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		if workflow.Sleep(ctx, maxChangeDuration) == nil {
+		if workflow.Sleep(ctx, timeout) == nil {
 			timedOut = true
 			cancel()
 		}
 	})
-	defer func() {
-		cancel()
-		if timedOut {
-			message := fmt.Sprintf("the change exceeded its %s time limit", maxChangeDuration)
-			err = temporal.NewNonRetryableApplicationError(message, "ChangeTimedOut", err)
-		}
-	}()
+	historyLimit := false
+	if !legacy {
+		// The server records this suggestion in each Workflow Task's history.
+		// Reuse those wakeups so checking the limit creates no extra timers.
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			if workflow.Await(ctx, workflow.GetInfo(ctx).GetContinueAsNewSuggested) == nil {
+				historyLimit = true
+				cancel()
+			}
+		})
+	}
 
 	run := changeRun{
 		input:      input,
 		repository: repository,
 		runID:      workflow.GetInfo(ctx).WorkflowExecution.RunID,
 		seats:      seat.NewClient(ctx),
+		legacy:     legacy,
 	}
-	return run.execute(ctx)
+	result, err := run.execute(ctx)
+	if err == nil && !timedOut && !historyLimit && parent.Err() == nil {
+		return result, nil
+	}
+	// Temporal serializes either a workflow's result or its error. Keep the
+	// completed tasks in the failure details, with gaps removed in plan order.
+	result.Tasks = slices.DeleteFunc(result.Tasks, func(task TaskResult) bool { return task.Commit == "" })
+	switch {
+	case parent.Err() != nil:
+		if err == nil {
+			err = parent.Err()
+		}
+		return Result{}, temporal.NewCanceledError(result, err.Error())
+	case timedOut:
+		message := fmt.Sprintf("the change exceeded its %s time limit", timeout)
+		return Result{}, changeFailure(message, "ChangeTimedOut", err, result)
+	case historyLimit:
+		return Result{}, changeFailure("the change reached Temporal's workflow history threshold", "ChangeHistoryLimit", err, result)
+	case len(result.Tasks) > 0:
+		return Result{}, changeFailure(err.Error(), "ChangeFailed", nil, result)
+	default:
+		return Result{}, err
+	}
+}
+
+func changeFailure(message, kind string, cause error, result Result) error {
+	// The worker classifies any error wrapping a CanceledError as a workflow
+	// cancellation, including cancellation of work after an internal deadline.
+	if temporal.IsCanceledError(cause) {
+		cause = errors.New(cause.Error())
+	}
+	return temporal.NewNonRetryableApplicationError(message, kind, cause, result)
 }
 
 func (run changeRun) execute(ctx workflow.Context) (Result, error) {
@@ -108,7 +159,7 @@ func (run changeRun) execute(ctx workflow.Context) (Result, error) {
 	for first := 0; first < len(plan.Tasks); first += len(seats.Builders) {
 		last := min(first+len(seats.Builders), len(plan.Tasks))
 		if err := run.wave(ctx, first, plan.Tasks[first:last], seats.Builders, result.Tasks[first:last]); err != nil {
-			return Result{}, err
+			return result, err
 		}
 	}
 	return result, nil
@@ -117,11 +168,11 @@ func (run changeRun) execute(ctx workflow.Context) (Result, error) {
 func kubernetesActivities(ctx workflow.Context) workflow.Context {
 	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout:    8 * time.Second,
-		ScheduleToCloseTimeout: 25 * time.Second,
+		ScheduleToCloseTimeout: 3 * time.Minute,
 		WaitForCancellation:    true,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval: time.Second,
-			MaximumInterval: 4 * time.Second,
+			MaximumInterval: 10 * time.Second,
 		},
 	})
 }
@@ -133,6 +184,11 @@ func (run changeRun) wave(ctx workflow.Context, first int, tasks []Task, builder
 	defer cancel()
 
 	wait := workflow.NewWaitGroup(ctx)
+	// Allow for a fast-forward by each peer and keep headroom for other writers.
+	rebaseBudget := minRebaseBudget
+	if !run.legacy {
+		rebaseBudget += len(tasks) - 1
+	}
 	var failed error
 	for index, task := range tasks {
 		if ctx.Err() != nil {
@@ -159,15 +215,16 @@ func (run changeRun) wave(ctx workflow.Context, first int, tasks []Task, builder
 		wait.Add(1)
 		workflow.Go(ctx, func(ctx workflow.Context) {
 			defer wait.Done()
-			result, err := run.build(ctx, builders[index], key, branch, task)
+			result, err := run.build(ctx, builders[index], key, branch, task, rebaseBudget)
+			results[index] = result
 			if err != nil {
 				if failed == nil {
 					failed = fmt.Errorf("task %d: %w", number, err)
+				} else if stopErr := seat.StopFailure(err); stopErr != nil {
+					failed = errors.Join(failed, fmt.Errorf("stop the seat for task %d: %w", number, stopErr))
 				}
 				cancel()
-				return
 			}
-			results[index] = result
 		})
 	}
 
@@ -183,17 +240,23 @@ func (run changeRun) wave(ctx workflow.Context, first int, tasks []Task, builder
 }
 
 func (run changeRun) build(
-	ctx workflow.Context, builder seat.Seat, key LeaseKey, branch string, task Task,
+	ctx workflow.Context, builder seat.Seat, key LeaseKey, branch string, task Task, rebaseBudget int,
 ) (result TaskResult, err error) {
 	ctx, cancel := workflow.WithCancel(ctx)
+	renewCtx, stopRenewing := ctx, func() {}
+	if !run.legacy {
+		// Keep the lease while a canceled task drains its seat or merge.
+		renewCtx, stopRenewing = workflow.NewDisconnectedContext(ctx)
+	}
 	defer func() {
 		cancel()
+		stopRenewing()
 		err = errors.Join(err, releaseLease(ctx, key))
 	}()
 
 	var lease LeaseStatus
 	var renewalError error
-	workflow.Go(ctx, func(ctx workflow.Context) {
+	workflow.Go(renewCtx, func(ctx workflow.Context) {
 		renewalError = renewLease(ctx, key, &lease)
 		if renewalError != nil {
 			cancel()
@@ -201,9 +264,9 @@ func (run changeRun) build(
 	})
 
 	merge := MergeInput{Repository: run.input.Repository, BaseBranch: run.input.BaseBranch, TaskBranch: branch, Lease: key}
-	result, err = run.buildAndMerge(ctx, builder, &lease, merge, task)
-	if renewalError != nil {
-		return TaskResult{}, renewalError
+	result, err = run.buildAndMerge(ctx, builder, &lease, merge, task, rebaseBudget)
+	if result.Commit == "" && renewalError != nil {
+		return TaskResult{}, errors.Join(renewalError, seat.StopFailure(err))
 	}
 	return result, err
 }
@@ -236,7 +299,7 @@ func releaseLease(ctx workflow.Context, key LeaseKey) error {
 }
 
 func (run changeRun) buildAndMerge(
-	ctx workflow.Context, builder seat.Seat, lease *LeaseStatus, merge MergeInput, task Task,
+	ctx workflow.Context, builder seat.Seat, lease *LeaseStatus, merge MergeInput, task Task, rebaseBudget int,
 ) (TaskResult, error) {
 	if err := workflow.Await(ctx, func() bool { return lease.Held }); err != nil {
 		return TaskResult{}, err
@@ -259,8 +322,8 @@ func (run changeRun) buildAndMerge(
 		if !merged.Moved {
 			return TaskResult{Branch: merge.TaskBranch, Commit: merged.Commit}, nil
 		}
-		if rebases == maxRebases {
-			return TaskResult{}, fmt.Errorf("the base branch still needs a rebase after %d attempts", maxRebases)
+		if rebases == rebaseBudget {
+			return TaskResult{}, fmt.Errorf("the base branch still needs a rebase after %d attempts", rebaseBudget)
 		}
 		if err := run.rebase(ctx, builder, merge, merged.BaseCommit); err != nil {
 			return TaskResult{}, err
@@ -269,15 +332,18 @@ func (run changeRun) buildAndMerge(
 }
 
 func mergeBranch(ctx workflow.Context, merge MergeInput) (MergeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return MergeResult{}, err
+	}
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout:    2 * time.Minute,
 		ScheduleToCloseTimeout: 5 * time.Minute,
-		// Keep the lease until a merge that may have reached the remote ends.
+		// Cancel queued attempts and retries. Wait for an active attempt so
+		// it can report a push that reached the remote.
 		WaitForCancellation: true,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval: time.Second,
-			MaximumInterval: 5 * time.Second,
-			MaximumAttempts: 7,
+			MaximumInterval: 15 * time.Second,
 		},
 	})
 	var merged MergeResult
@@ -299,7 +365,11 @@ func (run changeRun) rebase(ctx workflow.Context, builder seat.Seat, merge Merge
 }
 
 func (run changeRun) assign(ctx workflow.Context, target seat.Seat, prompt string) (seat.Outcome, error) {
-	outcome, err := run.seats.Assign(ctx, target, prompt)
+	assign := run.seats.AssignOwned
+	if run.legacy || run.input.KeepSeatWork {
+		assign = run.seats.Assign
+	}
+	outcome, err := assign(ctx, target, prompt)
 	switch {
 	case err != nil:
 		return seat.Outcome{}, err
@@ -320,7 +390,7 @@ func pathList(patterns []slipwayv1alpha1.PathPattern) string {
 	return strings.Join(values, ", ")
 }
 
-func validateInput(input Input) (string, error) {
+func validateInput(input Input, legacy bool) (string, error) {
 	for _, name := range []struct {
 		field string
 		value string
@@ -341,7 +411,7 @@ func validateInput(input Input) (string, error) {
 	if err := ValidateBranch(input.BaseBranch); err != nil {
 		return "", fmt.Errorf("base branch: %w", err)
 	}
-	return RepositoryKey(input.Repository)
+	return repositoryKey(input.Repository, legacy)
 }
 
 func readPlan(outcome seat.Outcome) (Plan, error) {

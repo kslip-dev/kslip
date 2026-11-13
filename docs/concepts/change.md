@@ -5,15 +5,16 @@ A `Change` turns a request for a Git repository into tasks for an
 the paths it writes or reads. The worker acquires an ordered
 [PathLease](pathlease.md) for each task and gives it a branch and a builder
 seat. Each builder works on one task at a time. The worker renews the
-leases while the tasks run.
+leases while the tasks run. A lease lasts five minutes and the worker
+renews it with four minutes remaining. Kubernetes operations retry for
+up to three minutes.
 
 When a lease reports `MergeReady`, the worker fast-forwards the base
 branch to the task commit. If the base has advanced and the task branch
 needs a rebase, the same builder rebases and pushes its task branch.
-The worker allows up to three rebases per task and gives each Change
-45 minutes to plan, build and merge. It releases each lease when the
-task finishes or fails. Merges that already succeeded stay on the base
-branch.
+Each task gets one rebase for every other task in its batch, plus three for
+other writers. The next batch starts when the builders finish the current
+batch. The worker releases each lease when the task finishes or fails.
 
 ## Configure the seats
 
@@ -71,10 +72,29 @@ temporal workflow execute --type Change --task-queue slipway \
 ```
 
 Use an HTTP or HTTPS Git remote. Slipway compares leases within one
-namespace using the lowercase hostname and repository path with the
-terminal `.git` removed. Submit changes that share leases in the same
-namespace using the same repository identity.
+namespace using the lowercase hostname, any nondefault port, and the
+repository path with a trailing slash and terminal `.git` removed.
+Slipway lowercases the path on `github.com` and preserves path case on
+other hosts. Submit changes that share leases in the same namespace using
+the same repository identity.
+
+Set `timeout` to a positive Go duration string up to `"2h"`. The default
+is 45 minutes for planning, building and merging. A Change also stops
+early if Temporal recommends starting a fresh workflow history. When the
+Change exits early, it stops queued or running assignments it owns. It
+cancels assignments that ask for input.
+Set `keepSeatWork` to `true` to leave the seat's work running or waiting
+for input under the normal [dispatch rules](dispatch.md). The Change
+still releases its leases. When the Change stops, pending merge retries
+are canceled. A push already underway and its verification can finish
+during cleanup. The Change reports a cleanup error if the worker cannot
+confirm that a seat stopped.
 
 The result lists task branches and the commits that landed, in plan order.
+On failure after a merge, the first Temporal error detail contains the same
+result shape with the tasks that landed. A timeout, history limit or caller
+cancellation also includes this detail. Merged commits stay on the base
+branch.
+
 To exercise the workflow with a real model, use a test repository and set
 the planner's and builders' kagent ModelConfigs to your model provider.

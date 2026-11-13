@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -54,16 +55,16 @@ const (
 		`{"instructions":"Update totals.","writes":["checkout/**"],"reads":["prices/**"]}]}`
 )
 
-type dispatchFunc func(seat.Assignment) error
+type dispatchFunc func(string, seat.Assignment) error
 
 func (dispatch dispatchFunc) SignalWithStartWorkflow(
-	_ context.Context, _, _ string, signal any, _ client.StartWorkflowOptions, _ any, _ ...any,
+	_ context.Context, _, name string, signal any, _ client.StartWorkflowOptions, _ any, _ ...any,
 ) (client.WorkflowRun, error) {
 	assignment, ok := signal.(seat.Assignment)
 	if !ok {
 		return nil, errors.New("signal is not a seat assignment")
 	}
-	return nil, dispatch(assignment)
+	return nil, dispatch(name, assignment)
 }
 
 type workflowBench struct {
@@ -71,8 +72,10 @@ type workflowBench struct {
 	mu  sync.Mutex
 
 	assigned []seat.Assignment
+	canceled []seat.Assignment
 	acquired []LeaseRequest
 	released []LeaseKey
+	stop     func(seat.Assignment) bool
 }
 
 func newWorkflowBench(plan string, answer func(seat.Assignment) *seat.Outcome) *workflowBench {
@@ -94,7 +97,16 @@ func newWorkflowBench(plan string, answer func(seat.Assignment) *seat.Outcome) *
 		return nil
 	}, activity.RegisterOptions{Name: ReleaseLeaseActivity})
 
-	seat.Register(bench.env, &seat.Activities{Workflows: dispatchFunc(func(assignment seat.Assignment) error {
+	seat.Register(bench.env, &seat.Activities{Workflows: dispatchFunc(func(name string, assignment seat.Assignment) error {
+		if name == "cancel-assignment" {
+			bench.mu.Lock()
+			bench.canceled = append(bench.canceled, assignment)
+			bench.mu.Unlock()
+			if bench.stop == nil || bench.stop(assignment) {
+				bench.env.SignalWorkflow("seat-canceled", seat.Outcome{AssignmentID: assignment.ID})
+			}
+			return nil
+		}
 		bench.mu.Lock()
 		bench.assigned = append(bench.assigned, assignment)
 		bench.mu.Unlock()
@@ -190,6 +202,7 @@ func TestChangeRenewsAndReleasesTheLeaseWhenCanceled(t *testing.T) {
 
 	g.Expect(temporal.IsCanceledError(bench.env.GetWorkflowError())).To(BeTrue())
 	g.Expect(bench.assigned).To(HaveLen(2), "the builder has work in flight")
+	g.Expect(bench.canceled).To(Equal(bench.assigned[1:]))
 	g.Expect(renewals).To(BeNumerically(">=", 4), "the lease is renewed while the builder works")
 	g.Expect(bench.acquired).To(HaveLen(1))
 	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key}))
@@ -211,8 +224,182 @@ func TestChangeReleasesTheLeaseWhenRenewalFails(t *testing.T) {
 
 	g.Expect(bench.env.GetWorkflowError()).To(MatchError(ContainSubstring("the lease expired")))
 	g.Expect(bench.assigned).To(HaveLen(2), "the builder has work in flight")
+	g.Expect(bench.canceled).To(Equal(bench.assigned[1:]))
 	g.Expect(bench.acquired).To(HaveLen(1))
 	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key}))
+}
+
+func TestChangeReportsSeatStopFailureAfterAnotherTaskFails(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(twoTasks, func(seat.Assignment) *seat.Outcome { return nil })
+	bench.stop = func(seat.Assignment) bool { return false }
+	secondRenewals := 0
+	bench.env.RegisterActivityWithOptions(func(_ context.Context, key LeaseKey) (LeaseStatus, error) {
+		if strings.HasSuffix(key.Name, "-02") {
+			secondRenewals++
+			if secondRenewals > 1 {
+				return LeaseStatus{}, temporal.NewNonRetryableApplicationError("the lease expired", "ExpiredLease", nil)
+			}
+		}
+		return LeaseStatus{Held: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+	bench.env.RegisterDelayedCallback(func() {
+		bench.mu.Lock()
+		defer bench.mu.Unlock()
+		for _, assignment := range bench.assigned {
+			if assignment.Seat == testSeats.Builders[0] {
+				bench.env.SignalWorkflow("seat-outcome", seat.Outcome{
+					AssignmentID: assignment.ID, State: kagent.TaskFailed,
+				})
+			}
+		}
+	}, renewInterval+time.Second)
+	bench.env.RegisterDelayedCallback(func() {
+		bench.mu.Lock()
+		defer bench.mu.Unlock()
+		for _, assignment := range bench.canceled {
+			bench.env.SignalWorkflow("seat-canceled", seat.Outcome{
+				AssignmentID: assignment.ID, Failure: "kagent did not stop the task",
+			})
+		}
+	}, renewInterval+2*time.Second)
+
+	bench.env.ExecuteWorkflow(Workflow, testChange)
+
+	g.Expect(bench.canceled).To(HaveLen(1))
+	g.Expect(bench.canceled[0].Seat).To(Equal(testSeats.Builders[1]))
+	err := bench.env.GetWorkflowError()
+	g.Expect(err).To(MatchError(ContainSubstring("task 1: build:")))
+	g.Expect(err).To(MatchError(ContainSubstring("stop the seat for task 2: kagent did not stop the task")))
+}
+
+func TestChangeReportsCommitsWhenALaterTaskFails(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(twoTasks, func(assignment seat.Assignment) *seat.Outcome {
+		if strings.Contains(assignment.Text, "Update totals.") {
+			return &seat.Outcome{State: kagent.TaskFailed}
+		}
+		return &seat.Outcome{State: kagent.TaskCompleted}
+	})
+	bench.env.RegisterActivityWithOptions(func(context.Context, Input) (Seats, error) {
+		return Seats{Planner: testSeats.Planner, Builders: testSeats.Builders[:1]}, nil
+	}, activity.RegisterOptions{Name: ResolveSeatsActivity, DisableAlreadyRegisteredCheck: true})
+	bench.env.RegisterActivityWithOptions(func(context.Context, LeaseKey) (LeaseStatus, error) {
+		return LeaseStatus{Held: true, MergeReady: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+	var landed TaskResult
+	bench.env.RegisterActivityWithOptions(func(_ context.Context, merge MergeInput) (MergeResult, error) {
+		landed = TaskResult{Branch: merge.TaskBranch, Commit: "cart-commit"}
+		return MergeResult{Commit: landed.Commit}, nil
+	}, activity.RegisterOptions{Name: MergeActivity})
+
+	bench.env.ExecuteWorkflow(Workflow, testChange)
+
+	err := bench.env.GetWorkflowError()
+	g.Expect(err).To(MatchError(ContainSubstring("task 2: build:")))
+	var failure *temporal.ApplicationError
+	g.Expect(errors.As(err, &failure)).To(BeTrue())
+	g.Expect(failure.Type()).To(Equal("ChangeFailed"))
+	var partial Result
+	g.Expect(failure.Details(&partial)).To(Succeed())
+	g.Expect(partial.Tasks).To(Equal([]TaskResult{landed}))
+}
+
+func TestChangeDeadlineCanLeaveSeatWorkRunning(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(oneTask, func(seat.Assignment) *seat.Outcome { return nil })
+	bench.env.RegisterActivityWithOptions(func(context.Context, LeaseKey) (LeaseStatus, error) {
+		return LeaseStatus{Held: true, MergeReady: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+	input := testChange
+	input.Timeout = "1m30s"
+	input.KeepSeatWork = true
+
+	start := bench.env.Now()
+	bench.env.ExecuteWorkflow(Workflow, input)
+
+	err := bench.env.GetWorkflowError()
+	g.Expect(err).To(MatchError(ContainSubstring("exceeded its 1m30s time limit")))
+	g.Expect(temporal.IsCanceledError(err)).To(BeFalse())
+	g.Expect(bench.env.Now().Sub(start)).To(BeNumerically(">=", 90*time.Second))
+	g.Expect(bench.assigned).To(HaveLen(2))
+	g.Expect(bench.canceled).To(BeEmpty())
+	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key}))
+}
+
+func TestChangeRejectsTimeoutsOverTwoHours(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(oneTask, func(seat.Assignment) *seat.Outcome { return nil })
+	input := testChange
+	input.Timeout = "2h1ns"
+
+	bench.env.ExecuteWorkflow(Workflow, input)
+
+	g.Expect(bench.env.GetWorkflowError()).To(MatchError(ContainSubstring("timeout must be")))
+	g.Expect(bench.assigned).To(BeEmpty())
+}
+
+func TestChangeStopsBeforeTheHistoryLimitAndReportsLandedCommits(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(twoTasks, func(assignment seat.Assignment) *seat.Outcome {
+		if strings.Contains(assignment.Text, "Update totals.") {
+			return nil
+		}
+		return &seat.Outcome{State: kagent.TaskCompleted}
+	})
+	bench.env.RegisterActivityWithOptions(func(context.Context, Input) (Seats, error) {
+		return Seats{Planner: testSeats.Planner, Builders: testSeats.Builders[:1]}, nil
+	}, activity.RegisterOptions{Name: ResolveSeatsActivity, DisableAlreadyRegisteredCheck: true})
+	bench.env.RegisterActivityWithOptions(func(context.Context, LeaseKey) (LeaseStatus, error) {
+		return LeaseStatus{Held: true, MergeReady: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+	var landed TaskResult
+	bench.env.RegisterActivityWithOptions(func(_ context.Context, merge MergeInput) (MergeResult, error) {
+		landed = TaskResult{Branch: merge.TaskBranch, Commit: "cart-commit"}
+		return MergeResult{Commit: landed.Commit}, nil
+	}, activity.RegisterOptions{Name: MergeActivity})
+	bench.env.RegisterDelayedCallback(func() { bench.env.SetContinueAsNewSuggested(true) }, 2*renewInterval)
+	input := testChange
+	input.Timeout = "2h"
+	start := bench.env.Now()
+
+	bench.env.ExecuteWorkflow(Workflow, input)
+
+	err := bench.env.GetWorkflowError()
+	var failure *temporal.ApplicationError
+	g.Expect(errors.As(err, &failure)).To(BeTrue(), "workflow error: %v", err)
+	g.Expect(failure.Type()).To(Equal("ChangeHistoryLimit"))
+	g.Expect(temporal.IsCanceledError(err)).To(BeFalse())
+	var partial Result
+	g.Expect(failure.Details(&partial)).To(Succeed())
+	g.Expect(partial.Tasks).To(Equal([]TaskResult{landed}))
+	g.Expect(bench.env.Now().Sub(start)).To(BeNumerically("<", defaultTimeout))
+	g.Expect(bench.canceled).To(Equal(bench.assigned[2:]))
+	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key, bench.acquired[1].Key}))
+}
+
+func TestChangeRenewsAfterAnAPIServerOutage(t *testing.T) {
+	g := NewWithT(t)
+	bench := newWorkflowBench(oneTask, func(seat.Assignment) *seat.Outcome {
+		return &seat.Outcome{State: kagent.TaskCompleted}
+	})
+	// Retried activities can observe their scheduled time advancing while the
+	// Temporal test clock advances without a real outage.
+	bench.env.RegisterActivityWithOptions(func(ctx context.Context, _ LeaseKey) (LeaseStatus, error) {
+		if activity.GetInfo(ctx).Attempt < 9 {
+			return LeaseStatus{}, errors.New("API server unavailable")
+		}
+		return LeaseStatus{Held: true, MergeReady: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+	bench.env.RegisterActivityWithOptions(func(context.Context, MergeInput) (MergeResult, error) {
+		return MergeResult{Commit: "cart-commit"}, nil
+	}, activity.RegisterOptions{Name: MergeActivity})
+
+	start := bench.env.Now()
+	bench.env.ExecuteWorkflow(Workflow, testChange)
+
+	g.Expect(bench.env.GetWorkflowError()).NotTo(HaveOccurred())
+	g.Expect(bench.env.Now().Sub(start)).To(BeNumerically(">", 30*time.Second))
 }
 
 func TestChangeRejectsAPlanWithInvalidPaths(t *testing.T) {
@@ -224,4 +411,78 @@ func TestChangeRejectsAPlanWithInvalidPaths(t *testing.T) {
 
 	g.Expect(bench.env.GetWorkflowError()).To(MatchError(ContainSubstring("invalid plan task 1")))
 	g.Expect(bench.acquired).To(BeEmpty())
+}
+
+// TestChangeMergesFiveDisjointTasks runs one task per builder with disjoint
+// writes. Builder turns take equal time: each merge attempt waits for
+// every unmerged task to reach the merge, and one fast-forward wins each round.
+func TestChangeMergesFiveDisjointTasks(t *testing.T) {
+	t.Run("only builders", func(t *testing.T) { testMergeRace(t, false) })
+	t.Run("outside writer", func(t *testing.T) { testMergeRace(t, true) })
+}
+
+func testMergeRace(t *testing.T, outsideWriter bool) {
+	const builders = 5
+	g := NewWithT(t)
+	tasks := make([]string, 0, builders)
+	seats := Seats{Planner: testSeats.Planner, Builders: make([]seat.Seat, 0, builders)}
+	for i := range builders {
+		tasks = append(tasks, fmt.Sprintf(`{"instructions":"Task %d.","writes":["dir%d/**"]}`, i, i))
+		seats.Builders = append(seats.Builders, seat.Seat{Namespace: "team-a", Claim: fmt.Sprintf("checkout-builder-%d", i)})
+	}
+	plan := `{"tasks":[` + strings.Join(tasks, ",") + `]}`
+
+	bench := newWorkflowBench(plan, func(seat.Assignment) *seat.Outcome {
+		return &seat.Outcome{State: kagent.TaskCompleted}
+	})
+	bench.env.RegisterActivityWithOptions(func(context.Context, Input) (Seats, error) {
+		return seats, nil
+	}, activity.RegisterOptions{Name: ResolveSeatsActivity, DisableAlreadyRegisteredCheck: true})
+	bench.env.RegisterActivityWithOptions(func(context.Context, LeaseKey) (LeaseStatus, error) {
+		return LeaseStatus{Held: true, MergeReady: true}, nil
+	}, activity.RegisterOptions{Name: RenewLeaseActivity})
+
+	var (
+		mu       sync.Mutex
+		unmerged = builders
+		arrived  = 0
+		release  = make(chan struct{})
+		base     = 0
+		landed   = 0
+	)
+	bench.env.RegisterActivityWithOptions(func(ctx context.Context, in MergeInput) (MergeResult, error) {
+		mu.Lock()
+		arrived++
+		if arrived == unmerged {
+			close(release)
+			release = make(chan struct{})
+			arrived = 0
+			base++
+			if outsideWriter && base == 1 {
+				mu.Unlock()
+				return MergeResult{Moved: true, BaseCommit: "outside-commit"}, nil
+			}
+			unmerged--
+			landed++
+			mu.Unlock()
+			return MergeResult{Commit: fmt.Sprintf("commit-%d", base)}, nil
+		}
+		wait := release
+		mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return MergeResult{}, ctx.Err()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return MergeResult{Moved: true, BaseCommit: fmt.Sprintf("commit-%d", base)}, nil
+	}, activity.RegisterOptions{Name: MergeActivity})
+
+	bench.env.ExecuteWorkflow(Workflow, testChange)
+	g.Expect(landed).To(Equal(builders))
+	g.Expect(bench.env.GetWorkflowError()).NotTo(HaveOccurred())
+	var result Result
+	g.Expect(bench.env.GetWorkflowResult(&result)).To(Succeed())
+	g.Expect(result.Tasks).To(HaveLen(builders))
 }

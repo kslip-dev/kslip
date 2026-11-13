@@ -13,6 +13,9 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   replicas: {{ .Values.worker.replicas }}
+  # Keep different workflow implementations off the same Temporal queue.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "slipway.worker.selectorLabels" . | nindent 6 }}

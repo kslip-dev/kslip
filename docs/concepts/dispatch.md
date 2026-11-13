@@ -25,6 +25,10 @@ When the task state is `input-required`, the inbox holds the seat for an
 answer for up to 30 minutes. Run `Assign` with the same seat, the returned
 `taskID`, and the answer in `text` to continue that task.
 
+Canceling an `Assign` workflow stops the wait. The seat keeps any work its
+inbox has received. The [Change workflow](change.md#submit-a-change)
+stops its own assignments by default when it exits early.
+
 ## Task updates
 
 The worker reads the task from kagent to determine its state. By default it

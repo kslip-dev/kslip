@@ -110,6 +110,9 @@ type Tasks interface {
 	// Waiting returns the task of a Session that waits for an answer, or nil
 	// when none does. It returns ErrNotFound when the Session does not exist.
 	Waiting(ctx context.Context, sessionID string) (*Task, error)
+	// Active returns the unfinished task of a Session, or nil when there is
+	// none. It returns ErrNotFound when the Session does not exist.
+	Active(ctx context.Context, sessionID string) (*Task, error)
 	// Cancel ends a task of a Session and returns it. A task that has ended
 	// is returned as it is. Cancel returns ErrNotFound when the Session or
 	// the task does not exist.

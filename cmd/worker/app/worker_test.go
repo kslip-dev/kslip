@@ -18,6 +18,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -32,6 +33,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	. "github.com/onsi/gomega"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/kagent"
 	fakekagent "github.com/tflynn3/slipway/internal/kagent/fake"
 	"github.com/tflynn3/slipway/internal/seat"
@@ -203,16 +207,16 @@ func newBench(t *testing.T) *bench {
 	opts.CallbackURL = "http://" + opts.CallbackBindAddress
 	start(t, opts)
 
-	temporal, err := temporalclient.Dial(temporalclient.Options{HostPort: temporalAddress})
+	workflowClient, err := temporalclient.Dial(temporalclient.Options{HostPort: temporalAddress})
 	if err != nil {
 		t.Fatalf("connect to Temporal: %v", err)
 	}
-	t.Cleanup(temporal.Close)
+	t.Cleanup(workflowClient.Close)
 
 	return &bench{
 		t:        t,
 		kagent:   server,
-		temporal: temporal,
+		temporal: workflowClient,
 		seat:     seat.Seat{Namespace: "default", Claim: name},
 		session:  session.ID,
 	}
@@ -328,6 +332,81 @@ func TestWorkerReportsWorkForASeatThatDoesNotExist(t *testing.T) {
 	failed := b.outcome(b.assign(seat.AssignInput{Text: "Do the work."}))
 	g.Expect(failed.Failure).To(Equal("the work did not reach the seat: AgentClaim default/no-such-claim does not exist"))
 	g.Expect(failed.State).To(BeEmpty())
+}
+
+func TestWorkerReportsChangeDeadlineAndCancellationDetails(t *testing.T) {
+	g := NewWithT(t)
+	b := newBench(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	claim := &slipwayv1alpha1.AgentClaim{}
+	g.Expect(kube.Get(ctx, client.ObjectKey{Namespace: b.seat.Namespace, Name: b.seat.Claim}, claim)).To(Succeed())
+	// Both groups refer to the same seat because neither Change gets past planning.
+	set := &slipwayv1alpha1.AgentSet{
+		Namespace: claim.Namespace, Name: claim.Name,
+		Spec: slipwayv1alpha1.AgentSetSpec{Claims: []slipwayv1alpha1.ClaimGroup{{
+			Name: "work", Template: slipwayv1alpha1.AgentClaimTemplate{Spec: claim.Spec},
+		}}},
+	}
+	g.Expect(kube.Create(ctx, set)).To(Succeed())
+	t.Cleanup(func() {
+		if err := kube.Delete(context.Background(), claim); err != nil {
+			t.Errorf("delete change test AgentClaim: %v", err)
+		}
+		if err := kube.Delete(context.Background(), set); err != nil {
+			t.Errorf("delete change test AgentSet: %v", err)
+		}
+	})
+	claim.Labels = map[string]string{
+		slipwayv1alpha1.LabelAgentSetName: set.Name,
+		slipwayv1alpha1.LabelClaimGroup:   "work",
+		slipwayv1alpha1.LabelClaimIndex:   "0",
+	}
+	claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(set, slipwayv1alpha1.GroupVersion.WithKind("AgentSet"))}
+	g.Expect(kube.Update(ctx, claim)).To(Succeed())
+
+	input := change.Input{
+		Namespace: set.Namespace, AgentSet: set.Name, PlannerGroup: "work", BuilderGroup: "work",
+		Repository: "https://git.example.com/team/checkout.git", BaseBranch: "main", Request: "Improve checkout.",
+		Timeout: "5s",
+	}
+	options := temporalclient.StartWorkflowOptions{TaskQueue: seat.TaskQueue}
+	started, err := b.temporal.ExecuteWorkflow(ctx, options, change.WorkflowName, input)
+	g.Expect(err).NotTo(HaveOccurred())
+	err = started.Get(ctx, nil)
+	failure, ok := errors.AsType[*temporal.ApplicationError](err)
+	g.Expect(ok).To(BeTrue(), "workflow error: %v", err)
+	g.Expect(failure.Type()).To(Equal("ChangeTimedOut"))
+	var result change.Result
+	g.Expect(failure.Details(&result)).To(Succeed())
+	g.Expect(result.Tasks).To(BeEmpty())
+	tasks := b.kagent.Tasks(b.session)
+	g.Expect(tasks).To(HaveLen(1))
+	g.Expect(tasks[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+
+	input.Timeout = ""
+	input.Request = "Check cancellation."
+	started, err = b.temporal.ExecuteWorkflow(ctx, options, change.WorkflowName, input)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Eventually(func() string {
+		tasks := b.tasks()
+		if len(tasks) == 0 {
+			return ""
+		}
+		return strings.Join(tasks[len(tasks)-1], "\n")
+	}).WithContext(ctx).Should(ContainSubstring(input.Request))
+	g.Expect(b.temporal.CancelWorkflow(ctx, started.GetID(), started.GetRunID())).To(Succeed())
+	err = started.Get(ctx, nil)
+	canceled, ok := errors.AsType[*temporal.CanceledError](err)
+	g.Expect(ok).To(BeTrue(), "workflow error: %v", err)
+	var reason string
+	g.Expect(canceled.Details(&result, &reason)).To(Succeed())
+	g.Expect(result.Tasks).To(BeEmpty())
+	tasks = b.kagent.Tasks(b.session)
+	g.Expect(tasks).To(HaveLen(2))
+	g.Expect(tasks[1].Status.State).To(Equal(a2a.TaskStateCanceled))
 }
 
 func TestWorkerServesProbes(t *testing.T) {

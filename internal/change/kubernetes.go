@@ -35,7 +35,9 @@ import (
 )
 
 const (
-	leaseDuration = time.Minute
+	leaseDurationSeconds = int32(5 * time.Minute / time.Second)
+	// Start renewing early enough for the activity to retry through an outage.
+	leaseRenewWindow = 4 * time.Minute
 	// Leave more time on the lease than the Git push can use.
 	mergeLeaseWindow = pushTimeout + 5*time.Second
 )
@@ -130,7 +132,7 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 			Reads:                req.Task.Reads,
 			Mode:                 slipwayv1alpha1.PathLeaseOrdered,
 			Holder:               key.Holder,
-			LeaseDurationSeconds: int32(leaseDuration / time.Second),
+			LeaseDurationSeconds: leaseDurationSeconds,
 		},
 	}
 	err := k.Client.Create(ctx, lease)
@@ -158,18 +160,21 @@ func (k *Kubernetes) RenewLease(ctx context.Context, key LeaseKey) (LeaseStatus,
 	if err != nil {
 		return LeaseStatus{}, err
 	}
+	// Use the last observed status to schedule work. The renewal advances the
+	// generation, so VerifyMergeLease still waits for fresh status before pushing.
+	status := LeaseStatus{
+		Held:       lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld,
+		MergeReady: mergeReady(lease),
+	}
 	now := time.Now()
-	// Space updates so the controller can reconcile the generation it reads.
-	if lease.ExpiresAt().Sub(now) <= leaseDuration/2 {
+	if lease.ExpiresAt().Sub(now) <= leaseRenewWindow || lease.Spec.LeaseDurationSeconds < leaseDurationSeconds {
+		lease.Spec.LeaseDurationSeconds = max(lease.Spec.LeaseDurationSeconds, leaseDurationSeconds)
 		lease.Spec.RenewTime = new(metav1.NewMicroTime(now))
 		if err := k.Client.Update(ctx, lease); err != nil {
 			return LeaseStatus{}, err
 		}
 	}
-	return LeaseStatus{
-		Held:       lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld,
-		MergeReady: mergeReady(lease),
-	}, nil
+	return status, nil
 }
 
 // VerifyMergeLease checks the lease again immediately before the Git activity

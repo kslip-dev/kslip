@@ -102,6 +102,14 @@ func (a *Activities) Deliver(ctx context.Context, assignment Assignment) error {
 	return err
 }
 
+// DeliverCancellation asks an inbox to stop an assignment. A cancellation
+// that precedes the assignment also prevents a repeated delivery from starting it.
+func (a *Activities) DeliverCancellation(ctx context.Context, assignment Assignment) error {
+	_, err := a.Workflows.SignalWithStartWorkflow(ctx, assignment.Seat.WorkflowID(), cancelSignal, assignment,
+		client.StartWorkflowOptions{TaskQueue: TaskQueue}, SeatWorkflowName, SeatInput{Seat: assignment.Seat})
+	return err
+}
+
 // Send delivers an assignment to the Session bound to its seat and returns
 // the task that holds it, without waiting for the agent. An assignment is
 // delivered once, however often it is sent.
@@ -171,6 +179,56 @@ func (a *Activities) Check(ctx context.Context, sessionID, taskID string) (Check
 		return Checked{}, err
 	}
 	return Checked{State: task.State, Text: task.Text, Data: task.Data}, nil
+}
+
+// StopTask ends an assignment's task if it still holds the Session. When a
+// send lost its response, only a task that took the assignment's message may
+// be canceled.
+func (a *Activities) StopTask(ctx context.Context, assignment Assignment, sessionID, taskID string) error {
+	if taskID == "" {
+		session, task, err := a.accepted(ctx, assignment)
+		if err != nil || task == "" {
+			return err
+		}
+		sessionID, taskID = session, task
+	}
+	stopped, err := a.Tasks.Cancel(ctx, sessionID, taskID)
+	switch {
+	case errors.Is(err, kagent.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case !stopped.State.Settled() || stopped.State.Waiting():
+		return fmt.Errorf("task %s is still in state %q after cancellation", taskID, stopped.State)
+	default:
+		return nil
+	}
+}
+
+func (a *Activities) accepted(ctx context.Context, assignment Assignment) (sessionID, taskID string, err error) {
+	claim := &slipwayv1alpha1.AgentClaim{}
+	key := types.NamespacedName{Namespace: assignment.Seat.Namespace, Name: assignment.Seat.Claim}
+	err = a.Claims.Get(ctx, key, claim)
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", "", nil
+	case err != nil:
+		return "", "", err
+	case claim.Status.Session == nil:
+		return "", "", nil
+	}
+	sessionID = claim.Status.Session.ID
+	task, err := a.Tasks.Active(ctx, sessionID)
+	switch {
+	case errors.Is(err, kagent.ErrNotFound):
+		return "", "", nil
+	case err != nil:
+		return "", "", err
+	case task == nil || !slices.Contains(task.Messages, assignment.ID):
+		return "", "", nil
+	default:
+		return sessionID, task.ID, nil
+	}
 }
 
 // callbackURL is where kagent reports that a task of the seat settled.

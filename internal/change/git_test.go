@@ -32,9 +32,17 @@ import (
 
 func TestRepositoryKey(t *testing.T) {
 	g := NewWithT(t)
-	key, err := RepositoryKey("https://Git.Example.org.:8443/team/project.git/")
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(key).To(Equal("git.example.org/team/project"))
+	for repository, want := range map[string]string{
+		"https://Git.Example.org.:8443/Team/Project.git/": "git.example.org:8443/Team/Project",
+		"https://Git.Example.org.:443/Team/Project.git/":  "git.example.org/Team/Project",
+		"http://git.example.org:80/Team/Project":          "git.example.org/Team/Project",
+		"https://GitHub.COM/Team/Project.GIT/":            "github.com/team/project",
+		"https://github.com/team/project":                 "github.com/team/project",
+	} {
+		key, err := RepositoryKey(repository)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(key).To(Equal(want))
+	}
 	for _, bad := range []string{
 		"git@example.org:team/project.git",
 		"https://user:secret@git.example.org/team/project.git",
@@ -43,11 +51,17 @@ func TestRepositoryKey(t *testing.T) {
 		"https://git.example.org/team/project?token=secret",
 		"https://git.example.org/team/project#main",
 		"https://git.example.org",
+		"https://git.example.org:0/team/project",
+		"https://git.example.org:65536/team/project",
+		"https://[git.example.org:8443]/team/project",
 	} {
 		_, err := RepositoryKey(bad)
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).NotTo(ContainSubstring("secret"))
 	}
+	legacy, err := repositoryKey("https://GitHub.COM:8443/Team/Project.git/", true)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(legacy).To(Equal("github.com/Team/Project"))
 }
 
 func TestValidateBranch(t *testing.T) {
@@ -76,6 +90,7 @@ func TestGitMergeFastForwardsAndCanBeRetried(t *testing.T) {
 	f.commit("later", head)
 	later := f.git(f.bare, "rev-parse", "refs/heads/later")
 	f.git(f.bare, "update-ref", "refs/heads/main", later)
+	a.CheckLease = func(context.Context, LeaseKey) error { return errors.New("lease expired") }
 	result, err = a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(MergeResult{Commit: head}))
@@ -139,6 +154,31 @@ func TestGitMergeRecognizesPushWithLostResponse(t *testing.T) {
 	g.Expect(f.base()).To(Equal(head))
 }
 
+func TestGitMergeChecksALostPushResponseAfterCancellation(t *testing.T) {
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newGitFixture(t)
+	in := f.input(func(backend http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+				backend.ServeHTTP(httptest.NewRecorder(), r)
+				cancel()
+				http.Error(w, "response lost", http.StatusBadGateway)
+				return
+			}
+			backend.ServeHTTP(w, r)
+		})
+	})
+	head := f.commit("task", f.initial)
+	a := GitActivities{CheckLease: acceptLease}
+
+	result, err := a.Merge(ctx, in)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(MergeResult{Commit: head}))
+	g.Expect(f.base()).To(Equal(head))
+}
+
 func TestGitMergeChecksLeaseBeforePublishing(t *testing.T) {
 	g := NewWithT(t)
 	f := newGitFixture(t)
@@ -149,6 +189,23 @@ func TestGitMergeChecksLeaseBeforePublishing(t *testing.T) {
 
 	_, err := a.Merge(t.Context(), in)
 	g.Expect(err).To(MatchError(lost))
+	g.Expect(f.base()).To(Equal(f.initial))
+}
+
+func TestGitMergeDoesNotPushWhenCanceledDuringLeaseCheck(t *testing.T) {
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newGitFixture(t)
+	in := f.input(nil)
+	f.commit("task", f.initial)
+	a := GitActivities{CheckLease: func(context.Context, LeaseKey) error {
+		cancel()
+		return nil
+	}}
+
+	_, err := a.Merge(ctx, in)
+	g.Expect(errors.Is(err, context.Canceled)).To(BeTrue())
 	g.Expect(f.base()).To(Equal(f.initial))
 }
 

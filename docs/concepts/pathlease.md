@@ -35,15 +35,15 @@ cart-rounding  github.com/acme/checkout   change-143/task-1   Ordered     Held  
 go-upgrade     github.com/acme/checkout   change-144/task-1   Exclusive   Pending   False   1m
 ```
 
-A lease is a claim, not a lock on the repository. Slipway does not read or
-write Git. The holder of a lease honors what the lease reports: it starts work
-when the lease is held, and merges when the lease is ready to merge.
+The PathLease controller coordinates work using lease declarations. The
+holder starts work when the lease is held and merges when the lease is
+ready to merge.
 
 ## Spec
 
 | Field | Description |
 |---|---|
-| `repository` | The repository, as a host and path without a scheme. Leases are compared only with leases of the same namespace that name the same repository, written the same way. |
+| `repository` | The repository, as a host, optional port and path without a scheme. Leases are compared only with leases of the same namespace that name the same repository, written the same way. |
 | `writes` | The paths the work changes. One to 64 patterns. |
 | `reads` | The paths the work depends on without changing them. Up to 64 patterns. |
 | `mode` | `Ordered`, the default, or `Exclusive`. Described under [Modes](#modes). |

@@ -42,6 +42,12 @@ type Input struct {
 	Repository   string `json:"repository"`
 	BaseBranch   string `json:"baseBranch"`
 	Request      string `json:"request"`
+	// Timeout is a Go duration string for planning, building and merging.
+	// An empty value uses 45 minutes. The maximum is two hours.
+	Timeout string `json:"timeout,omitempty"`
+	// KeepSeatWork leaves assignments with their seats when the Change
+	// stops waiting for them.
+	KeepSeatWork bool `json:"keepSeatWork,omitempty"`
 }
 
 // Plan is the structured response from a planner.
@@ -76,7 +82,8 @@ type LeaseRequest struct {
 	Task       Task
 }
 
-// LeaseStatus describes the lease after a renewal.
+// LeaseStatus describes the lease for scheduling. The merge independently
+// checks the lease before updating the base branch.
 type LeaseStatus struct {
 	Held       bool
 	MergeReady bool

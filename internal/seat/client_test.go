@@ -114,6 +114,31 @@ func TestAssignWorkflowThatIsCanceledGivesUpTheWait(t *testing.T) {
 	g.Expect(seats.deliveries()).To(HaveLen(1), "the seat keeps the work")
 }
 
+func TestOwnedAssignmentWaitsForCancellationConfirmation(t *testing.T) {
+	g := NewWithT(t)
+	env, seats := requester()
+	var stopped bool
+	owned := func(ctx workflow.Context) (Outcome, error) {
+		return NewClient(ctx).AssignOwned(ctx, builder, "Do the work.")
+	}
+	env.RegisterWorkflow(owned)
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+	env.RegisterDelayedCallback(func() {
+		deliveries := seats.deliveries()
+		g.Expect(deliveries).To(HaveLen(2))
+		g.Expect(deliveries[0].signal).To(Equal(assignSignal))
+		g.Expect(deliveries[1].signal).To(Equal(cancelSignal))
+		g.Expect(deliveries[1].assignment).To(Equal(deliveries[0].assignment))
+		g.Expect(deliveries[1].assignment.CancelOnWait).To(BeTrue())
+		stopped = true
+		env.SignalWorkflow(canceledSignal, Outcome{AssignmentID: deliveries[1].assignment.ID})
+	}, 2*time.Minute)
+	env.ExecuteWorkflow(owned)
+
+	g.Expect(stopped).To(BeTrue())
+	g.Expect(temporal.IsCanceledError(env.GetWorkflowError())).To(BeTrue())
+}
+
 // conversation is a workflow that puts a question to two seats at once and
 // answers the builder when it asks for more.
 func conversation(ctx workflow.Context) ([]Outcome, error) {

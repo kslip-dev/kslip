@@ -126,6 +126,16 @@ func (g *Gateway) Send(ctx context.Context, sessionID string, message Message) (
 
 // Waiting implements Tasks.
 func (g *Gateway) Waiting(ctx context.Context, sessionID string) (*Task, error) {
+	return g.taskInState(ctx, sessionID, a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired)
+}
+
+// Active implements Tasks.
+func (g *Gateway) Active(ctx context.Context, sessionID string) (*Task, error) {
+	return g.taskInState(ctx, sessionID, a2a.TaskStateSubmitted, a2a.TaskStateWorking,
+		a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired)
+}
+
+func (g *Gateway) taskInState(ctx context.Context, sessionID string, states ...a2a.TaskState) (*Task, error) {
 	client, ctx, cancel, err := g.session(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -134,7 +144,7 @@ func (g *Gateway) Waiting(ctx context.Context, sessionID string) (*Task, error) 
 
 	// A Session holds one task that has not ended, so each state lists one
 	// task at most.
-	for _, state := range []a2a.TaskState{a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired} {
+	for _, state := range states {
 		listed, err := client.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: sessionID, Status: state, PageSize: 1})
 		if err != nil {
 			return nil, classifyTask("list tasks", err)

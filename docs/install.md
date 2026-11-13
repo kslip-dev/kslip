@@ -128,6 +128,16 @@ kagent authorizes the worker to send tasks to the Sessions the controller
 creates under that identity. Use `worker.env` to pass Temporal TLS settings
 and credentials such as `TEMPORAL_API_KEY` from Kubernetes Secrets.
 
+The chart replaces the worker Deployment's Pods together during upgrades
+to keep different worker versions from polling the same Temporal queue.
+If other deployments poll that queue, stop their old workers before
+starting the new ones. Keep workers that can replay open inbox histories
+when rolling back.
+
+When an upgrade changes repository keys, let affected Changes and any
+other leases using the old keys finish before submitting Changes for the
+same repositories.
+
 ### Enable kagent callbacks
 
 The worker polls kagent for task updates by default. Set
