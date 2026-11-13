@@ -29,6 +29,11 @@ Canceling an `Assign` workflow stops the wait. The seat keeps any work its
 inbox has received. The [Change workflow](change.md#submit-a-change)
 stops its own assignments by default when it exits early.
 
+Canceling a seat's inbox stops owned tasks before reporting their
+outcomes. If an owned send is in progress, the inbox waits for the
+activity and checks for any task kagent accepted. It reports a cleanup
+error if it cannot confirm that the task stopped.
+
 ## Task updates
 
 The worker reads the task from kagent to determine its state. By default it

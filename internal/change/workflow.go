@@ -43,7 +43,10 @@ const (
 	maxPatternLength = 256
 	maxInstructions  = 16 * 1024
 	minRebaseBudget  = 3
-	renewInterval    = 15 * time.Second
+	renewInterval    = time.Minute
+	initialLeaseWait = 15 * time.Second
+	maxHistoryEvents = 40_000
+	maxHistoryBytes  = 40 << 20
 	defaultTimeout   = 45 * time.Minute
 	maxTimeout       = 2 * time.Hour
 )
@@ -53,7 +56,11 @@ type changeRun struct {
 	repository string
 	runID      string
 	seats      *seat.Client
-	legacy     bool
+	version    workflow.Version
+}
+
+func (run changeRun) legacy() bool {
+	return run.version == workflow.DefaultVersion
 }
 
 // Workflow plans a change, runs one task at a time on each builder, and
@@ -61,8 +68,8 @@ type changeRun struct {
 func Workflow(parent workflow.Context, input Input) (Result, error) {
 	// Existing histories use their original repository key, rebase budget,
 	// and detached dispatch behavior.
-	legacy := workflow.GetVersion(parent, "change-recovery", workflow.DefaultVersion, 1) == workflow.DefaultVersion
-	repository, err := validateInput(input, legacy)
+	version := workflow.GetVersion(parent, "change-recovery", workflow.DefaultVersion, 2)
+	repository, err := validateInput(input, version == workflow.DefaultVersion)
 	if err != nil {
 		return Result{}, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidChange", err)
 	}
@@ -84,11 +91,11 @@ func Workflow(parent workflow.Context, input Input) (Result, error) {
 		}
 	})
 	historyLimit := false
-	if !legacy {
-		// The server records this suggestion in each Workflow Task's history.
-		// Reuse those wakeups so checking the limit creates no extra timers.
+	if version != workflow.DefaultVersion {
 		workflow.Go(ctx, func(ctx workflow.Context) {
-			if workflow.Await(ctx, workflow.GetInfo(ctx).GetContinueAsNewSuggested) == nil {
+			info := workflow.GetInfo(ctx)
+			// Reuse Workflow Task wakeups to check the recorded history size.
+			if workflow.Await(ctx, func() bool { return historyNearLimit(info, version) }) == nil {
 				historyLimit = true
 				cancel()
 			}
@@ -100,10 +107,10 @@ func Workflow(parent workflow.Context, input Input) (Result, error) {
 		repository: repository,
 		runID:      workflow.GetInfo(ctx).WorkflowExecution.RunID,
 		seats:      seat.NewClient(ctx),
-		legacy:     legacy,
+		version:    version,
 	}
 	result, err := run.execute(ctx)
-	if err == nil && !timedOut && !historyLimit && parent.Err() == nil {
+	if err == nil && (version >= 2 || !timedOut && !historyLimit && parent.Err() == nil) {
 		return result, nil
 	}
 	// Temporal serializes either a workflow's result or its error. Keep the
@@ -119,12 +126,20 @@ func Workflow(parent workflow.Context, input Input) (Result, error) {
 		message := fmt.Sprintf("the change exceeded its %s time limit", timeout)
 		return Result{}, changeFailure(message, "ChangeTimedOut", err, result)
 	case historyLimit:
-		return Result{}, changeFailure("the change reached Temporal's workflow history threshold", "ChangeHistoryLimit", err, result)
+		return Result{}, changeFailure("the change reached its workflow history limit", "ChangeHistoryLimit", err, result)
 	case len(result.Tasks) > 0:
 		return Result{}, changeFailure(err.Error(), "ChangeFailed", nil, result)
 	default:
 		return Result{}, err
 	}
+}
+
+func historyNearLimit(info *workflow.Info, version workflow.Version) bool {
+	if version == 1 {
+		return info.GetContinueAsNewSuggested()
+	}
+	// Leave room below the server defaults for seat and lease cleanup.
+	return info.GetCurrentHistoryLength() >= maxHistoryEvents || info.GetCurrentHistorySize() >= maxHistoryBytes
 }
 
 func changeFailure(message, kind string, cause error, result Result) error {
@@ -186,7 +201,7 @@ func (run changeRun) wave(ctx workflow.Context, first int, tasks []Task, builder
 	wait := workflow.NewWaitGroup(ctx)
 	// Allow for a fast-forward by each peer and keep headroom for other writers.
 	rebaseBudget := minRebaseBudget
-	if !run.legacy {
+	if !run.legacy() {
 		rebaseBudget += len(tasks) - 1
 	}
 	var failed error
@@ -236,6 +251,9 @@ func (run changeRun) wave(ctx workflow.Context, first int, tasks []Task, builder
 	if failed != nil {
 		return failed
 	}
+	if run.version >= 2 && !slices.ContainsFunc(results, func(result TaskResult) bool { return result.Commit == "" }) {
+		return nil
+	}
 	return ctx.Err()
 }
 
@@ -244,7 +262,7 @@ func (run changeRun) build(
 ) (result TaskResult, err error) {
 	ctx, cancel := workflow.WithCancel(ctx)
 	renewCtx, stopRenewing := ctx, func() {}
-	if !run.legacy {
+	if !run.legacy() {
 		// Keep the lease while a canceled task drains its seat or merge.
 		renewCtx, stopRenewing = workflow.NewDisconnectedContext(ctx)
 	}
@@ -257,7 +275,7 @@ func (run changeRun) build(
 	var lease LeaseStatus
 	var renewalError error
 	workflow.Go(renewCtx, func(ctx workflow.Context) {
-		renewalError = renewLease(ctx, key, &lease)
+		renewalError = run.renewLease(ctx, key, &lease)
 		if renewalError != nil {
 			cancel()
 		}
@@ -273,7 +291,8 @@ func (run changeRun) build(
 
 // renewLease publishes the status the controller reports while keeping the
 // task's lease alive during a seat assignment or merge.
-func renewLease(ctx workflow.Context, key LeaseKey, current *LeaseStatus) error {
+func (run changeRun) renewLease(ctx workflow.Context, key LeaseKey, current *LeaseStatus) error {
+	first := true
 	for {
 		var status LeaseStatus
 		if err := workflow.ExecuteActivity(ctx, RenewLeaseActivity, key).Get(ctx, &status); err != nil {
@@ -283,7 +302,13 @@ func renewLease(ctx workflow.Context, key LeaseKey, current *LeaseStatus) error 
 			return fmt.Errorf("renew lease %q: %w", key.Name, err)
 		}
 		*current = status
-		if err := workflow.Sleep(ctx, renewInterval); err != nil {
+		interval := renewInterval
+		// A newly created lease may still be waiting for its first reconcile.
+		if run.version < 2 || first && !status.Held {
+			interval = initialLeaseWait
+		}
+		first = false
+		if err := workflow.Sleep(ctx, interval); err != nil {
 			return nil
 		}
 	}
@@ -366,7 +391,7 @@ func (run changeRun) rebase(ctx workflow.Context, builder seat.Seat, merge Merge
 
 func (run changeRun) assign(ctx workflow.Context, target seat.Seat, prompt string) (seat.Outcome, error) {
 	assign := run.seats.AssignOwned
-	if run.legacy || run.input.KeepSeatWork {
+	if run.legacy() || run.input.KeepSeatWork {
 		assign = run.seats.Assign
 	}
 	outcome, err := assign(ctx, target, prompt)

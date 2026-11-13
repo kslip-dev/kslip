@@ -112,11 +112,21 @@ func (c *Client) assign(ctx workflow.Context, assignment Assignment) (outcome Ou
 	defer delete(c.arrived, assignment.ID)
 	if assignment.CancelOnWait {
 		defer func() {
+			if err == nil {
+				return
+			}
 			// A delivery error can hide a successful signal to the seat.
-			if err != nil && c.arrived[assignment.ID] == nil {
-				if stopErr := c.stop(ctx, assignment); stopErr != nil {
-					err = errors.Join(err, &stopError{cause: stopErr})
-				}
+			var stopErr error
+			if c.arrived[assignment.ID] == nil {
+				stopErr = c.stop(ctx, assignment)
+			}
+			// A new inbox can acknowledge the request after the old inbox
+			// closes. Prefer a stop failure reported by the old inbox.
+			if final := c.arrived[assignment.ID]; final != nil && final.StopFailure != "" {
+				stopErr = errors.New(final.StopFailure)
+			}
+			if stopErr != nil {
+				err = errors.Join(err, &stopError{cause: stopErr})
 			}
 		}()
 	}

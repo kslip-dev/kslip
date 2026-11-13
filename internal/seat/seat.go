@@ -485,7 +485,12 @@ func (b *inbox) send(ctx workflow.Context, position int) {
 	}
 	err := future.Get(ctx, &sent)
 	if ctx.Err() != nil {
-		// The inbox was stopped, and the assignment ends with the others.
+		if next.CancelOnWait && workflow.GetVersion(ctx, "seat-drain-owned-send", workflow.DefaultVersion, 1) == 1 {
+			// The send may have reached kagent even when the activity failed.
+			// Let shutdown stop it by task or assignment ID before replying.
+			b.removePending(next)
+			b.inFlight = &InFlight{Assignment: next, SessionID: sent.SessionID, TaskID: sent.TaskID}
+		}
 		return
 	}
 	b.removePending(next)
@@ -665,6 +670,13 @@ func (b *inbox) stop(ctx workflow.Context) {
 	b.pending = nil
 	for _, assignment := range pending {
 		b.finish(ctx, assignment, Outcome{AssignmentID: assignment.ID, TaskID: assignment.TaskID, Failure: stopped})
+	}
+	if b.cancellationArrived(ctx) && workflow.GetVersion(ctx, "seat-acknowledge-on-shutdown", workflow.DefaultVersion, 1) == 1 {
+		// Owner cancellations can arrive while the inbox is shutting down.
+		// The completed assignments now carry the result of stopping them.
+		cleanup, done := workflow.NewDisconnectedContext(ctx)
+		defer done()
+		b.collectCancellations(cleanup, nil)
 	}
 }
 

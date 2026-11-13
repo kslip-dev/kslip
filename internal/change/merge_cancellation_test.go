@@ -69,7 +69,7 @@ func TestMergeCancellationOnTemporal(t *testing.T) {
 			}
 			return nil
 		}}
-		run, ctx := startMergeCancellationTest(t, temporalClient, git, f, in, head)
+		run, ctx := startMergeCancellationTest(t, temporalClient, git, f, in, head, oneTask)
 		g.Eventually(func(g Gomega) {
 			info, err := temporalClient.DescribeWorkflow(ctx, run.GetID(), run.GetRunID())
 			g.Expect(err).NotTo(HaveOccurred())
@@ -87,40 +87,8 @@ func TestMergeCancellationOnTemporal(t *testing.T) {
 	})
 
 	t.Run("reports a push that was already in flight", func(t *testing.T) {
-		g := NewWithT(t)
-		f := newGitFixture(t)
-		pushed := make(chan struct{})
-		release := make(chan struct{})
-		in := f.input(func(backend http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
-					backend.ServeHTTP(httptest.NewRecorder(), r)
-					close(pushed)
-					select {
-					case <-release:
-					case <-r.Context().Done():
-					}
-					http.Error(w, "response lost", http.StatusBadGateway)
-					return
-				}
-				backend.ServeHTTP(w, r)
-			})
-		})
-		releasePush := sync.OnceFunc(func() { close(release) })
-		defer releasePush()
-		head := f.commit("task", f.initial)
-		run, ctx := startMergeCancellationTest(t, temporalClient, GitActivities{CheckLease: acceptLease}, f, in, head)
-		g.Eventually(pushed).WithTimeout(5 * time.Second).Should(BeClosed())
-		cancelActiveMerge(t, ctx, temporalClient, run)
-		releasePush()
-
-		var canceled *temporal.CanceledError
-		g.Expect(errors.As(run.Get(ctx, nil), &canceled)).To(BeTrue())
-		var result Result
-		g.Expect(canceled.Details(&result)).To(Succeed())
-		g.Expect(result.Tasks).To(HaveLen(1))
-		g.Expect(result.Tasks[0].Commit).To(Equal(head))
-		g.Expect(f.base()).To(Equal(head))
+		t.Run("completed Change", func(t *testing.T) { testMergeCompletedDuringCancellation(t, temporalClient, oneTask) })
+		t.Run("partial Change", func(t *testing.T) { testMergeCompletedDuringCancellation(t, temporalClient, twoTasks) })
 	})
 
 	t.Run("stops before a push when canceled during fetch", func(t *testing.T) {
@@ -145,7 +113,7 @@ func TestMergeCancellationOnTemporal(t *testing.T) {
 		releaseFetch := sync.OnceFunc(func() { close(release) })
 		defer releaseFetch()
 		head := f.commit("task", f.initial)
-		run, ctx := startMergeCancellationTest(t, temporalClient, GitActivities{CheckLease: acceptLease}, f, in, head)
+		run, ctx := startMergeCancellationTest(t, temporalClient, GitActivities{CheckLease: acceptLease}, f, in, head, oneTask)
 		g.Eventually(fetching).WithTimeout(5 * time.Second).Should(BeClosed())
 		cancelActiveMerge(t, ctx, temporalClient, run)
 		releaseFetch()
@@ -157,6 +125,48 @@ func TestMergeCancellationOnTemporal(t *testing.T) {
 		g.Expect(result.Tasks).To(BeEmpty())
 		g.Expect(f.base()).To(Equal(f.initial))
 	})
+}
+
+func testMergeCompletedDuringCancellation(t *testing.T, temporalClient client.Client, plan string) {
+	t.Helper()
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	pushed := make(chan struct{})
+	release := make(chan struct{})
+	in := f.input(func(backend http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+				backend.ServeHTTP(httptest.NewRecorder(), r)
+				close(pushed)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				http.Error(w, "response lost", http.StatusBadGateway)
+				return
+			}
+			backend.ServeHTTP(w, r)
+		})
+	})
+	releasePush := sync.OnceFunc(func() { close(release) })
+	defer releasePush()
+	head := f.commit("task", f.initial)
+	run, ctx := startMergeCancellationTest(t, temporalClient, GitActivities{CheckLease: acceptLease}, f, in, head, plan)
+	g.Eventually(pushed).WithTimeout(5 * time.Second).Should(BeClosed())
+	cancelActiveMerge(t, ctx, temporalClient, run)
+	releasePush()
+
+	var result Result
+	if plan == oneTask {
+		g.Expect(run.Get(ctx, &result)).To(Succeed())
+	} else {
+		var canceled *temporal.CanceledError
+		g.Expect(errors.As(run.Get(ctx, nil), &canceled)).To(BeTrue())
+		g.Expect(canceled.Details(&result)).To(Succeed())
+	}
+	g.Expect(result.Tasks).To(HaveLen(1))
+	g.Expect(result.Tasks[0].Commit).To(Equal(head))
+	g.Expect(f.base()).To(Equal(head))
 }
 
 func cancelActiveMerge(t *testing.T, ctx context.Context, temporalClient client.Client, run client.WorkflowRun) {
@@ -173,7 +183,7 @@ func cancelActiveMerge(t *testing.T, ctx context.Context, temporalClient client.
 }
 
 func startMergeCancellationTest(
-	t *testing.T, temporalClient client.Client, git GitActivities, f *gitFixture, in MergeInput, head string,
+	t *testing.T, temporalClient client.Client, git GitActivities, f *gitFixture, in MergeInput, head, plan string,
 ) (client.WorkflowRun, context.Context) {
 	t.Helper()
 	g := NewWithT(t)
@@ -183,7 +193,7 @@ func startMergeCancellationTest(
 	temporalWorker := worker.New(temporalClient, taskQueue, worker.Options{})
 	temporalWorker.RegisterWorkflowWithOptions(Workflow, workflow.RegisterOptions{Name: WorkflowName})
 	temporalWorker.RegisterActivityWithOptions(func(context.Context, Input) (Seats, error) {
-		return testSeats, nil
+		return Seats{Planner: testSeats.Planner, Builders: testSeats.Builders[:1]}, nil
 	}, activity.RegisterOptions{Name: ResolveSeatsActivity})
 	temporalWorker.RegisterActivityWithOptions(func(ctx context.Context, _ LeaseRequest) error {
 		execution := activity.GetInfo(ctx).WorkflowExecution
@@ -199,7 +209,7 @@ func startMergeCancellationTest(
 	seat.Register(temporalWorker, &seat.Activities{Workflows: dispatchFunc(func(_ string, assignment seat.Assignment) error {
 		outcome := seat.Outcome{AssignmentID: assignment.ID, State: kagent.TaskCompleted}
 		if assignment.Seat == testSeats.Planner {
-			outcome.Data = json.RawMessage(oneTask)
+			outcome.Data = json.RawMessage(plan)
 		}
 		return temporalClient.SignalWorkflow(ctx, assignment.ReplyTo, "", "seat-outcome", outcome)
 	})})

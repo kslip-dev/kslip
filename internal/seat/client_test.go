@@ -139,6 +139,33 @@ func TestOwnedAssignmentWaitsForCancellationConfirmation(t *testing.T) {
 	g.Expect(temporal.IsCanceledError(env.GetWorkflowError())).To(BeTrue())
 }
 
+func TestOwnedAssignmentKeepsAStopFailureReportedDuringCancellation(t *testing.T) {
+	g := NewWithT(t)
+	env, seats := requester()
+	owned := func(ctx workflow.Context) (Outcome, error) {
+		_, err := NewClient(ctx).AssignOwned(ctx, builder, "Do the work.")
+		if stopErr := StopFailure(err); stopErr != nil {
+			return Outcome{}, errors.New(stopErr.Error())
+		}
+		return Outcome{}, err
+	}
+	env.RegisterWorkflow(owned)
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+	env.RegisterDelayedCallback(func() {
+		assignment := seats.deliveries()[0].assignment
+		env.SignalWorkflow(outcomeSignal, Outcome{
+			AssignmentID: assignment.ID, Failure: stopped, StopFailure: "kagent could not stop the task",
+		})
+	}, 2*time.Minute)
+	env.RegisterDelayedCallback(func() {
+		assignment := seats.deliveries()[1].assignment
+		env.SignalWorkflow(canceledSignal, Outcome{AssignmentID: assignment.ID})
+	}, 3*time.Minute)
+	env.ExecuteWorkflow(owned)
+
+	g.Expect(env.GetWorkflowError()).To(MatchError(ContainSubstring("kagent could not stop the task")))
+}
+
 // conversation is a workflow that puts a question to two seats at once and
 // answers the builder when it asks for more.
 func conversation(ctx workflow.Context) ([]Outcome, error) {

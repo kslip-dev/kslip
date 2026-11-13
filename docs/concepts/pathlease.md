@@ -35,9 +35,11 @@ cart-rounding  github.com/acme/checkout   change-143/task-1   Ordered     Held  
 go-upgrade     github.com/acme/checkout   change-144/task-1   Exclusive   Pending   False   1m
 ```
 
-The PathLease controller coordinates work using lease declarations. The
-holder starts work when the lease is held and merges when the lease is
-ready to merge.
+A lease is a claim on repository paths. The PathLease controller coordinates
+work using those declarations, and the holder starts work when the lease
+is held and merges when the lease is ready. Git access remains available
+outside the lease. The Change worker checks the lease before it pushes,
+and builders are responsible for working within their declared paths.
 
 ## Spec
 

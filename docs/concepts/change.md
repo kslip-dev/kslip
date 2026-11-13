@@ -5,9 +5,9 @@ A `Change` turns a request for a Git repository into tasks for an
 the paths it writes or reads. The worker acquires an ordered
 [PathLease](pathlease.md) for each task and gives it a branch and a builder
 seat. Each builder works on one task at a time. The worker renews the
-leases while the tasks run. A lease lasts five minutes and the worker
-renews it with four minutes remaining. Kubernetes operations retry for
-up to three minutes.
+leases while the tasks run. A lease lasts five minutes. The worker
+checks it about once a minute and renews it with four minutes or less
+remaining. Kubernetes operations retry for up to three minutes.
 
 When a lease reports `MergeReady`, the worker fast-forwards the base
 branch to the task commit. If the base has advanced and the task branch
@@ -79,15 +79,17 @@ other hosts. Submit changes that share leases in the same namespace using
 the same repository identity.
 
 Set `timeout` to a positive Go duration string up to `"2h"`. The default
-is 45 minutes for planning, building and merging. A Change also stops
-early if Temporal recommends starting a fresh workflow history. When the
+is 45 minutes for planning, building and merging. A Change starts cleanup
+when its Temporal history reaches 40,000 events or 40 MiB. These thresholds
+leave room for cleanup under Temporal's default history limits. When the
 Change exits early, it stops queued or running assignments it owns. It
 cancels assignments that ask for input.
 Set `keepSeatWork` to `true` to leave the seat's work running or waiting
 for input under the normal [dispatch rules](dispatch.md). The Change
 still releases its leases. When the Change stops, pending merge retries
 are canceled. A push already underway and its verification can finish
-during cleanup. The Change reports a cleanup error if the worker cannot
+during cleanup. If all tasks merge and cleanup succeeds, the Change
+returns success. The Change reports a cleanup error if the worker cannot
 confirm that a seat stopped.
 
 The result lists task branches and the commits that landed, in plan order.

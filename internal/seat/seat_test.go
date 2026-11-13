@@ -730,6 +730,30 @@ func TestInboxThatIsStopped(t *testing.T) {
 	g.Expect(r.tasks()).To(HaveLen(1))
 }
 
+func TestStoppedInboxDrainsAnAcceptedOwnedSendAndAcknowledgesItsOwner(t *testing.T) {
+	g := NewWithT(t)
+	r := newRun(newBench(t))
+	owned := work("owned", "Do the work.")
+	owned.CancelOnWait = true
+	r.kagent.LoseNextResponses(codes.Unavailable)
+
+	r.env.OnSignalExternalWorkflow(mock.Anything, "requester", "", canceledSignal,
+		Outcome{AssignmentID: owned.ID}).Return(nil).Once()
+	r.assign(0, owned)
+	r.at(time.Second, func() {
+		g.Expect(r.tasks()).To(HaveLen(1), "kagent accepted the send before losing its response")
+		r.env.CancelWorkflow()
+		r.env.SignalWorkflow(cancelSignal, owned)
+	})
+
+	g.Expect(temporal.IsCanceledError(r.open(SeatInput{Seat: builder}))).To(BeTrue())
+	g.Expect(r.tasks()).To(HaveLen(1))
+	g.Expect(r.tasks()[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+	g.Expect(r.replied()).To(HaveLen(1))
+	g.Expect(r.replied()[0].outcome).To(Equal(Outcome{AssignmentID: owned.ID, Failure: stopped}))
+	r.env.AssertExpectations(t)
+}
+
 func TestInboxClosesAfterBeingIdle(t *testing.T) {
 	g := NewWithT(t)
 	r := newRun(newBench(t))

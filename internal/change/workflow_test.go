@@ -203,7 +203,7 @@ func TestChangeRenewsAndReleasesTheLeaseWhenCanceled(t *testing.T) {
 	g.Expect(temporal.IsCanceledError(bench.env.GetWorkflowError())).To(BeTrue())
 	g.Expect(bench.assigned).To(HaveLen(2), "the builder has work in flight")
 	g.Expect(bench.canceled).To(Equal(bench.assigned[1:]))
-	g.Expect(renewals).To(BeNumerically(">=", 4), "the lease is renewed while the builder works")
+	g.Expect(renewals).To(Equal(4), "the lease is checked on start and once per minute while the builder works")
 	g.Expect(bench.acquired).To(HaveLen(1))
 	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key}))
 }
@@ -340,6 +340,12 @@ func TestChangeRejectsTimeoutsOverTwoHours(t *testing.T) {
 }
 
 func TestChangeStopsBeforeTheHistoryLimitAndReportsLandedCommits(t *testing.T) {
+	for _, limit := range []string{"events", "bytes"} {
+		t.Run(limit, func(t *testing.T) { testChangeHistoryLimit(t, limit) })
+	}
+}
+
+func testChangeHistoryLimit(t *testing.T, limit string) {
 	g := NewWithT(t)
 	bench := newWorkflowBench(twoTasks, func(assignment seat.Assignment) *seat.Outcome {
 		if strings.Contains(assignment.Text, "Update totals.") {
@@ -358,7 +364,18 @@ func TestChangeStopsBeforeTheHistoryLimitAndReportsLandedCommits(t *testing.T) {
 		landed = TaskResult{Branch: merge.TaskBranch, Commit: "cart-commit"}
 		return MergeResult{Commit: landed.Commit}, nil
 	}, activity.RegisterOptions{Name: MergeActivity})
-	bench.env.RegisterDelayedCallback(func() { bench.env.SetContinueAsNewSuggested(true) }, 2*renewInterval)
+	bench.env.RegisterDelayedCallback(func() {
+		bench.env.SetContinueAsNewSuggested(true)
+		bench.env.SetCurrentHistoryLength(4096)
+	}, 2*renewInterval)
+	historyLimitReached := 5 * renewInterval
+	bench.env.RegisterDelayedCallback(func() {
+		if limit == "events" {
+			bench.env.SetCurrentHistoryLength(40_000)
+		} else {
+			bench.env.SetCurrentHistorySize(40 << 20)
+		}
+	}, historyLimitReached)
 	input := testChange
 	input.Timeout = "2h"
 	start := bench.env.Now()
@@ -373,6 +390,7 @@ func TestChangeStopsBeforeTheHistoryLimitAndReportsLandedCommits(t *testing.T) {
 	var partial Result
 	g.Expect(failure.Details(&partial)).To(Succeed())
 	g.Expect(partial.Tasks).To(Equal([]TaskResult{landed}))
+	g.Expect(bench.env.Now().Sub(start)).To(BeNumerically(">=", historyLimitReached))
 	g.Expect(bench.env.Now().Sub(start)).To(BeNumerically("<", defaultTimeout))
 	g.Expect(bench.canceled).To(Equal(bench.assigned[2:]))
 	g.Expect(bench.released).To(Equal([]LeaseKey{bench.acquired[0].Key, bench.acquired[1].Key}))
