@@ -76,10 +76,11 @@ func (run changeRun) cleanUpTask(ctx context.Context, task *v1.ChangeTaskStatus,
 		if *verifiedMerge || task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 			return true, run.renewDuringCleanup(ctx, task)
 		}
-		if !run.gitSlot.TryLock() {
+		lock := run.gitLock()
+		if !lock.TryLock() {
 			return true, run.renewDuringCleanup(ctx, task)
 		}
-		defer run.gitSlot.Unlock()
+		defer lock.Unlock()
 		*verifiedMerge = true
 		landed, err := run.mergeLanded(ctx, task)
 		if err != nil {
@@ -108,7 +109,7 @@ func (run changeRun) renewDuringCleanup(ctx context.Context, task *v1.ChangeTask
 		return nil
 	}
 	_, err := run.kube.RenewLease(ctx, run.leaseKey(task))
-	if errors.Is(err, errLeaseUnavailable) {
+	if errors.Is(err, ErrLeaseUnavailable) {
 		return nil
 	}
 	return err
@@ -118,7 +119,7 @@ func (run changeRun) releaseTaskLease(ctx context.Context, task *v1.ChangeTaskSt
 	key := run.leaseKey(task)
 	lease, err := run.kube.ownedLease(ctx, key)
 	switch {
-	case apierrors.IsNotFound(err), errors.Is(err, errLeaseUnavailable):
+	case apierrors.IsNotFound(err), errors.Is(err, ErrLeaseUnavailable):
 		return nil
 	case err != nil:
 		return err

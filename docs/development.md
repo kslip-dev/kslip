@@ -22,6 +22,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `internal/kagent/fake` | In-memory kagent APIs for tests. |
 | `internal/seat` | The Assignment reconciler and the kagent notification receiver. |
 | `internal/change` | The Change reconciler, lease operations and Git updates. |
+| `internal/workflow` | The WorkflowRun reconciler, step contracts and handoffs. |
 | `internal/testenv` | The Kubernetes control plane that runs during integration tests. |
 | `config/crd/bases` | Generated CustomResourceDefinitions. |
 | `config/rbac` | Generated RBAC rules of the controller manager. |
@@ -97,6 +98,8 @@ version in `go.mod`, and installs them into that API server.
   notification verification.
 - `internal/change` checks planning, lease handling, and fast-forward
   updates against a Git HTTP server.
+- `internal/workflow` checks graph and contract validation, step handoffs,
+  seat selection, and cancellation and landing recovery.
 - `test/chart` renders the chart with several sets of values and submits every
   object to the API server as a dry run.
 
@@ -137,6 +140,11 @@ make e2e-down    # delete the cluster
 The Change end-to-end test runs an in-cluster Git server and uses scripted
 model replies and tool calls. It checks that overlapping work merges in
 lease order and that the second builder rebases its branch.
+
+The WorkflowRun test uses the same Git server. It passes retrieved excerpts
+to a backend seat, hands off the candidate revision to frontend and QA,
+and checks that landing publishes the SHA QA reports. False QA and an
+attestation for a different SHA leave the target branch unchanged.
 
 Run it again after a change to apply the new image and chart to the same
 cluster.

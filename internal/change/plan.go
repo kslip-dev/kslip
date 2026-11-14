@@ -115,10 +115,15 @@ func validateTask(task v1.ChangeTask) error {
 	if strings.TrimSpace(task.Instructions) == "" || len(task.Instructions) > maxInstructions {
 		return fmt.Errorf("instructions must contain between 1 and %d bytes", maxInstructions)
 	}
-	if len(task.Writes) == 0 || len(task.Writes) > maxPaths || len(task.Reads) > maxPaths {
-		return fmt.Errorf("each task needs 1 to %d write paths and up to %d read paths", maxPaths, maxPaths)
+	return ValidateLeasePaths(task.Reads, task.Writes)
+}
+
+// ValidateLeasePaths checks the path declarations before creating a PathLease.
+func ValidateLeasePaths(reads, writes []v1.PathPattern) error {
+	if len(writes) == 0 || len(writes) > maxPaths || len(reads) > maxPaths {
+		return fmt.Errorf("a lease needs 1 to %d write paths and up to %d read paths", maxPaths, maxPaths)
 	}
-	for _, group := range [][]v1.PathPattern{task.Writes, task.Reads} {
+	for _, group := range [][]v1.PathPattern{writes, reads} {
 		for _, pattern := range group {
 			if len(pattern) > maxPathLength {
 				return fmt.Errorf("path pattern is longer than %d bytes", maxPathLength)

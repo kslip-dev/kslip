@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-workflow-schemas
+data:
+  documents.json: |
+    {
+      "type": "object",
+      "required": ["documents"],
+      "properties": {
+        "documents": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": ["sourceURI", "excerpt"],
+            "properties": {
+              "sourceURI": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "excerpt": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        }
+      }
+    }
+  candidate.json: |
+    {
+      "type": "object",
+      "required": ["candidateBranch", "commit"],
+      "properties": {
+        "candidateBranch": {"type": "string"},
+        "commit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"}
+      }
+    }
+  qa.json: |
+    {
+      "type": "object",
+      "required": ["passed", "testedCommit"],
+      "properties": {
+        "passed": {"type": "boolean"},
+        "testedCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"}
+      }
+    }

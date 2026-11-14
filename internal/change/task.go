@@ -56,7 +56,7 @@ func (run changeRun) build(ctx context.Context) (ctrl.Result, error) {
 			continue
 		}
 		status, err := run.kube.RenewLease(ctx, run.leaseKey(task))
-		if errors.Is(err, errLeaseUnavailable) {
+		if errors.Is(err, ErrLeaseUnavailable) {
 			return run.stop("LeaseLost", err.Error()), nil
 		}
 		if err != nil {
@@ -157,7 +157,7 @@ func (run changeRun) advanceTask(ctx context.Context, task *v1.ChangeTaskStatus,
 	case errors.Is(err, errAssignmentLost):
 		run.stop("AssignmentLost", err.Error())
 		return true, nil
-	case errors.Is(err, errLeaseUnavailable):
+	case errors.Is(err, ErrLeaseUnavailable):
 		run.stop("LeaseLost", err.Error())
 		return true, nil
 	case apierrors.IsInvalid(err):
@@ -173,7 +173,7 @@ func (run changeRun) acquire(ctx context.Context, task *v1.ChangeTaskStatus, key
 		return false, err
 	}
 	if err := run.kube.AcquireLease(ctx, LeaseRequest{
-		Key: key, Task: task.Plan, Repository: run.repository, Annotations: run.annotations(),
+		Key: key, Repository: run.repository, Reads: task.Plan.Reads, Writes: task.Plan.Writes, Annotations: run.annotations(),
 	}); err != nil {
 		return false, err
 	}

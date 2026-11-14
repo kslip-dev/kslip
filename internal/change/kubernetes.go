@@ -35,9 +35,10 @@ import (
 )
 
 var (
-	errNoBoundSeats     = errors.New("no bound seats")
-	errGroupMissing     = errors.New("claim group missing")
-	errLeaseUnavailable = errors.New("lease unavailable")
+	errNoBoundSeats = errors.New("no bound seats")
+	errGroupMissing = errors.New("claim group missing")
+	// ErrLeaseUnavailable reports a missing, expired or differently owned lease.
+	ErrLeaseUnavailable = errors.New("lease unavailable")
 )
 
 // Seats identifies the planner and builders resolved from an AgentSet.
@@ -58,7 +59,8 @@ type LeaseKey struct {
 type LeaseRequest struct {
 	Key         LeaseKey
 	Repository  string
-	Task        slipwayv1alpha1.ChangeTask
+	Reads       []slipwayv1alpha1.PathPattern
+	Writes      []slipwayv1alpha1.PathPattern
 	Annotations map[string]string
 }
 
@@ -73,10 +75,10 @@ const (
 	// Start renewing early enough for the controller to retry through an outage.
 	leaseRenewWindow = 4 * time.Minute
 	// Leave enough time for the Git push and its settlement window.
-	mergeLeaseWindow = 2*pushTimeout + 5*time.Second
+	mergeLeaseWindow = pushTimeout + PushSettleTime + 5*time.Second
 )
 
-// Kubernetes resolves seats and holds the leases used by a Change.
+// Kubernetes resolves seats and holds leases for managed Git operations.
 type Kubernetes struct {
 	// Client reads directly from the API server so merge authorization uses
 	// the latest lease state.
@@ -123,13 +125,25 @@ func groupOf(set *slipwayv1alpha1.AgentSet, name string) (slipwayv1alpha1.ClaimG
 }
 
 func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim) []string {
+	bound := BoundClaims(set, group, claims)
+	seats := make([]string, len(bound))
+	for i, claim := range bound {
+		seats[i] = claim.Name
+	}
+	return seats
+}
+
+// BoundClaims returns the current bound claims of a group in replica order.
+func BoundClaims(
+	set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim,
+) []*slipwayv1alpha1.AgentClaim {
 	replicas := 1
 	if group.Replicas != nil {
 		replicas = int(*group.Replicas)
 	}
 	type indexedSeat struct {
 		index int
-		seat  string
+		claim *slipwayv1alpha1.AgentClaim
 	}
 	var found []indexedSeat
 	for i := range claims {
@@ -144,14 +158,14 @@ func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup,
 		if err != nil || index < 0 || index >= replicas {
 			continue
 		}
-		found = append(found, indexedSeat{index: index, seat: claim.Name})
+		found = append(found, indexedSeat{index: index, claim: claim})
 	}
 	slices.SortFunc(found, func(a, b indexedSeat) int { return cmp.Compare(a.index, b.index) })
-	seats := make([]string, len(found))
+	bound := make([]*slipwayv1alpha1.AgentClaim, len(found))
 	for i, match := range found {
-		seats[i] = match.seat
+		bound[i] = match.claim
 	}
-	return seats
+	return bound
 }
 
 // AcquireLease creates the lease. A retry after a lost API response uses the
@@ -164,8 +178,8 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 		Annotations: req.Annotations,
 		Spec: slipwayv1alpha1.PathLeaseSpec{
 			Repository:           req.Repository,
-			Writes:               req.Task.Writes,
-			Reads:                req.Task.Reads,
+			Writes:               req.Writes,
+			Reads:                req.Reads,
 			Mode:                 slipwayv1alpha1.PathLeaseOrdered,
 			Holder:               key.Holder,
 			LeaseDurationSeconds: leaseDurationSeconds,
@@ -180,13 +194,34 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 			return err
 		}
 		if current.Spec.Repository != req.Repository || current.Spec.Mode != slipwayv1alpha1.PathLeaseOrdered ||
-			!slices.Equal(current.Spec.Writes, req.Task.Writes) || !slices.Equal(current.Spec.Reads, req.Task.Reads) {
+			!slices.Equal(current.Spec.Writes, req.Writes) || !slices.Equal(current.Spec.Reads, req.Reads) {
 			return leaseError(key, "has a different specification")
 		}
 		return nil
 	default:
 		return err
 	}
+}
+
+// LeaseUID returns the identity of a lease with the expected holder.
+func (k *Kubernetes) LeaseUID(ctx context.Context, key LeaseKey) (types.UID, error) {
+	lease, err := k.ownedLease(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	return lease.UID, nil
+}
+
+// ReleaseLease deletes the specified lease if it still belongs to the holder.
+func (k *Kubernetes) ReleaseLease(ctx context.Context, key LeaseKey) error {
+	lease, err := k.ownedLease(ctx, key)
+	switch {
+	case apierrors.IsNotFound(err), errors.Is(err, ErrLeaseUnavailable):
+		return nil
+	case err != nil:
+		return err
+	}
+	return client.IgnoreNotFound(k.Client.Delete(ctx, lease, client.Preconditions{UID: &lease.UID, ResourceVersion: &lease.ResourceVersion}))
 }
 
 // RenewLease extends a live lease and reads its admission and merge conditions.
@@ -261,5 +296,5 @@ func (k *Kubernetes) ownedLease(ctx context.Context, key LeaseKey) (*slipwayv1al
 }
 
 func leaseError(key LeaseKey, reason string) error {
-	return fmt.Errorf("%w: PathLease %s/%s %s", errLeaseUnavailable, key.Namespace, key.Name, reason)
+	return fmt.Errorf("%w: PathLease %s/%s %s", ErrLeaseUnavailable, key.Namespace, key.Name, reason)
 }

@@ -1,0 +1,109 @@
+# WorkflowRun
+
+A `WorkflowRun` sequences work across groups in one
+[AgentSet](agentset.md). Each step runs an `agent` assignment or a Git
+`land` operation. Steps start when all their `dependsOn` steps succeed.
+Independent steps can run at the same time.
+
+## Configure the groups
+
+The [sample AgentSet](../../config/samples/workflow-agentset.yaml) has four
+groups named `retriever`, `backend`, `frontend`, and `qa`. Create the
+referenced Agents with the kagent Harness in the same namespace as the
+AgentSet and WorkflowRun. Give the retriever a search tool that can reach the
+source named in its instructions. Give backend and frontend access to the Git
+remote and credentials that can push to the candidate branch. QA needs read
+access and the checkout's test dependencies.
+
+Configure kagent structured output for tool-using agents that supply JSON
+handoffs. The [sample schemas](../../config/samples/workflow-schemas.yaml)
+define terminal results for the retriever, both builders, and QA. In each
+Agent's inline template, set `outputSchemaFrom.name` to
+`checkout-workflow-schemas`. Set `outputSchemaFrom.key` to
+`documents.json` for the retriever, `candidate.json` for backend and
+frontend, or `qa.json` for QA.
+
+The controller uses its [Git credentials](../install.md#configure-git-for-changes)
+to read the remote and advance the target branch. Set the repository URL in
+the sample agent instructions and in `land.repository`. Adapt the search
+source, test instructions, and leased paths to the repository.
+
+```sh
+kubectl --namespace team-a apply -f config/samples/workflow-schemas.yaml
+kubectl --namespace team-a apply -f config/samples/workflow-agentset.yaml
+kubectl --namespace team-a create -f config/samples/workflowrun.yaml
+kubectl --namespace team-a get workflowrun checkout-rounding --watch
+kubectl --namespace team-a get workflowrun checkout-rounding -o yaml
+```
+
+## Pass results between groups
+
+A run supports up to 32 steps. Each step has a unique name and lists its
+prerequisites in `dependsOn`. To pass a result, use `inputsFrom` to assign
+a local input name to a top-level JSON field from a direct or transitive
+prerequisite. Slipway appends the run name, UID, and resolved inputs to the
+instructions as labeled JSON context. The sample uses the run UID to name a
+candidate branch.
+
+An agent step targets a group. The controller selects a bound seat with no
+active or queued assignment and leaves the step waiting when all eligible
+seats are busy. If concurrent runs choose the same seat, the
+[Assignment queue](dispatch.md) serializes their work.
+
+When a step supplies data to another step or has an output contract, have
+the agent return a strict JSON object. Slipway reads structured assignment
+data first and accepts a complete JSON object from the text response when
+structured data is absent. `output.schema` accepts an inline Draft-07 JSON
+Schema. `successWhen` evaluates a cost-limited CEL boolean expression over
+`inputs` and `output`. A schema error, a false gate, or a missing required
+handoff field fails the run. Results are limited to 16 KiB per step and the
+rendered instructions and context to 48 KiB per assignment.
+
+Retrieval is an agent assignment. The sample searches for short excerpts and
+hands their text and source URIs to backend. The retriever's tools determine
+which sources it can access.
+
+## Land a candidate
+
+The [sample run](../../config/samples/workflowrun.yaml) passes backend's
+commit to frontend and frontend's exact candidate SHA to QA. The QA seat
+reports `passed` and `testedCommit`. The gate requires `passed` and a
+reported SHA equal to the candidate. This is an agent attestation. The
+WorkflowRun controller evaluates the result and schedules landing after it
+passes.
+
+A `land` step names the repository and target branch. Its `candidateBranch`
+and `commit` fields select the source branch and full commit SHA from
+prerequisite results. Supply lease paths as literal `reads` and `writes`
+lists or select lists from results using `readsFrom` and `writesFrom`.
+Use the patterns described in [PathLease](pathlease.md).
+
+The controller acquires an ordered PathLease when the landing step becomes
+ready. It verifies the candidate branch tip, checks that the candidate
+fast-forwards the current target, and compares the final trees to enforce
+the lease's write paths. A rename counts as changes to both paths.
+The check covers the net tree difference. Intermediate commits remain in
+Git history, and a candidate that changes history with an identical tree
+can land. The controller pushes the exact commit only if the target still
+matches the SHA used for these checks.
+
+If the target already contains the candidate, the step reports
+`AlreadyLanded` without updating Git. If another push wins the
+compare-and-swap, the controller checks the latest target before retrying
+the same candidate. A divergent target reports `TargetAdvanced`. An absent
+target branch reports `TargetMissing`. The candidate branch and QA result
+remain available for inspection. Landing-time leases
+coordinate publication with other Slipway writers, while builds and QA can
+overlap. Each repository lands independently. A later failure leaves any
+earlier landing in place.
+
+## Read or stop a run
+
+`status.steps` records assignments, results, and confirmed landed SHAs.
+The timeout defaults to 45 minutes and accepts a positive Go duration up to
+`2h`. The limit includes time spent waiting for seats or leases.
+
+Set `spec.cancel` to `true` to stop new work and retain the outcome.
+Cancellation, timeout, failure, and deletion stop unfinished assignments.
+The run reports `Stopping` while it confirms those stops or reads back an
+uncertain Git push. A confirmed push stays on the target branch.

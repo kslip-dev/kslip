@@ -1,0 +1,26 @@
+apiVersion: slipway.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: checkout-workflow
+spec:
+  claims:
+    - name: retriever
+      template:
+        spec:
+          agentRef:
+            name: checkout-retriever
+    - name: backend
+      template:
+        spec:
+          agentRef:
+            name: checkout-backend
+    - name: frontend
+      template:
+        spec:
+          agentRef:
+            name: checkout-frontend
+    - name: qa
+      template:
+        spec:
+          agentRef:
+            name: checkout-qa
