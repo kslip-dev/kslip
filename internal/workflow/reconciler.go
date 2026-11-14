@@ -66,6 +66,7 @@ var errRunStopping = errors.New("workflow is stopping")
 // +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
 
 // Reconcile advances one run and persists observable progress.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -149,12 +150,22 @@ func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
 	if deadline := s.run.Status.Deadline; deadline != nil && !time.Now().Before(deadline.Time) {
 		return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
 	}
-	plan, err := validateSpec(s.run.Spec)
+	schemas, err := s.outputSchemas(ctx)
+	switch {
+	case errors.Is(err, errInvalidSchemaReference):
+		return s.stop("InvalidWorkflow", err.Error()), nil
+	case errors.Is(err, errSchemaResolutionTimedOut):
+		return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+	case err != nil:
+		return ctrl.Result{}, err
+	}
+	plan, err := validateSpec(s.run.Spec, schemas)
 	if err != nil {
 		return s.stop("InvalidWorkflow", err.Error()), nil
 	}
 	if s.run.Status.Deadline == nil {
 		s.run.Status.Deadline = new(metav1.NewTime(s.run.CreationTimestamp.Add(plan.timeout)))
+		s.run.Status.OutputSchemas = schemas
 		s.run.Status.Phase = v1.WorkflowRunRunning
 		for _, step := range s.run.Spec.Steps {
 			s.run.Status.Steps = append(s.run.Status.Steps, v1.WorkflowStepStatus{Name: step.Name, Phase: v1.WorkflowStepPending})

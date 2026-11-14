@@ -30,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/seat"
 )
 
@@ -40,8 +39,7 @@ const (
 )
 
 type seatSelection struct {
-	set    *v1.AgentSet
-	claims []v1.AgentClaim
+	groups *seat.GroupSeats
 }
 
 func (s runState) advanceAgent(
@@ -84,8 +82,9 @@ func (s runState) advanceAgent(
 func (s runState) selectSeat(
 	ctx context.Context, seats *seatSelection, spec v1.WorkflowStep, step *v1.WorkflowStepStatus,
 ) (bool, error) {
-	if seats.set == nil {
-		set, err := s.agentSet(ctx)
+	if seats.groups == nil {
+		key := client.ObjectKey{Namespace: s.run.Namespace, Name: s.run.Spec.AgentSet}
+		groups, err := seat.LoadGroupSeats(ctx, s.reader(), key)
 		if apierrors.IsNotFound(err) {
 			step.Reason = "WaitingForAgentSet"
 			return false, nil
@@ -93,52 +92,34 @@ func (s runState) selectSeat(
 		if err != nil {
 			return false, err
 		}
-		seats.set = set
-		claims := &v1.AgentClaimList{}
-		if err := s.reader().List(ctx, claims, client.InNamespace(set.Namespace),
-			client.MatchingLabels{v1.LabelAgentSetName: set.Name}); err != nil {
-			return false, err
-		}
-		seats.claims = claims.Items
+		seats.groups = groups
 	}
-	index := slices.IndexFunc(seats.set.Spec.Claims, func(group v1.ClaimGroup) bool {
-		return group.Name == spec.Agent.Group
-	})
-	if index < 0 {
-		return s.fail(step, "InvalidGroup", fmt.Errorf("AgentSet %q has no group %q", seats.set.Name, spec.Agent.Group)), nil
+	claims, err := seats.groups.Bound(spec.Agent.Group)
+	if errors.Is(err, seat.ErrGroupMissing) {
+		return s.fail(step, "InvalidGroup", err), nil
 	}
-	group := seats.set.Spec.Claims[index]
-	for _, claim := range change.BoundClaims(seats.set, group, seats.claims) {
-		if claim.Status.ActiveAssignment != nil || claim.Status.Replacing || s.seatReserved(claim.Name) {
-			continue
-		}
-		available, err := s.seatAvailable(ctx, claim)
-		if err != nil {
-			return false, err
-		}
-		if !available {
-			continue
-		}
-		key := s.childKey("assignment", step.Name)
-		deadline := time.Until(s.run.Status.Deadline.Time)
-		if deadline <= 0 {
-			return false, errRunStopping
-		}
-		step.ClaimName = claim.Name
-		step.AssignmentName = key.Name
-		step.AssignmentDeadlineSeconds = max(1, int32(deadline/time.Second))
-		step.Phase = v1.WorkflowStepDispatching
-		step.Reason = ""
-		return true, nil
+	if err != nil {
+		return false, err
 	}
-	step.Reason = "WaitingForSeat"
-	return false, nil
-}
-
-func (s runState) agentSet(ctx context.Context) (*v1.AgentSet, error) {
-	set := &v1.AgentSet{}
-	err := s.reader().Get(ctx, client.ObjectKey{Namespace: s.run.Namespace, Name: s.run.Spec.AgentSet}, set)
-	return set, err
+	claim, err := seat.SelectIdle(ctx, s.reader(), claims, s.seatReserved)
+	if err != nil {
+		return false, err
+	}
+	if claim == "" {
+		step.Reason = "WaitingForSeat"
+		return false, nil
+	}
+	key := s.childKey("assignment", step.Name)
+	deadline := time.Until(s.run.Status.Deadline.Time)
+	if deadline <= 0 {
+		return false, errRunStopping
+	}
+	step.ClaimName = claim
+	step.AssignmentName = key.Name
+	step.AssignmentDeadlineSeconds = max(1, int32(deadline/time.Second))
+	step.Phase = v1.WorkflowStepDispatching
+	step.Reason = ""
+	return true, nil
 }
 
 func (s runState) seatReserved(claim string) bool {
@@ -146,13 +127,6 @@ func (s runState) seatReserved(claim string) bool {
 		return step.ClaimName == claim &&
 			(step.Phase == v1.WorkflowStepDispatching || step.Phase == v1.WorkflowStepRunning)
 	})
-}
-
-func (s runState) seatAvailable(ctx context.Context, claim *v1.AgentClaim) (bool, error) {
-	queue := &v1.AssignmentList{}
-	err := s.reader().List(ctx, queue, client.InNamespace(claim.Namespace),
-		client.MatchingFieldsSelector{Selector: seat.QueueSelector(claim.Name)}, client.Limit(1))
-	return err == nil && len(queue.Items) == 0, err
 }
 
 var errForeignAssignment = errors.New("assignment identity has changed")

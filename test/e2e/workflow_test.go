@@ -26,7 +26,6 @@ import (
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -49,7 +48,7 @@ const (
 func TestWorkflowRun(t *testing.T) {
 	g := newGomega(t)
 	git := newChangeRepository(t, g)
-	set := newWorkflowSet(t, g, git.origin)
+	set, schemas := newWorkflowSet(t, g, git.origin)
 
 	for _, result := range []string{"pass", "false", "wrong-sha"} {
 		t.Run(result, func(t *testing.T) {
@@ -67,7 +66,7 @@ func TestWorkflowRun(t *testing.T) {
 				served.workflow = nil
 				served.mu.Unlock()
 			})
-			run := workflowRun(set, repository.url)
+			run := workflowRun(set, schemas, repository.url)
 			createChangeObject(t, g, run)
 			waitForWorkflow(t, g, run, result)
 			verifyWorkflow(t, g, run, repository, result)
@@ -75,7 +74,7 @@ func TestWorkflowRun(t *testing.T) {
 	}
 }
 
-func newWorkflowSet(t *testing.T, g Gomega, origin string) *v1.AgentSet {
+func newWorkflowSet(t *testing.T, g Gomega, origin string) (*v1.AgentSet, string) {
 	t.Helper()
 	policy := &kagentv1alpha3.EgressPolicy{}
 	policy.Namespace, policy.GenerateName = kagentNamespace, "slipway-e2e-workflow-git-"
@@ -112,7 +111,7 @@ func newWorkflowSet(t *testing.T, g Gomega, origin string) *v1.AgentSet {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
 		g.Expect(set.Status.BoundReplicas).To(BeEquivalentTo(4), "conditions: %+v", set.Status.Conditions)
 	}).Should(Succeed())
-	return set
+	return set, schemas.Name
 }
 
 func newWorkflowAgent(
@@ -135,20 +134,24 @@ func newWorkflowAgent(
 	}
 }
 
-func workflowRun(set *v1.AgentSet, repository string) *v1.WorkflowRun {
+func workflowRun(set *v1.AgentSet, schemas, repository string) *v1.WorkflowRun {
 	field := func(step, key string) v1.WorkflowFieldRef { return v1.WorkflowFieldRef{Step: step, Field: key} }
 	agent := func(group string) *v1.WorkflowAgentStep {
 		return &v1.WorkflowAgentStep{Group: group, Instructions: "workflow-e2e " + group + " " + repository}
+	}
+	contract := func(key string) *v1.WorkflowStepOutput {
+		return &v1.WorkflowStepOutput{SchemaFrom: &v1.WorkflowSchemaReference{Name: schemas, Key: key}}
 	}
 	run := &v1.WorkflowRun{}
 	run.Namespace, run.GenerateName = set.Namespace, "slipway-e2e-workflow-"
 	run.Spec = v1.WorkflowRunSpec{
 		AgentSet: set.Name, Timeout: "8m",
 		Steps: []v1.WorkflowStep{
-			{Name: "retrieve", Agent: agent("retriever")},
+			{Name: "retrieve", Agent: agent("retriever"), Output: contract("documents.json")},
 			{
 				Name: "backend", Agent: agent("backend"), DependsOn: []string{"retrieve"},
 				InputsFrom: map[string]v1.WorkflowFieldRef{"documents": field("retrieve", "documents")},
+				Output:     contract("candidate.json"),
 			},
 			{
 				Name: "frontend", Agent: agent("frontend"), DependsOn: []string{"backend"},
@@ -156,6 +159,7 @@ func workflowRun(set *v1.AgentSet, repository string) *v1.WorkflowRun {
 					"candidateBranch": field("backend", "candidateBranch"),
 					"revision":        field("backend", "commit"),
 				},
+				Output: contract("candidate.json"),
 			},
 			{
 				Name: "qa", Agent: agent("qa"), DependsOn: []string{"frontend"},
@@ -163,7 +167,7 @@ func workflowRun(set *v1.AgentSet, repository string) *v1.WorkflowRun {
 					"candidateBranch": field("backend", "candidateBranch"),
 					"candidateCommit": field("frontend", "commit"),
 				},
-				Output:      &v1.WorkflowStepOutput{Schema: &apiextensionsv1.JSON{Raw: []byte(workflowQASchema)}},
+				Output:      contract("qa.json"),
 				SuccessWhen: workflowGate,
 			},
 			{

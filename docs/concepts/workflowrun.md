@@ -21,7 +21,8 @@ define terminal results for the retriever, both builders, and QA. In each
 Agent's inline template, set `outputSchemaFrom.name` to
 `checkout-workflow-schemas`. Set `outputSchemaFrom.key` to
 `documents.json` for the retriever, `candidate.json` for backend and
-frontend, or `qa.json` for QA.
+frontend, or `qa.json` for QA. The sample run references the same keys
+through its step output contracts.
 
 The controller uses its [Git credentials](../install.md#configure-git-for-changes)
 to read the remote and advance the target branch. Set the repository URL in
@@ -53,9 +54,14 @@ seats are busy. If concurrent runs choose the same seat, the
 When a step supplies data to another step or has an output contract, have
 the agent return a strict JSON object. Slipway reads structured assignment
 data first and accepts a complete JSON object from the text response when
-structured data is absent. `output.schema` accepts an inline Draft-07 JSON
-Schema. `successWhen` evaluates a cost-limited CEL boolean expression over
-`inputs` and `output`. A schema error, a false gate, or a missing required
+structured data is absent. Use `output.schemaFrom` with a ConfigMap
+`name` and `key` in the run's namespace to share a Draft-07 JSON Schema
+with kagent. Slipway copies referenced schemas into run status before it
+dispatches any work. Edits to the ConfigMap affect the validation contract
+of runs that start after the edit. Use `output.schema` with an inline
+Draft-07 schema for a workflow-specific contract. Each step declares at
+most one schema source. `successWhen` evaluates a cost-limited CEL boolean
+expression over `inputs` and `output`. A schema error, a false gate, or a missing required
 handoff field fails the run. Results are limited to 16 KiB per step and the
 rendered instructions and context to 48 KiB per assignment.
 

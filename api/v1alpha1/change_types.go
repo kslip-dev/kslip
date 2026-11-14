@@ -129,7 +129,8 @@ const (
 type ChangeTaskStatus struct {
 	// Plan contains the validated planner instructions and paths.
 	Plan ChangeTask `json:"plan"`
-	// Builder names the AgentClaim that builds and rebases the task.
+	// Builder names the AgentClaim selected for the first build and used for
+	// rebases. It is empty while the task waits for an available seat.
 	Builder string `json:"builder"`
 	// Branch names the task branch.
 	Branch string `json:"branch"`
@@ -180,7 +181,8 @@ type ChangeStatus struct {
 	// PlannerAssignmentUID identifies the planner assignment.
 	// +optional
 	PlannerAssignmentUID types.UID `json:"plannerAssignmentUID,omitempty"`
-	// BuilderSeats identifies the builders selected for the Change.
+	// BuilderSeats records the bound builders when planning starts. Its length
+	// sets the batch size.
 	// +listType=atomic
 	// +optional
 	BuilderSeats []string `json:"builderSeats,omitempty"`

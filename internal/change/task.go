@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
 func allTasksMerged(tasks []v1.ChangeTaskStatus) bool {
@@ -64,15 +65,34 @@ func (run changeRun) build(ctx context.Context) (ctrl.Result, error) {
 		}
 		leases[i-first] = status
 	}
+	var waitingForBuilder bool
 	for i := first; i < end; i++ {
 		task := &tasks[i]
+		lease := leases[i-first]
+		if task.Phase == v1.ChangeTaskBuilding && task.Builder == "" && lease.Held {
+			if !waitingForBuilder {
+				builder, err := run.selectBuilder(ctx, tasks[start:end])
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if builder != "" {
+					// Persist the selection before creating the Assignment. Rebases
+					// use this same builder even if another seat is idle.
+					task.Builder = builder
+					return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+				}
+				waitingForBuilder = true
+			}
+			next.RequeueAfter = min(next.RequeueAfter, waitInterval)
+			continue
+		}
 		if task.RetryAfter != nil && run.now.Before(task.RetryAfter.Time) {
 			next.RequeueAfter = min(next.RequeueAfter, task.RetryAfter.Sub(run.now))
 		}
 		if task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 			next.RequeueAfter = min(next.RequeueAfter, task.MergeUntil.Sub(run.now))
 		}
-		updated, err := run.advanceTask(ctx, task, leases[i-first], int32(externalRebases+end-start-1))
+		updated, err := run.advanceTask(ctx, task, lease, int32(externalRebases+end-start-1))
 		if errors.Is(err, errGitBusy) {
 			next.RequeueAfter = min(next.RequeueAfter, retryAfterGitBusy)
 			continue
@@ -85,6 +105,30 @@ func (run changeRun) build(ctx context.Context) (ctrl.Result, error) {
 		}
 	}
 	return next, nil
+}
+
+func (run changeRun) selectBuilder(ctx context.Context, batch []v1.ChangeTaskStatus) (string, error) {
+	spec := run.change.Spec
+	key := client.ObjectKey{Namespace: run.change.Namespace, Name: spec.AgentSet}
+	groups, err := seat.LoadGroupSeats(ctx, run.reader(), key)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	claims, err := groups.Bound(spec.BuilderGroup)
+	if errors.Is(err, seat.ErrGroupMissing) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return seat.SelectIdle(ctx, run.reader(), claims, func(name string) bool {
+		return slices.ContainsFunc(batch, func(task v1.ChangeTaskStatus) bool {
+			return task.Builder == name && task.Phase != v1.ChangeTaskSucceeded
+		})
+	})
 }
 
 var (

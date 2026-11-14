@@ -51,13 +51,13 @@ func TestValidateWorkflowGraph(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := validWorkflowGraph()
 			tc.change(&spec)
-			if _, err := validateSpec(spec); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := validateSpec(spec, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("validateSpec() error = %v, want %q", err, tc.want)
 			}
 		})
 	}
 
-	graph, err := validateSpec(validWorkflowGraph())
+	graph, err := validateSpec(validWorkflowGraph(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestOutputContract(t *testing.T) {
 		"definitions":{"sha":{"type":"string","minLength":2}}
 	}`
 	contract, err := compileContract(&v1.WorkflowStepOutput{Schema: jsonValue(schema)},
-		"output.passed == true && output.testedCommit == inputs.commit")
+		"output.passed == true && output.testedCommit == inputs.commit", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

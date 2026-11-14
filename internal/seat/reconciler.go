@@ -87,7 +87,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	reader := r.reader()
 	queue := &slipwayv1alpha1.AssignmentList{}
 	if err := reader.List(ctx, queue, client.InNamespace(request.Namespace),
-		client.MatchingFieldsSelector{Selector: QueueSelector(request.Name)}); err != nil {
+		client.MatchingFieldsSelector{Selector: queueSelector(request.Name)}); err != nil {
 		return ctrl.Result{}, err
 	}
 	claim := &slipwayv1alpha1.AgentClaim{}
@@ -148,8 +148,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	return r.admit(ctx, claim, first)
 }
 
-// QueueSelector selects the nonterminal assignments for a claim.
-func QueueSelector(claim string) fields.Selector {
+func queueSelector(claim string) fields.Selector {
 	return fields.AndSelectors(
 		fields.OneTermEqualSelector(claimField, claim),
 		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentSucceeded)),

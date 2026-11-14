@@ -18,12 +18,14 @@ package change
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -46,11 +48,28 @@ func changeKubernetes(t *testing.T, objects ...client.Object) *Kubernetes {
 			return []string{object.(*slipwayv1alpha1.PathLease).Spec.Repository}
 		}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			List: listChangeAssignments,
 			Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
 				object.SetGeneration(object.GetGeneration() + 1)
 				return c.Update(ctx, object, opts...)
 			},
 		}).Build()}
+}
+
+// The fake client does not implement the Assignment queue's inequality selectors.
+func listChangeAssignments(ctx context.Context, c client.WithWatch, out client.ObjectList, opts ...client.ListOption) error {
+	queue, ok := out.(*slipwayv1alpha1.AssignmentList)
+	options := (&client.ListOptions{}).ApplyOptions(opts)
+	if !ok || options.FieldSelector == nil {
+		return c.List(ctx, out, opts...)
+	}
+	if err := c.List(ctx, queue, client.InNamespace(options.Namespace)); err != nil {
+		return err
+	}
+	queue.Items = slices.DeleteFunc(queue.Items, func(work slipwayv1alpha1.Assignment) bool {
+		return !options.FieldSelector.Matches(fields.Set{"spec.claimName": work.Spec.ClaimName, "status.phase": string(work.Status.Phase)})
+	})
+	return nil
 }
 
 func TestLandLeaseWaitsForConflictingChangeAndFencesHolder(t *testing.T) {
@@ -96,7 +115,7 @@ func TestLandLeaseWaitsForConflictingChangeAndFencesHolder(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 
-func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
+func TestResolveSeatsPrefersIdlePlannerAndCountsBoundBuilders(t *testing.T) {
 	g := NewWithT(t)
 	group := func(name string, replicas int32) slipwayv1alpha1.ClaimGroup {
 		return slipwayv1alpha1.ClaimGroup{
@@ -107,7 +126,7 @@ func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
 	}
 	set := &slipwayv1alpha1.AgentSet{
 		Namespace: "team", Name: "checkout", UID: "set-uid",
-		Spec: slipwayv1alpha1.AgentSetSpec{Claims: []slipwayv1alpha1.ClaimGroup{group("planner", 1), group("builder", 12)}},
+		Spec: slipwayv1alpha1.AgentSetSpec{Claims: []slipwayv1alpha1.ClaimGroup{group("planner", 2), group("builder", 12)}},
 	}
 	claim := func(name, role, index string) *slipwayv1alpha1.AgentClaim {
 		return &slipwayv1alpha1.AgentClaim{
@@ -125,9 +144,15 @@ func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
 	foreign := claim("builder-0", "builder", "0")
 	foreign.OwnerReferences[0].UID = "other-set"
 	stale := claim("builder-12", "builder", "12")
-	planner := claim("planner-0", "planner", "0")
+	queuedPlanner := claim("planner-0", "planner", "0")
+	planner := claim("planner-1", "planner", "1")
 	first, second := claim("builder-2", "builder", "2"), claim("builder-10", "builder", "10")
-	kube := changeKubernetes(t, set, planner, first, second, foreign, stale)
+	first.Status.ActiveAssignment = &slipwayv1alpha1.SeatAssignment{Name: "running-work"}
+	queued := &slipwayv1alpha1.Assignment{
+		Namespace: set.Namespace, Name: "other-work",
+		Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: queuedPlanner.Name},
+	}
+	kube := changeKubernetes(t, set, queuedPlanner, planner, first, second, foreign, stale, queued)
 
 	resolved, err := kube.ResolveSeats(t.Context(), &slipwayv1alpha1.Change{
 		Namespace: set.Namespace,

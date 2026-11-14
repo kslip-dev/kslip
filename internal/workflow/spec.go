@@ -61,13 +61,20 @@ type stepContract struct {
 	gate        cel.Program
 }
 
-func validateSpec(spec v1.WorkflowRunSpec) (*runSpec, error) {
+func validateSpec(spec v1.WorkflowRunSpec, snapshots map[string]string) (*runSpec, error) {
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		return nil, fmt.Errorf("encode workflow specification: %w", err)
 	}
-	if len(encoded) > maxSpecBytes {
-		return nil, fmt.Errorf("workflow specification exceeds %d bytes", maxSpecBytes)
+	var resolved []byte
+	if len(snapshots) != 0 {
+		resolved, err = json.Marshal(snapshots)
+		if err != nil {
+			return nil, fmt.Errorf("encode resolved schemas: %w", err)
+		}
+	}
+	if len(encoded)+len(resolved) > maxSpecBytes {
+		return nil, fmt.Errorf("workflow specification and resolved schemas exceed %d bytes", maxSpecBytes)
 	}
 	if problems := validation.IsDNS1123Subdomain(spec.AgentSet); len(problems) != 0 {
 		return nil, fmt.Errorf("agentSet: %s", strings.Join(problems, ", "))
@@ -89,7 +96,7 @@ func validateSpec(spec v1.WorkflowRunSpec) (*runSpec, error) {
 		}
 		graph.steps[step.Name] = index
 	}
-	if err := graph.validateSteps(spec.Steps); err != nil {
+	if err := graph.validateSteps(spec.Steps, snapshots); err != nil {
 		return nil, err
 	}
 	return graph, nil
@@ -106,13 +113,13 @@ func parseTimeout(value string) (time.Duration, error) {
 	return timeout, nil
 }
 
-func (graph *runSpec) validateSteps(steps []v1.WorkflowStep) error {
+func (graph *runSpec) validateSteps(steps []v1.WorkflowStep, snapshots map[string]string) error {
 	ancestors := make(map[string]map[string]struct{}, len(steps))
 	for _, step := range steps {
 		if err := graph.collectAncestors(steps, step.Name, ancestors); err != nil {
 			return err
 		}
-		contract, err := validateStep(step)
+		contract, err := validateStep(step, snapshots)
 		if err != nil {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
@@ -185,7 +192,7 @@ func fieldReferences(step v1.WorkflowStep) []v1.WorkflowFieldRef {
 	return refs
 }
 
-func validateStep(step v1.WorkflowStep) (stepContract, error) {
+func validateStep(step v1.WorkflowStep, snapshots map[string]string) (stepContract, error) {
 	if (step.Agent == nil) == (step.Land == nil) {
 		return stepContract{}, errors.New("exactly one of agent or land is required")
 	}
@@ -206,18 +213,15 @@ func validateStep(step v1.WorkflowStep) (stepContract, error) {
 			return stepContract{}, errors.New("input names must contain between 1 and 128 bytes")
 		}
 	}
-	return compileContract(step.Output, step.SuccessWhen)
+	return compileContract(step.Output, step.SuccessWhen, snapshots)
 }
 
-func compileContract(output *v1.WorkflowStepOutput, successWhen string) (stepContract, error) {
+func compileContract(output *v1.WorkflowStepOutput, successWhen string, snapshots map[string]string) (stepContract, error) {
 	var contract stepContract
 	if output != nil {
-		if output.Schema == nil {
-			return stepContract{}, errors.New("output.schema is required when output is specified")
-		}
-		schema, err := compileSchema(output.Schema.Raw)
+		schema, err := compileOutputSchema(output, snapshots)
 		if err != nil {
-			return stepContract{}, fmt.Errorf("output.schema: %w", err)
+			return stepContract{}, err
 		}
 		contract.schema = schema
 	}
@@ -230,6 +234,33 @@ func compileContract(output *v1.WorkflowStepOutput, successWhen string) (stepCon
 	}
 	contract.needsObject = contract.schema != nil || contract.gate != nil
 	return contract, nil
+}
+
+func compileOutputSchema(output *v1.WorkflowStepOutput, snapshots map[string]string) (*jsonschema.Schema, error) {
+	switch {
+	case output.Schema != nil && output.SchemaFrom == nil:
+		schema, err := compileSchema(output.Schema.Raw)
+		if err != nil {
+			return nil, fmt.Errorf("output.schema: %w", err)
+		}
+		return schema, nil
+	case output.SchemaFrom != nil && output.Schema == nil:
+		name, err := schemaReferenceKey(output.SchemaFrom)
+		if err != nil {
+			return nil, err
+		}
+		raw, ok := snapshots[name]
+		if !ok {
+			return nil, fmt.Errorf("output.schemaFrom %q has no resolved schema", name)
+		}
+		schema, err := compileSchema([]byte(raw))
+		if err != nil {
+			return nil, fmt.Errorf("output.schemaFrom %q: %w", name, err)
+		}
+		return schema, nil
+	default:
+		return nil, errors.New("output requires exactly one of schema and schemaFrom")
+	}
 }
 
 func compileSchema(raw []byte) (*jsonschema.Schema, error) {

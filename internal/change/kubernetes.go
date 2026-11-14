@@ -17,12 +17,10 @@ limitations under the License.
 package change
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,11 +30,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
 var (
-	errNoBoundSeats = errors.New("no bound seats")
-	errGroupMissing = errors.New("claim group missing")
+	errNoAvailableSeats = errors.New("no available seats")
 	// ErrLeaseUnavailable reports a missing, expired or differently owned lease.
 	ErrLeaseUnavailable = errors.New("lease unavailable")
 )
@@ -85,87 +83,35 @@ type Kubernetes struct {
 	Client client.Client
 }
 
-// ResolveSeats finds the planner and available builders owned by the AgentSet.
+// ResolveSeats finds an idle planner and the bound seats that set the batch size.
 func (k *Kubernetes) ResolveSeats(ctx context.Context, change *slipwayv1alpha1.Change) (Seats, error) {
 	input := change.Spec
 	key := client.ObjectKey{Namespace: change.Namespace, Name: input.AgentSet}
-	set := &slipwayv1alpha1.AgentSet{}
-	if err := k.Client.Get(ctx, key, set); err != nil {
-		return Seats{}, err
-	}
-	planners, err := groupOf(set, input.PlannerGroup)
+	groups, err := seat.LoadGroupSeats(ctx, k.Client, key)
 	if err != nil {
 		return Seats{}, err
 	}
-	builders, err := groupOf(set, input.BuilderGroup)
+	planners, err := groups.Bound(input.PlannerGroup)
 	if err != nil {
 		return Seats{}, err
 	}
-	claims := &slipwayv1alpha1.AgentClaimList{}
-	if err := k.Client.List(ctx, claims, client.InNamespace(set.Namespace),
-		client.MatchingLabels{slipwayv1alpha1.LabelAgentSetName: set.Name}); err != nil {
+	builders, err := groups.Bound(input.BuilderGroup)
+	if err != nil {
 		return Seats{}, err
 	}
-	plannerSeats := boundSeats(set, planners, claims.Items)
-	builderSeats := boundSeats(set, builders, claims.Items)
-	if len(plannerSeats) == 0 || len(builderSeats) == 0 {
-		return Seats{}, fmt.Errorf("%w: AgentSet %s needs a bound seat in each of %q and %q", errNoBoundSeats, key, planners.Name, builders.Name)
+	planner, err := seat.SelectIdle(ctx, k.Client, planners, nil)
+	if err != nil {
+		return Seats{}, err
 	}
-	return Seats{Planner: plannerSeats[0], Builders: builderSeats}, nil
-}
-
-func groupOf(set *slipwayv1alpha1.AgentSet, name string) (slipwayv1alpha1.ClaimGroup, error) {
-	for _, group := range set.Spec.Claims {
-		if group.Name == name {
-			return group, nil
-		}
+	if planner == "" || len(builders) == 0 {
+		return Seats{}, fmt.Errorf("%w: AgentSet %s needs an idle %q seat and a bound %q seat",
+			errNoAvailableSeats, key, input.PlannerGroup, input.BuilderGroup)
 	}
-	err := fmt.Errorf("AgentSet %s/%s has no group %q", set.Namespace, set.Name, name)
-	return slipwayv1alpha1.ClaimGroup{}, fmt.Errorf("%w: %v", errGroupMissing, err)
-}
-
-func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim) []string {
-	bound := BoundClaims(set, group, claims)
-	seats := make([]string, len(bound))
-	for i, claim := range bound {
-		seats[i] = claim.Name
+	names := make([]string, len(builders))
+	for i, builder := range builders {
+		names[i] = builder.Name
 	}
-	return seats
-}
-
-// BoundClaims returns the current bound claims of a group in replica order.
-func BoundClaims(
-	set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim,
-) []*slipwayv1alpha1.AgentClaim {
-	replicas := 1
-	if group.Replicas != nil {
-		replicas = int(*group.Replicas)
-	}
-	type indexedSeat struct {
-		index int
-		claim *slipwayv1alpha1.AgentClaim
-	}
-	var found []indexedSeat
-	for i := range claims {
-		claim := &claims[i]
-		if !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, set) ||
-			claim.Labels[slipwayv1alpha1.LabelClaimGroup] != group.Name ||
-			claim.Spec.AgentRef != group.Template.Spec.AgentRef ||
-			claim.Status.Phase != slipwayv1alpha1.AgentClaimBound || claim.Status.Session == nil {
-			continue
-		}
-		index, err := strconv.Atoi(claim.Labels[slipwayv1alpha1.LabelClaimIndex])
-		if err != nil || index < 0 || index >= replicas {
-			continue
-		}
-		found = append(found, indexedSeat{index: index, claim: claim})
-	}
-	slices.SortFunc(found, func(a, b indexedSeat) int { return cmp.Compare(a.index, b.index) })
-	bound := make([]*slipwayv1alpha1.AgentClaim, len(found))
-	for i, match := range found {
-		bound[i] = match.claim
-	}
-	return bound
+	return Seats{Planner: planner, Builders: names}, nil
 }
 
 // AcquireLease creates the lease. A retry after a lost API response uses the

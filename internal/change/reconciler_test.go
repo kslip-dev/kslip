@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
@@ -56,14 +57,42 @@ func testChange(t *testing.T) (*Reconciler, *v1.Change) {
 			Planner: "planner-0", BuilderSeats: []string{"builder-0", "builder-1"},
 		},
 	}
-	objects := []client.Object{change, &v1.Assignment{
+	set, claims := testBuilderSeats(change)
+	objects := make([]client.Object, 0, 3+len(claims))
+	objects = append(objects, change, set, &v1.Assignment{
 		Namespace: change.Namespace, Name: "change-change-uid-plan", UID: "planner-assignment",
 		Annotations: map[string]string{changeNameAnnotation: change.Name, changeUIDAnnotation: string(change.UID)},
 		Status:      v1.AssignmentStatus{Phase: v1.AssignmentSucceeded, Data: twoTaskPlan},
-	}}
+	})
+	objects = append(objects, claims...)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&v1.Change{}, &v1.Assignment{}, &v1.PathLease{}).Build()
+		WithStatusSubresource(&v1.Change{}, &v1.Assignment{}, &v1.PathLease{}, &v1.AgentClaim{}).
+		WithInterceptorFuncs(interceptor.Funcs{List: listChangeAssignments}).Build()
 	return &Reconciler{Client: kube, APIReader: kube}, change
+}
+
+func testBuilderSeats(change *v1.Change) (*v1.AgentSet, []client.Object) {
+	group := change.Spec.BuilderGroup
+	names := change.Status.BuilderSeats
+	agent := v1.AgentReference{Name: "builder-agent"}
+	set := &v1.AgentSet{
+		Namespace: change.Namespace, Name: change.Spec.AgentSet, UID: "test-set-uid",
+		Spec: v1.AgentSetSpec{Claims: []v1.ClaimGroup{{
+			Name: group, Replicas: new(int32(len(names))),
+			Template: v1.AgentClaimTemplate{Spec: v1.AgentClaimSpec{AgentRef: agent}},
+		}}},
+	}
+	claims := make([]client.Object, len(names))
+	for i, name := range names {
+		claims[i] = &v1.AgentClaim{
+			Namespace: set.Namespace, Name: name,
+			Labels:          map[string]string{v1.LabelAgentSetName: set.Name, v1.LabelClaimGroup: group, v1.LabelClaimIndex: fmt.Sprint(i)},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, v1.GroupVersion.WithKind("AgentSet"))},
+			Spec:            v1.AgentClaimSpec{AgentRef: agent},
+			Status:          v1.AgentClaimStatus{Phase: v1.AgentClaimBound, Session: &v1.BoundSession{ID: name}},
+		}
+	}
+	return set, claims
 }
 
 func reconcileChange(t *testing.T, r *Reconciler, change *v1.Change) {
@@ -100,7 +129,7 @@ func TestChangeQueuesBuildersWhileAMergeWaitsForEarlierPaths(t *testing.T) {
 		}
 		g.Expect(r.Status().Update(t.Context(), lease)).To(Succeed())
 	}
-	for range 4 {
+	for range 5 {
 		reconcileChange(t, r, change)
 	}
 	for i := range change.Status.Tasks {
@@ -118,6 +147,63 @@ func TestChangeQueuesBuildersWhileAMergeWaitsForEarlierPaths(t *testing.T) {
 		reconcileChange(t, r, change)
 	}
 	g.Expect(change.Status.Tasks[1].Phase).To(Equal(v1.ChangeTaskWaitingToMerge))
+}
+
+func TestChangeWaitsForIdleBuildersAndKeepsRebasesOnTheirOriginalSeat(t *testing.T) {
+	g := NewWithT(t)
+	r, change := testChange(t)
+	ctx := t.Context()
+	busy := &v1.Assignment{
+		Namespace: change.Namespace, Name: "existing-work",
+		Spec: v1.AssignmentSpec{ClaimName: change.Status.BuilderSeats[0]},
+	}
+	g.Expect(r.Create(ctx, busy)).To(Succeed())
+	for range 3 {
+		reconcileChange(t, r, change)
+	}
+	for _, task := range change.Status.Tasks {
+		lease := changeLease(t, r, change.Namespace, task.Lease)
+		lease.Status.Phase = v1.PathLeaseHeld
+		lease.Status.ObservedGeneration = lease.Generation
+		g.Expect(r.Status().Update(ctx, lease)).To(Succeed())
+	}
+	for range 5 {
+		reconcileChange(t, r, change)
+	}
+	first, second := &change.Status.Tasks[0], &change.Status.Tasks[1]
+	g.Expect(first.Builder).To(Equal(change.Status.BuilderSeats[1]))
+	g.Expect(second.Builder).To(BeEmpty())
+
+	firstAssignment := &v1.Assignment{}
+	firstKey := client.ObjectKey{Namespace: change.Namespace, Name: assignmentName(first)}
+	g.Expect(r.Get(ctx, firstKey, firstAssignment)).To(Succeed())
+	g.Expect(firstAssignment.Spec.ClaimName).To(Equal(first.Builder))
+	firstAssignment.Status.Phase = v1.AssignmentSucceeded
+	g.Expect(r.Status().Update(ctx, firstAssignment)).To(Succeed())
+	reconcileChange(t, r, change)
+	reconcileChange(t, r, change)
+	g.Expect(change.Status.Tasks[0].Phase).To(Equal(v1.ChangeTaskWaitingToMerge))
+	g.Expect(change.Status.Tasks[1].Builder).To(BeEmpty(), "the first task keeps its builder while waiting to merge")
+
+	busy.Status.Phase = v1.AssignmentSucceeded
+	g.Expect(r.Status().Update(ctx, busy)).To(Succeed())
+	reconcileChange(t, r, change)
+	g.Expect(change.Status.Tasks[1].Builder).To(Equal(change.Status.BuilderSeats[0]))
+	secondAssignment := &v1.Assignment{}
+	secondKey := client.ObjectKey{Namespace: change.Namespace, Name: assignmentName(&change.Status.Tasks[1])}
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, secondKey, secondAssignment))).To(BeTrue(), "the builder is saved before dispatch")
+	reconcileChange(t, r, change)
+
+	first = &change.Status.Tasks[0]
+	first.Phase = v1.ChangeTaskRebasing
+	first.Rebases = 1
+	first.AssignmentUID = ""
+	g.Expect(r.Status().Update(ctx, change)).To(Succeed())
+	reconcileChange(t, r, change)
+	rebase := &v1.Assignment{}
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: change.Namespace, Name: assignmentName(first)}, rebase)).To(Succeed())
+	g.Expect(rebase.Spec.ClaimName).To(Equal(firstAssignment.Spec.ClaimName))
+	g.Expect(rebase.Spec.Text).To(HavePrefix("Rebase this task."))
 }
 
 func TestChangeKeepsLeaseUntilOwnedTaskStops(t *testing.T) {

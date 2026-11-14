@@ -143,8 +143,9 @@ lease order and that the second builder rebases its branch.
 
 The WorkflowRun test uses the same Git server. It passes retrieved excerpts
 to a backend seat, hands off the candidate revision to frontend and QA,
-and checks that landing publishes the SHA QA reports. False QA and an
-attestation for a different SHA leave the target branch unchanged.
+and uses the same ConfigMap contracts for kagent and WorkflowRun. It checks
+that landing publishes the SHA QA reports. False QA and an attestation for
+a different SHA leave the target branch unchanged.
 
 Run it again after a change to apply the new image and chart to the same
 cluster.

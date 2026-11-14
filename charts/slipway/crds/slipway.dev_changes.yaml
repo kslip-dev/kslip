@@ -144,8 +144,9 @@ spec:
               Change.
             properties:
               builderSeats:
-                description: BuilderSeats identifies the builders selected for the
-                  Change.
+                description: |-
+                  BuilderSeats records the bound builders when planning starts. Its length
+                  sets the batch size.
                 items:
                   type: string
                 type: array
@@ -191,8 +192,9 @@ spec:
                       description: Branch names the task branch.
                       type: string
                     builder:
-                      description: Builder names the AgentClaim that builds and rebases
-                        the task.
+                      description: |-
+                        Builder names the AgentClaim selected for the first build and used for
+                        rebases. It is empty while the task waits for an available seat.
                       type: string
                     commit:
                       description: Commit is the task commit confirmed on the base
