@@ -255,7 +255,30 @@ spec:
                             JSON Schema.
                           type: object
                           x-kubernetes-preserve-unknown-fields: true
+                        schemaFrom:
+                          description: SchemaFrom selects a Draft-07 JSON Schema in
+                            a ConfigMap in the run's namespace.
+                          properties:
+                            key:
+                              description: Key selects the JSON document.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name names the ConfigMap.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
                       type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of the fields in [schema schemaFrom]
+                          must be set
+                        rule: (has(self.schema)?1:0)+(has(self.schemaFrom)?1:0) ==
+                          1
                     successWhen:
                       description: SuccessWhen is a boolean CEL expression evaluated
                         over inputs and output.
@@ -301,6 +324,13 @@ spec:
               message:
                 description: Message describes the state or outcome.
                 type: string
+              outputSchemas:
+                additionalProperties:
+                  type: string
+                description: OutputSchemas stores the JSON documents resolved when
+                  the run starts, keyed by ConfigMap name and key.
+                maxProperties: 32
+                type: object
               phase:
                 description: Phase is the state of the run.
                 enum:

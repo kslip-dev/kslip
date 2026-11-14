@@ -14,19 +14,7 @@ spec:
           most five short excerpts as strict JSON. Put the excerpts in a
           documents array with sourceURI and excerpt on each item.
       output:
-        schema:
-          type: object
-          required: [documents]
-          properties:
-            documents:
-              type: array
-              maxItems: 5
-              items:
-                type: object
-                required: [sourceURI, excerpt]
-                properties:
-                  sourceURI: {type: string, minLength: 1, maxLength: 1024}
-                  excerpt: {type: string, minLength: 1, maxLength: 1024}
+        schemaFrom: {name: checkout-workflow-schemas, key: documents.json}
     - name: backend
       dependsOn: [find-docs]
       inputsFrom:
@@ -38,6 +26,8 @@ spec:
           to slipway/<run.uid>. Update checkout rounding in backend/ using
           inputs.docs, commit, and push that branch. Return the branch name in
           candidateBranch and the full commit SHA in commit as strict JSON.
+      output:
+        schemaFrom: {name: checkout-workflow-schemas, key: candidate.json}
     - name: frontend
       dependsOn: [backend]
       inputsFrom:
@@ -50,6 +40,8 @@ spec:
           and update the checkout display in frontend/. Commit, push to
           inputs.candidateBranch and return candidateBranch and the full SHA
           in commit as strict JSON.
+      output:
+        schemaFrom: {name: checkout-workflow-schemas, key: candidate.json}
     - name: qa
       dependsOn: [frontend]
       inputsFrom:
@@ -62,12 +54,7 @@ spec:
           Check out inputs.candidateCommit and run the checkout regression tests.
           Return passed (a boolean) and testedCommit (the full SHA) as strict JSON.
       output:
-        schema:
-          type: object
-          required: [passed, testedCommit]
-          properties:
-            passed: {type: boolean}
-            testedCommit: {type: string, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$'}
+        schemaFrom: {name: checkout-workflow-schemas, key: qa.json}
       successWhen: output.passed == true && output.testedCommit == inputs.candidateCommit
     - name: land
       dependsOn: [qa]

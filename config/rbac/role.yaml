@@ -5,6 +5,12 @@ metadata:
   name: slipway-controller
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+- apiGroups:
   - api.kagent.dev
   resources:
   - agents

@@ -4,13 +4,16 @@ A `Change` turns a request for a Git repository into tasks for an
 [AgentSet](agentset.md). The planner returns each task's instructions and
 path patterns. The Change controller creates an [Assignment](dispatch.md)
 for each builder task and acquires an ordered [PathLease](pathlease.md)
-for its paths. Each builder works on one task at a time.
+for its paths. The planner starts on an idle planner seat. After a task's
+lease is held, the controller selects an idle builder seat. A seat is idle
+when it has no active or queued Assignment and its Session is ready.
 
 When a lease reports `MergeReady`, the controller checks the live lease
 and fast-forwards the base branch to the task commit. If the base advances,
 the same builder rebases and pushes the task branch. Each task gets one
 rebase for every other task in its batch, plus three for other writers.
-The next batch starts after the current batch finishes.
+The number of bound builder seats at the start of planning sets the batch
+size. The next batch starts after the current batch finishes.
 
 ## Configure the seats
 

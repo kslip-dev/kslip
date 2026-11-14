@@ -80,12 +80,28 @@ type WorkflowLandStep struct {
 }
 
 // WorkflowStepOutput defines an output contract.
+// +kubebuilder:validation:ExactlyOneOf=schema;schemaFrom
 type WorkflowStepOutput struct {
 	// Schema validates the result as an inline Draft-07 JSON Schema.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Type=object
 	Schema *apiextensionsv1.JSON `json:"schema,omitempty"`
+	// SchemaFrom selects a Draft-07 JSON Schema in a ConfigMap in the run's namespace.
+	// +optional
+	SchemaFrom *WorkflowSchemaReference `json:"schemaFrom,omitempty"`
+}
+
+// WorkflowSchemaReference names a key in a ConfigMap's data.
+type WorkflowSchemaReference struct {
+	// Name names the ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Key selects the JSON document.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Key string `json:"key"`
 }
 
 // WorkflowStep describes one node of a run.
@@ -241,6 +257,10 @@ type WorkflowRunStatus struct {
 	// +optional
 	// +listType=atomic
 	Steps []WorkflowStepStatus `json:"steps,omitempty"`
+	// OutputSchemas stores the JSON documents resolved when the run starts, keyed by ConfigMap name and key.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=32
+	OutputSchemas map[string]string `json:"outputSchemas,omitempty"`
 	// Reason identifies the current state or outcome.
 	// +optional
 	Reason string `json:"reason,omitempty"`

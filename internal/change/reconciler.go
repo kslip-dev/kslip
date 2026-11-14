@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
 const (
@@ -200,12 +201,12 @@ func (run changeRun) resolve(ctx context.Context) (ctrl.Result, error) {
 	change := run.change
 	seats, err := run.kube.ResolveSeats(ctx, change)
 	switch {
-	case apierrors.IsNotFound(err), errors.Is(err, errNoBoundSeats):
+	case apierrors.IsNotFound(err), errors.Is(err, errNoAvailableSeats):
 		change.Status.Phase = v1.ChangePending
 		change.Status.Reason = "WaitingForSeats"
 		change.Status.Message = err.Error()
 		return run.wait(waitInterval), nil
-	case errors.Is(err, errGroupMissing):
+	case errors.Is(err, seat.ErrGroupMissing):
 		return run.stop("InvalidChange", err.Error()), nil
 	case err != nil:
 		return ctrl.Result{}, err
@@ -257,12 +258,11 @@ func (run changeRun) plan(ctx context.Context) (ctrl.Result, error) {
 	if err != nil {
 		return run.stop("InvalidPlan", err.Error()), nil
 	}
-	builders := change.Status.BuilderSeats
 	change.Status.Tasks = make([]v1.ChangeTaskStatus, len(tasks))
 	for i, task := range tasks {
 		suffix := fmt.Sprintf("%s-%02d", change.UID, i+1)
 		change.Status.Tasks[i] = v1.ChangeTaskStatus{
-			Plan: task, Builder: builders[i%len(builders)], Branch: "slipway/" + suffix,
+			Plan: task, Branch: "slipway/" + suffix,
 			Lease: "change-" + suffix, Phase: v1.ChangeTaskPending,
 		}
 	}

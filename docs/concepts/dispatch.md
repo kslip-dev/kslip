@@ -7,6 +7,11 @@ work to the Session it starts on. It queues assignments by creation time
 and uses the resource name to break ties. Queued assignments can wait for
 a replacement claim with the same name.
 
+[Change](change.md) and [WorkflowRun](workflowrun.md) select idle seats
+for new work from the requested AgentSet group. Both dispatch through
+claim-targeted Assignments. When another caller queues work for the same
+seat, the Assignment controller handles admission in queue order.
+
 Use the [sample Assignment](../../config/samples/assignment.yaml) to run the checkout tests.
 
 ```sh
