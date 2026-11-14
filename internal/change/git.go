@@ -48,6 +48,9 @@ const (
 // the commit the caller selected.
 var ErrCandidateChanged = errors.New("task branch changed during a merge attempt")
 
+// ErrTargetMissing reports that the requested landing target branch does not exist.
+var ErrTargetMissing = errors.New("target branch does not exist")
+
 var leaseRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
 
 // RepositoryKey returns the repository identity used to compare PathLeases.
@@ -179,7 +182,7 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 	if err := repo.fetch(ctx, "+"+base+":"+baseRef, "+"+task+":"+taskRef); err != nil {
 		if len(writes) > 0 {
 			if repo.refMissing(ctx, base) {
-				return MergeResult{Moved: true}, nil
+				return MergeResult{}, ErrTargetMissing
 			}
 			if repo.refMissing(ctx, task) {
 				return MergeResult{}, ErrCandidateChanged

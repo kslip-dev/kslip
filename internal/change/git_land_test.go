@@ -118,6 +118,21 @@ func TestGitLandComparesTheExactTargetTip(t *testing.T) {
 	g.Expect(f.base()).To(Equal(middle))
 }
 
+func TestGitLandReportsMissingTarget(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	in := f.input(nil)
+	in.Commit = f.commit("task", f.initial)
+	f.git(f.bare, "update-ref", "-d", "refs/heads/main")
+	a := GitMerger{CheckLease: func(context.Context, LeaseKey) error {
+		t.Fatal("missing target should stop landing before push")
+		return nil
+	}}
+	result, err := a.Land(t.Context(), in, []v1.PathPattern{"**"})
+	g.Expect(err).To(MatchError(ErrTargetMissing))
+	g.Expect(result.PushStarted).To(BeFalse())
+}
+
 func TestGitLandResolvesLostResponseByExactCommit(t *testing.T) {
 	g := NewWithT(t)
 	f := newGitFixture(t)

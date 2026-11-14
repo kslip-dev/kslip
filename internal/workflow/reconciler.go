@@ -202,7 +202,9 @@ func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result,
 	case progressed:
 		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 	default:
-		return ctrl.Result{RequeueAfter: min(waitInterval, time.Until(s.run.Status.Deadline.Time))}, nil
+		// A step may spend the rest of the deadline without making progress.
+		delay := min(waitInterval, time.Until(s.run.Status.Deadline.Time))
+		return ctrl.Result{RequeueAfter: max(reconcileSoon, delay)}, nil
 	}
 }
 

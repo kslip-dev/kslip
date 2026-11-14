@@ -88,9 +88,11 @@ can land. The controller pushes the exact commit only if the target still
 matches the SHA used for these checks.
 
 If the target already contains the candidate, the step reports
-`AlreadyLanded` without updating Git. If the refs diverge or another push
-wins the compare-and-swap, the step reports `TargetAdvanced`. The candidate
-branch and QA result remain available for inspection. Landing-time leases
+`AlreadyLanded` without updating Git. If another push wins the
+compare-and-swap, the controller checks the latest target before retrying
+the same candidate. A divergent target reports `TargetAdvanced`. An absent
+target branch reports `TargetMissing`. The candidate branch and QA result
+remain available for inspection. Landing-time leases
 coordinate publication with other Slipway writers, while builds and QA can
 overlap. Each repository lands independently. A later failure leaves any
 earlier landing in place.

@@ -148,6 +148,8 @@ func (s runState) landingResult(step *v1.WorkflowStepStatus, result change.Merge
 		return s.fail(step, "LeaseLost", err), nil
 	case errors.Is(err, change.ErrCandidateChanged):
 		return s.fail(step, "CandidateChanged", err), nil
+	case errors.Is(err, change.ErrTargetMissing):
+		return s.targetMissing(step), nil
 	case errors.Is(err, change.ErrOutsideLease):
 		return s.fail(step, "OutsideLease", err), nil
 	case err != nil:
@@ -169,6 +171,10 @@ func (s runState) landingResult(step *v1.WorkflowStepStatus, result change.Merge
 
 func (s runState) targetAdvanced(step *v1.WorkflowStepStatus) bool {
 	return s.fail(step, "TargetAdvanced", errors.New("the target cannot be fast-forwarded to the candidate at the observed revision"))
+}
+
+func (s runState) targetMissing(step *v1.WorkflowStepStatus) bool {
+	return s.fail(step, "TargetMissing", change.ErrTargetMissing)
 }
 
 func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
@@ -194,15 +200,22 @@ func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v
 	if err != nil {
 		return false, fmt.Errorf("confirm Git push: %w", err)
 	}
-	expected := step.Push.Target
 	candidate := step.Push.Commit
 	step.Push = nil
-	if landed {
+	switch {
+	case landed:
 		step.LandedCommit = candidate
 		step.Reason = "Landed"
 		step.Message = ""
-	} else if target != expected && s.run.Status.Phase != v1.WorkflowRunStopping {
-		s.targetAdvanced(step)
+	case s.run.Status.Phase == v1.WorkflowRunStopping:
+		// Cleanup only confirms prior pushes.
+	case target == "":
+		s.targetMissing(step)
+	default:
+		// Land checks the latest target's ancestry and net changed paths
+		// before retrying with the same candidate commit.
+		step.Reason = "GitRetry"
+		step.Message = ""
 	}
 	return true, nil
 }
