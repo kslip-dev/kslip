@@ -43,6 +43,10 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&AgentClaimList{},
 		&AgentSet{},
 		&AgentSetList{},
+		&Assignment{},
+		&AssignmentList{},
+		&Change{},
+		&ChangeList{},
 		&PathLease{},
 		&PathLeaseList{},
 	)

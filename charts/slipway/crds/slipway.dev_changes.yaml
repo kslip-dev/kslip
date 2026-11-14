@@ -1,0 +1,300 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: changes.slipway.dev
+spec:
+  group: slipway.dev
+  names:
+    kind: Change
+    listKind: ChangeList
+    plural: changes
+    singular: change
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.repository
+      name: Repository
+      type: string
+    - jsonPath: .spec.baseBranch
+      name: Base
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Change takes a repository change from a planner through builders to the base
+          branch. It acquires a PathLease for each task and records the commits that land.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ChangeSpec identifies a repository, a team, and the work
+              to do.
+            properties:
+              agentSet:
+                description: AgentSet is the name of the team in the Change's namespace.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: agentSet is immutable
+                  rule: self == oldSelf
+              baseBranch:
+                description: BaseBranch is the branch the controller advances.
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: baseBranch is immutable
+                  rule: self == oldSelf
+              builderGroup:
+                description: BuilderGroup names the AgentSet group that builds the
+                  work.
+                maxLength: 63
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: builderGroup is immutable
+                  rule: self == oldSelf
+              cancel:
+                default: false
+                description: Cancel stops new work and starts cleanup while retaining
+                  the outcome.
+                type: boolean
+              keepSeatWork:
+                default: false
+                description: KeepSeatWork lets the seat keep assignments when the
+                  Change stops.
+                type: boolean
+                x-kubernetes-validations:
+                - message: keepSeatWork is immutable
+                  rule: self == oldSelf
+              plannerGroup:
+                description: PlannerGroup names the AgentSet group that plans the
+                  work.
+                maxLength: 63
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: plannerGroup is immutable
+                  rule: self == oldSelf
+              repository:
+                description: Repository is an HTTP or HTTPS Git remote without embedded
+                  credentials.
+                maxLength: 1024
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: repository is immutable
+                  rule: self == oldSelf
+              request:
+                description: Request describes the change to plan and build.
+                maxLength: 16384
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: request is immutable
+                  rule: self == oldSelf
+              timeout:
+                default: ""
+                description: Timeout is a positive Go duration up to two hours. The
+                  default is 45m.
+                maxLength: 64
+                type: string
+                x-kubernetes-validations:
+                - message: timeout is immutable
+                  rule: self == oldSelf
+            required:
+            - agentSet
+            - baseBranch
+            - builderGroup
+            - plannerGroup
+            - repository
+            - request
+            type: object
+            x-kubernetes-validations:
+            - message: cancel cannot be withdrawn
+              rule: '!oldSelf.cancel || self.cancel'
+          status:
+            description: ChangeStatus records progress and confirmed outcomes of a
+              Change.
+            properties:
+              builderSeats:
+                description: BuilderSeats identifies the builders selected for the
+                  Change.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              deadline:
+                description: Deadline is when the controller stops starting work.
+                format: date-time
+                type: string
+              message:
+                description: Message explains the outcome.
+                type: string
+              phase:
+                description: Phase is the current step.
+                enum:
+                - Pending
+                - Planning
+                - Building
+                - Stopping
+                - Succeeded
+                - Failed
+                - Canceled
+                type: string
+              planner:
+                description: Planner names the AgentClaim that plans the Change.
+                type: string
+              plannerAssignmentUID:
+                description: PlannerAssignmentUID identifies the planner assignment.
+                type: string
+              reason:
+                description: Reason classifies the outcome or the reason for stopping.
+                type: string
+              tasks:
+                description: Tasks lists progress and confirmed commits in plan order.
+                items:
+                  description: ChangeTaskStatus records task progress and confirmed
+                    Git outcomes.
+                  properties:
+                    assignmentUID:
+                      description: AssignmentUID identifies the builder's current
+                        assignment.
+                      type: string
+                    branch:
+                      description: Branch names the task branch.
+                      type: string
+                    builder:
+                      description: Builder names the AgentClaim that builds and rebases
+                        the task.
+                      type: string
+                    commit:
+                      description: Commit is the task commit confirmed on the base
+                        branch.
+                      type: string
+                    lease:
+                      description: Lease names the PathLease for this task.
+                      type: string
+                    leaseReleased:
+                      description: LeaseReleased reports that the controller released
+                        the task lease.
+                      type: boolean
+                    leaseUID:
+                      description: LeaseUID identifies the created PathLease.
+                      type: string
+                    mergeCommit:
+                      description: MergeCommit records the exact task tip before a
+                        push can start.
+                      type: string
+                    mergeUntil:
+                      description: MergeUntil bounds an attempt whose response was
+                        lost.
+                      format: date-time
+                      type: string
+                    phase:
+                      description: Phase reports the progress of this task.
+                      enum:
+                      - Pending
+                      - WaitingForLease
+                      - Building
+                      - WaitingToMerge
+                      - Merging
+                      - Rebasing
+                      - Succeeded
+                      type: string
+                    plan:
+                      description: Plan contains the validated planner instructions
+                        and paths.
+                      properties:
+                        instructions:
+                          description: Instructions tell the builder what to change.
+                          type: string
+                        reads:
+                          description: Reads lists the paths the work depends on without
+                            changing them.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        writes:
+                          description: Writes lists the paths the work changes.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - instructions
+                      - writes
+                      type: object
+                    rebaseBase:
+                      description: RebaseBase is the base commit the builder rebases
+                        onto.
+                      type: string
+                    rebases:
+                      description: Rebases counts rebase assignments.
+                      format: int32
+                      type: integer
+                    retryAfter:
+                      description: RetryAfter is when the controller can retry a Git
+                        operation.
+                      format: date-time
+                      type: string
+                  required:
+                  - branch
+                  - builder
+                  - lease
+                  - phase
+                  - plan
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

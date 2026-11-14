@@ -4,7 +4,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 image:
-  # Image repository holding the Slipway binaries.
+  # Image repository holding the Slipway controller.
   repository: slipway
   # Image tag. Defaults to the chart appVersion.
   tag: ""
@@ -14,7 +14,7 @@ image:
 imagePullSecrets: []
 
 serviceAccount:
-  # Create the ServiceAccount the Slipway workloads run as.
+  # Create the ServiceAccount the Slipway controller runs as.
   create: true
   # Name of the ServiceAccount. Defaults to the full resource name prefix.
   name: ""
@@ -46,33 +46,14 @@ controller:
     port: 8443
   # Additional command-line arguments for the controller manager.
   extraArgs: []
-  resources:
-    limits:
-      cpu: 500m
-      memory: 256Mi
-    requests:
-      cpu: 10m
-      memory: 64Mi
-  podAnnotations: {}
-  podLabels: {}
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
-worker:
-  # Run the Temporal worker that delivers work to seats.
-  enabled: false
-  replicas: 1
-  temporal:
-    # Address of the Temporal server as host:port. Required when the worker runs.
-    address: ""
-    namespace: default
-  # Additional Temporal and Git environment variables. Use valueFrom to read
-  # credentials from Secrets.
+  # Additional environment variables for the controller and Git. Use
+  # valueFrom to read credentials from Secrets.
   env: []
+  # Maximum size of the local volume Git uses for scratch repositories.
+  gitScratchSizeLimit: 2Gi
   callback:
     # Receive kagent notices over HTTP through a Service. When disabled, the
-    # worker checks tasks on a timer.
+    # controller checks tasks on a timer.
     enabled: false
     # URL of the kagent signing keys. An empty URL accepts unsigned notices.
     jwksURL: ""
@@ -81,7 +62,12 @@ worker:
   resources:
     limits:
       cpu: 500m
-      memory: 256Mi
+      memory: 1Gi
     requests:
       cpu: 10m
       memory: 64Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

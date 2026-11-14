@@ -3,7 +3,7 @@
 ## Requirements
 
 - Go, at the version named in `go.mod`.
-- Git, to run the Change tests and merge activities outside the image.
+- Git, to run the Change tests and Git merges outside the image.
 - Docker, to build the image.
 - `kubectl` and a cluster that runs kagent, to run the controller manager.
 
@@ -16,15 +16,13 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `api/v1alpha1` | The `slipway.dev/v1alpha1` API types. |
 | `cmd/controller` | Entry point of the controller manager. |
 | `cmd/controller/app` | The controller manager's options and assembly. |
-| `cmd/worker` | Entry point of the Temporal worker. |
-| `cmd/worker/app` | The worker's options and assembly. |
 | `internal/controller` | The reconcilers. |
 | `internal/pathset` | Path patterns and whether two of them can describe a common path. |
 | `internal/kagent` | Slipway's clients for kagent Sessions and A2A tasks. |
 | `internal/kagent/fake` | In-memory kagent APIs for tests. |
-| `internal/seat` | Seat dispatch workflows, activities and the callback receiver. |
-| `internal/change` | The Change workflow and its Kubernetes and Git activities. |
-| `internal/testenv` | The Kubernetes control plane and Temporal server integration tests run against. |
+| `internal/seat` | The Assignment reconciler and the kagent notification receiver. |
+| `internal/change` | The Change reconciler, lease operations and Git updates. |
+| `internal/testenv` | The Kubernetes control plane that runs during integration tests. |
 | `config/crd/bases` | Generated CustomResourceDefinitions. |
 | `config/rbac` | Generated RBAC rules of the controller manager. |
 | `config/samples` | Example resources. |
@@ -40,7 +38,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 
 | Target | Does |
 |---|---|
-| `make build` | Builds the binaries into `bin/`. |
+| `make build` | Builds the controller into `bin/`. |
 | `make run` | Runs the controller manager against the cluster in the current kubeconfig. |
 | `make generate` | Generates DeepCopy implementations for the API types. |
 | `make manifests` | Generates the CustomResourceDefinitions and RBAC rules, and copies them into the chart. |
@@ -49,7 +47,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `make test` | Runs unit and integration tests. |
 | `make verify` | Runs every check a change must pass. |
 | `make docker-build` | Builds the image. |
-| `make test-image` | Builds the image and checks the Slipway binaries and Git. |
+| `make test-image` | Builds the image and checks the Slipway controller and Git. |
 | `make install` | Installs the chart into the cluster in the current kubeconfig. |
 | `make e2e-up`, `make test-e2e` | Create the end-to-end cluster, and run the end-to-end tests in it. |
 
@@ -77,7 +75,7 @@ When a kind is removed, delete its file from `config/crd/bases` and
 `charts/slipway/crds`. The generator does not remove files.
 
 To add a kind, add its types to `api/v1alpha1`, register them with
-`SchemeBuilder`, write its reconciler in `internal/controller`, and register
+`SchemeBuilder`, write its reconciler under `internal/`, and register
 the reconciler in `cmd/controller/app`.
 
 ## Tests
@@ -95,16 +93,15 @@ version in `go.mod`, and installs them into that API server.
 - `internal/kagent` checks the client against the same fake.
 - `cmd/controller/app` starts the controller manager and checks its probes,
   metrics endpoint and leader election.
-- `internal/seat` checks dispatch workflows, activities and callback
-  verification. `cmd/worker/app` runs the worker against a Temporal
-  development server, the Kubernetes API server and the in-memory kagent.
+- `internal/seat` checks Assignment admission, dispatch, recovery and
+  notification verification.
 - `internal/change` checks planning, lease handling, and fast-forward
   updates against a Git HTTP server.
 - `test/chart` renders the chart with several sets of values and submits every
   object to the API server as a dry run.
 
 Run a subset through `make` to provide the API server binaries, the kagent
-CustomResourceDefinitions, and the pinned Helm and Temporal CLI binaries:
+CustomResourceDefinitions and the pinned Helm binary.
 
 ```sh
 make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run TestClaimBindsToASession -v'
@@ -132,10 +129,10 @@ make e2e-down    # delete the cluster
    installer. The installer installs the kagent and Agent Substrate charts
    published for that version, so the cluster runs the kagent release Slipway
    is compiled against.
-3. Deploys an in-memory Temporal development server and a test Git server.
+3. Deploys a test Git server.
 4. Builds the Slipway image, loads it into the cluster and installs the chart
-   with the values in `test/e2e/slipway-values.yaml`. The chart runs both
-   the controller and the worker, with kagent callbacks enabled.
+   with the values in `test/e2e/slipway-values.yaml`, with kagent callbacks
+   enabled.
 
 The Change end-to-end test runs an in-cluster Git server and uses scripted
 model replies and tool calls. It checks that overlapping work merges in
@@ -178,19 +175,3 @@ The manager uses the current kubeconfig context and needs the address of the
 kagent API, which `kubectl port-forward` can expose on the local machine.
 Leader election is off unless `--leader-elect` is passed; outside a cluster it
 also needs `--leader-election-namespace`.
-
-## Run the worker locally
-
-```sh
-make build
-TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default \
-  bin/slipway-worker --kagent-api-url=http://127.0.0.1:8083 \
-  --kagent-user-id=slipway@example.com --health-probe-bind-address=:8082 \
-  --callback-bind-address=127.0.0.1:0
-```
-
-The worker uses the current kubeconfig context and polls the `slipway`
-task queue in the Temporal namespace that clients submit work to. Use the
-same kagent identity as the controller. The example runs with an
-unauthenticated kagent API and uses a separate health port from the
-controller.

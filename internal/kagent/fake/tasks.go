@@ -236,7 +236,11 @@ func (g gateway) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a
 			if _, err := s.live(held.api.ContextID); err != nil {
 				return nil, a2a.ErrTaskNotFound
 			}
-			return cloneTask(held.api), nil
+			task := cloneTask(held.api)
+			if limit := request.HistoryLength; limit != nil && *limit >= 0 && *limit < len(task.History) {
+				task.History = task.History[len(task.History)-*limit:]
+			}
+			return task, nil
 		}
 	}
 	return nil, a2a.ErrTaskNotFound

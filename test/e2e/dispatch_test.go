@@ -25,14 +25,9 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	. "github.com/onsi/gomega"
-	enumspb "go.temporal.io/api/enums/v1"
-	historypb "go.temporal.io/api/history/v1"
-	temporalclient "go.temporal.io/sdk/client"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/kagent"
-	"github.com/tflynn3/slipway/internal/seat"
 )
 
 const (
@@ -42,13 +37,6 @@ const (
 
 func TestDispatch(t *testing.T) {
 	g := newGomega(t)
-	address, stopForward, err := forwardPort(slipwayNamespace, "service/temporal", 7233)
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(stopForward)
-	temporal, err := temporalclient.Dial(temporalclient.Options{HostPort: address, Namespace: "default"})
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(temporal.Close)
-
 	agent, revision := newAgent(t, g)
 	revision("")
 	claim := newClaim(t, g, agent)
@@ -58,16 +46,13 @@ func TestDispatch(t *testing.T) {
 		g.Expect(claim.Status.Session).NotTo(BeNil())
 	}).Should(Succeed())
 	sessionID := claim.Status.Session.ID
-	target := seat.Seat{Namespace: claim.Namespace, Claim: claim.Name}
-
-	assign := func(question string) temporalclient.WorkflowRun {
-		request, cancel := call()
-		defer cancel()
-		run, err := temporal.ExecuteWorkflow(request, temporalclient.StartWorkflowOptions{
-			TaskQueue: seat.TaskQueue, WorkflowExecutionTimeout: 10 * time.Minute,
-		}, seat.AssignWorkflowName, seat.AssignInput{Seat: target, Text: question})
-		g.Expect(err).NotTo(HaveOccurred())
-		return run
+	assign := func(question string) *slipwayv1alpha1.Assignment {
+		assignment := &slipwayv1alpha1.Assignment{
+			Namespace: claim.Namespace, GenerateName: "slipway-e2e-assignment-",
+			Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: question},
+		}
+		createChangeObject(t, g, assignment)
+		return assignment
 	}
 	listTasks := func() []*a2a.Task {
 		request, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -78,16 +63,15 @@ func TestDispatch(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		return tasks.Tasks
 	}
-	result := func(run temporalclient.WorkflowRun, answer string) seat.Outcome {
-		request, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		var outcome seat.Outcome
-		g.Expect(run.Get(request, &outcome)).To(Succeed(), "workflow %s: %s", run.GetID(), served.log())
-		g.Expect(outcome.Failure).To(BeEmpty())
-		g.Expect(outcome.SessionID).To(Equal(sessionID))
-		g.Expect(outcome.State).To(Equal(kagent.TaskCompleted))
-		g.Expect(outcome.Text).To(ContainSubstring(answer))
-		return outcome
+	result := func(assignment *slipwayv1alpha1.Assignment, answer string) slipwayv1alpha1.AssignmentStatus {
+		key := client.ObjectKeyFromObject(assignment)
+		g.Eventually(func(g Gomega) {
+			g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
+			g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentSucceeded), "%+v, model: %s", assignment.Status, served.log())
+		}).WithTimeout(3 * time.Minute).Should(Succeed())
+		g.Expect(assignment.Status.SessionID).To(Equal(sessionID))
+		g.Expect(assignment.Status.Text).To(ContainSubstring(answer))
+		return assignment.Status
 	}
 
 	t.Log("The second assignment reaches the seat while the first task is running.")
@@ -96,20 +80,28 @@ func TestDispatch(t *testing.T) {
 	first := assign(firstDispatchQuestion)
 	g.Eventually(arrived).WithTimeout(5 * time.Minute).Should(BeClosed())
 	second := assign(secondDispatchQuestion)
-	g.Eventually(func() (bool, error) {
-		request, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		// The assignment's delivery activity completes after it signals the
-		// seat's inbox.
-		return historyContains(request, temporal, second.GetID(), second.GetRunID(), func(event *historypb.HistoryEvent) bool {
-			return event.GetEventType() == enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED
-		})
-	}).WithTimeout(20 * time.Second).WithPolling(200 * time.Millisecond).Should(BeTrue())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(second), second)).To(Succeed())
+		g.Expect(second.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentPending))
+	}).WithTimeout(20 * time.Second).Should(Succeed())
 
 	running := listTasks()
 	g.Expect(running).To(HaveLen(1), "the second assignment waits in the seat's inbox")
 	g.Expect(running[0].Status.State).To(BeElementOf(a2a.TaskStateSubmitted, a2a.TaskStateWorking))
 	firstTaskID := string(running[0].ID)
+
+	t.Log("A canceled queued assignment never reaches kagent.")
+	canceled := assign("What is 6+6?")
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(canceled), canceled)).To(Succeed())
+		canceled.Spec.Cancel = true
+		g.Expect(kube.Update(ctx, canceled)).To(Succeed())
+	}).Should(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(canceled), canceled)).To(Succeed())
+		g.Expect(canceled.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentCanceled))
+		g.Expect(canceled.Status.TaskID).To(BeEmpty())
+	}).Should(Succeed())
 
 	t.Log("Both assignments return their own results, in the same Session.")
 	release()
@@ -121,29 +113,4 @@ func TestDispatch(t *testing.T) {
 		HaveField("ID", a2a.TaskID(firstResult.TaskID)),
 		HaveField("ID", a2a.TaskID(secondResult.TaskID)),
 	))
-
-	t.Log("A notice from kagent reaches the worker through its callback Service.")
-	g.Eventually(func() (bool, error) {
-		request, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return historyContains(request, temporal, target.WorkflowID(), "", func(event *historypb.HistoryEvent) bool {
-			return event.GetWorkflowExecutionSignaledEventAttributes().GetSignalName() == "task-updated"
-		})
-	}).WithTimeout(30 * time.Second).Should(BeTrue())
-}
-
-func historyContains(ctx context.Context, temporal temporalclient.Client, workflowID, runID string,
-	matches func(*historypb.HistoryEvent) bool,
-) (bool, error) {
-	history := temporal.GetWorkflowHistory(ctx, workflowID, runID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-	for history.HasNext() {
-		event, err := history.Next()
-		if err != nil {
-			return false, err
-		}
-		if matches(event) {
-			return true, nil
-		}
-	}
-	return false, nil
 }

@@ -84,11 +84,13 @@ Session alone and reports the claim as `Pending`.
 A Session pins the Agent revision that was latest when it was created. The
 controller compares that revision with the Agent's `latestSuccessfulRevision`.
 
-When they differ and the claim's policy is `Always`, the controller deletes the
-Session without force. kagent refuses that deletion while a turn is active, so
-the controller retries every thirty seconds until the turn ends, and the claim
-stays bound and usable in the meantime. Once the deletion succeeds, the
-controller requests another Session, which pins the latest revision.
+When they differ and the claim's policy is `Always`, the controller waits for
+any admitted Assignment to finish. Admission and the start of a revision
+replacement both update the claim using its resource version. The controller
+marks the binding pending before requesting deletion without force. If kagent
+still has an active turn, the controller restores the claim's bound state and
+retries every thirty seconds. After deletion it requests a Session that pins
+the latest revision.
 
 With `OnLoss` the controller reports the difference and leaves the Session in
 place.

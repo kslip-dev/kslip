@@ -5,8 +5,10 @@ that runs kagent.
 
 ## Requirements
 
-- A Kubernetes cluster and a kubeconfig with permission to create namespaces,
-  CustomResourceDefinitions, ClusterRoles and ClusterRoleBindings.
+- A Kubernetes cluster with support for
+  [selectable fields on custom resources](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#selectable-fields-for-custom-resources),
+  which are stable in Kubernetes 1.32. The kubeconfig needs permission to create
+  namespaces, CustomResourceDefinitions, ClusterRoles and ClusterRoleBindings.
 - [kagent](https://kagent.dev) on that cluster, serving the
   `api.kagent.dev/v1alpha3` resources and the `kagent.api.v1` Session API, with
   [Agent Substrate](https://kagent.dev/docs/kagent/concepts/agent-substrate/)
@@ -62,7 +64,7 @@ config:
 
 ## Build the image
 
-The controller and worker use the same image. Build it and push it to a
+Build the controller image and push it to a
 registry the cluster pulls from:
 
 ```sh
@@ -99,40 +101,27 @@ bin/helm upgrade --install slipway charts/slipway \
 Use the full DNS name of the kagent controller Service. The
 [chart README](../charts/slipway/README.md) lists every value.
 
-Helm installs CustomResourceDefinitions only with a release's first
-installation. When upgrading, apply them first:
+Helm installs CustomResourceDefinitions on the first install. When upgrading,
+apply the Slipway schemas first. `--force-conflicts` transfers ownership of
+changed schema fields from the manager that installed them.
 
 ```sh
-kubectl apply --server-side -f config/crd/bases
+kubectl apply --server-side --force-conflicts -f config/crd/bases
 ```
 
 `make build-installer` renders the same chart, with its
 CustomResourceDefinitions, into `dist/install.yaml` for clusters that are
 managed without Helm. Create the namespace before applying it.
 
-## Enable seat dispatch
+## Configure dispatch
 
-The worker is disabled by default. To enable it, supply a reachable Temporal
-address and an existing Temporal namespace in your Slipway Helm values:
-
-```yaml
-worker:
-  enabled: true
-  temporal:
-    address: temporal.example.com:7233
-    namespace: default
-```
-
-The controller and worker use the same ServiceAccount and kagent settings.
-kagent authorizes the worker to send tasks to the Sessions the controller
-creates under that identity. Use `worker.env` to pass Temporal TLS settings
-and credentials such as `TEMPORAL_API_KEY` from Kubernetes Secrets.
+The controller sends assignments under the same kagent identity it uses to
+create Sessions. It reads task state on a timer.
 
 ### Enable kagent callbacks
 
-The worker polls kagent for task updates by default. Set
-`worker.callback.enabled` to `true` to expose a ClusterIP Service and let
-kagent notify the worker. The Service uses an in-cluster HTTP URL. Enable
+Set `controller.callback.enabled` to `true` to expose a ClusterIP Service
+and let kagent notify the controller. The Service uses an in-cluster HTTP URL. Enable
 delivery to that URL in the kagent chart values:
 
 ```yaml
@@ -145,22 +134,27 @@ config:
 To verify signed notifications, configure kagent's
 `controller.push.signing.secretName` with a Secret containing an
 unencrypted PKCS#8 Ed25519 key in `private-key.pem` and set
-`config.push.issuer` to the signing issuer. Set `worker.callback.jwksURL`
+`config.push.issuer` to the signing issuer. Set `controller.callback.jwksURL`
 to kagent's `/.well-known/jwks.json` endpoint. To check the token issuer,
-set `worker.callback.issuer` to the configured issuer with any trailing
-slash removed. An empty JWKS URL allows unsigned notifications. Each
-notification prompts a fresh task read from kagent.
+set `controller.callback.issuer` to the configured issuer with any trailing
+slash removed. An empty JWKS URL allows unsigned notifications. A
+notification prompts a task read when it reaches the active controller.
+Standby replicas return a retryable response. Polling covers missed notifications.
 
 ### Configure Git for changes
 
-The worker image includes Git and uses a scratch directory for each
-merge. It connects to the repository over HTTP or HTTPS. Use an HTTPS
-remote and supply credentials through `worker.env` when the repository
+The controller runs one Git merge or readback at a time. It requests a
+blobless fetch for commit ancestry. Remotes without Git filtering send a
+full pack. The chart defaults to a `1Gi` controller memory limit and a `2Gi`
+disk-backed scratch volume. Set `controller.resources` and
+`controller.gitScratchSizeLimit` to fit the repositories it serves.
+The controller connects to the repository over HTTP or HTTPS. Use an HTTPS
+remote and supply credentials through `controller.env` when the repository
 requires authentication. Git accepts a URL-scoped authorization header
 from a Kubernetes Secret.
 
 ```yaml
-worker:
+controller:
   env:
     - name: GIT_CONFIG_COUNT
       value: "1"
@@ -174,7 +168,7 @@ worker:
 ```
 
 The Secret value holds the complete HTTP authorization header. The
-Temporal workflow input uses a credential-free repository URL. The
+Change spec uses a credential-free repository URL. The
 [Change guide](concepts/change.md) describes how to configure the planner
 and builders.
 
@@ -190,13 +184,6 @@ active one:
 
 ```sh
 kubectl --namespace slipway-system get lease controller.slipway.dev
-```
-
-When seat dispatch is enabled, check the worker's rollout. Its readiness
-probe checks the connection to Temporal:
-
-```sh
-kubectl --namespace slipway-system rollout status deployment/slipway-worker
 ```
 
 To check that Slipway reaches kagent, create a claim for an Agent that exists

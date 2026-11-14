@@ -123,13 +123,13 @@ spec:
                 type: string
               repository:
                 description: |-
-                  Repository identifies the repository the paths belong to, as a host and
-                  path without a scheme: github.com/acme/checkout. Leases are compared
-                  only with leases of the same namespace that name the same repository,
-                  written the same way.
+                  Repository identifies the repository the paths belong to, as a host,
+                  optional port and path without a scheme: github.com/acme/checkout.
+                  Leases are compared only with leases of the same namespace that name
+                  the same repository, written the same way.
                 maxLength: 253
                 minLength: 1
-                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$
                 type: string
               writes:
                 description: Writes lists the paths the work changes.

@@ -23,6 +23,7 @@ rules:
   - slipway.dev
   resources:
   - agentclaims
+  - assignments
   verbs:
   - create
   - delete
@@ -36,6 +37,8 @@ rules:
   resources:
   - agentclaims/finalizers
   - agentsets/finalizers
+  - assignments/finalizers
+  - changes/finalizers
   verbs:
   - update
 - apiGroups:
@@ -43,6 +46,8 @@ rules:
   resources:
   - agentclaims/status
   - agentsets/status
+  - assignments/status
+  - changes/status
   - pathleases/status
   verbs:
   - get
@@ -52,8 +57,28 @@ rules:
   - slipway.dev
   resources:
   - agentsets
-  - pathleases
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - slipway.dev
+  resources:
+  - changes
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - slipway.dev
+  resources:
+  - pathleases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
   - watch

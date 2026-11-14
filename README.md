@@ -13,6 +13,8 @@ resources a team of agents needs on top.
 |---|---|
 | [`AgentClaim`](docs/concepts/agentclaim.md) | A durable seat for one kagent Agent. It binds to a Session and stays bound as Sessions are lost or outdated. |
 | [`AgentSet`](docs/concepts/agentset.md) | A team of seats: named groups of AgentClaims, created and kept as declared. |
+| [`Assignment`](docs/concepts/dispatch.md) | Work queued for a seat, with its progress and outcome. |
+| [`Change`](docs/concepts/change.md) | A request that planner and builder seats turn into Git commits. |
 | [`PathLease`](docs/concepts/pathlease.md) | A claim on the repository paths a piece of work changes and depends on. Slipway orders or holds back work whose paths conflict. |
 
 ```yaml
@@ -39,8 +41,7 @@ spec:
 
 | Component | Purpose |
 |---|---|
-| `slipway-controller` | The controller manager. It reconciles the resources above against kagent. |
-| `slipway-worker` | The Temporal worker. It [dispatches work](docs/concepts/dispatch.md) to seats and [coordinates changes](docs/concepts/change.md) to Git repositories. |
+| `slipway-controller` | The controller manager. It binds seats, dispatches assignments to kagent, and coordinates Git changes. |
 | `charts/slipway` | The Helm chart that installs Slipway. |
 
 ## Documentation

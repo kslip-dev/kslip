@@ -1,3 +1,7 @@
+{{- $callback := .Values.controller.callback }}
+{{- if and $callback.enabled $callback.issuer (not $callback.jwksURL) }}
+{{- fail "controller.callback.jwksURL is required when controller.callback.issuer is set" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,7 +37,8 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 10
+      # Give the controller manager its 30-second shutdown window.
+      terminationGracePeriodSeconds: 35
       containers:
         - name: controller
           image: {{ include "slipway.image" . | quote }}
@@ -50,9 +55,23 @@ spec:
             {{- end }}
             {{- include "slipway.kagent.args" . | nindent 12 }}
             - --session-resync-period={{ .Values.controller.sessionResyncPeriod }}
+            {{- if $callback.enabled }}
+            - --callback-bind-address=:8080
+            - {{ printf "--callback-url=http://%s.%s.svc:8080" (include "slipway.callback.name" .) .Release.Namespace | quote }}
+            {{- with $callback.jwksURL }}
+            - {{ printf "--callback-jwks-url=%s" . | quote }}
+            {{- end }}
+            {{- with $callback.issuer }}
+            - {{ printf "--callback-issuer=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.controller.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.controller.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: health
               containerPort: 8081
@@ -60,6 +79,11 @@ spec:
             {{- if .Values.controller.metrics.enabled }}
             - name: metrics
               containerPort: {{ .Values.controller.metrics.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if $callback.enabled }}
+            - name: callback
+              containerPort: 8080
               protocol: TCP
             {{- end }}
           livenessProbe:
@@ -84,14 +108,19 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.kagent.auth.serviceAccountToken }}
           volumeMounts:
+            - name: git-scratch
+              mountPath: /tmp
+            {{- if .Values.kagent.auth.serviceAccountToken }}
             {{- include "slipway.kagent.tokenMount" . | nindent 12 }}
-          {{- end }}
-      {{- if .Values.kagent.auth.serviceAccountToken }}
+            {{- end }}
       volumes:
+        - name: git-scratch
+          emptyDir:
+            sizeLimit: {{ required "controller.gitScratchSizeLimit is required" .Values.controller.gitScratchSizeLimit | quote }}
+        {{- if .Values.kagent.auth.serviceAccountToken }}
         {{- include "slipway.kagent.tokenVolume" . | nindent 8 }}
-      {{- end }}
+        {{- end }}
       {{- with .Values.controller.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -49,8 +49,8 @@ func (s *changeScript) serve(m *model, w http.ResponseWriter, r *http.Request, r
 	return true
 }
 
-// build sends one bash tool call per assignment and waits for the tool's
-// result. The rebase uses the existing checkout in the builder's workspace.
+// build sends one bash tool call per assignment and waits for the result.
+// The rebase can restore a checkout from the pushed work in a new Session.
 func (s *changeScript) build(m *model, w http.ResponseWriter, r *http.Request, request chatRequest, prompt string) {
 	branch := promptField(prompt, "Task branch")
 	if !strings.HasPrefix(branch, "slipway/") || promptField(prompt, "Base branch") != changeBase {
@@ -74,7 +74,7 @@ func (s *changeScript) build(m *model, w http.ResponseWriter, r *http.Request, r
 	command := buildCommand(s.url, directory, branch, isFirst)
 	if isRebase {
 		operation = "rebase"
-		command = rebaseCommand(directory, branch, promptField(prompt, "Base commit"))
+		command = rebaseCommand(s.url, directory, branch, promptField(prompt, "Base commit"))
 	}
 	id := "call_slipway_" + operation
 	for _, message := range request.Messages {
@@ -131,13 +131,17 @@ echo %s`, shellWord(changeBase), shellWord(repository), directory, directory, sh
 		shellWord(text), path, path, shellWord(message), shellWord("HEAD:refs/heads/"+branch), gitSuccess)
 }
 
-func rebaseCommand(directory, branch, baseCommit string) string {
+func rebaseCommand(repository, directory, branch, baseCommit string) string {
 	return fmt.Sprintf(`set -eu
+if [ ! -d %s/.git ]; then git clone --branch %s %s %s; fi
 cd %s
+git config user.name "Slipway Test"
+git config user.email slipway@example.com
 git fetch origin %s
 git rebase %s
 git push --force-with-lease origin %s
-echo %s`, directory, shellWord(changeBase), shellWord(baseCommit), shellWord("HEAD:refs/heads/"+branch), gitSuccess)
+echo %s`, directory, shellWord(branch), shellWord(repository), directory, directory,
+		shellWord(changeBase), shellWord(baseCommit), shellWord("HEAD:refs/heads/"+branch), gitSuccess)
 }
 
 // shellWord quotes one argument to the bash command executed in the test seat.

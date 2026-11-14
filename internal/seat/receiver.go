@@ -31,37 +31,36 @@ import (
 	"sync"
 	"time"
 
-	"go.temporal.io/api/serviceerror"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
 const (
 	// noticeLimit bounds the body of a notice.
 	noticeLimit = 1 << 20
-	// clockSkew is how far kagent's clock and the worker's may differ.
+	// clockSkew is how far kagent's clock and the controller's may differ.
 	clockSkew = 30 * time.Second
 	// keyRefreshInterval is the shortest time between two fetches of kagent's
 	// signing keys.
 	keyRefreshInterval = time.Minute
 )
 
-// Signaler signals workflows. A Temporal client is one.
-type Signaler interface {
-	SignalWorkflow(ctx context.Context, workflowID, runID, signalName string, arg any) error
-}
-
-// Receiver takes kagent's notices that a task settled, and wakes the inbox of
-// the seat the task belongs to.
+// Receiver takes kagent's notices that a task settled, and wakes the reconciler
+// for the seat the task belongs to.
 //
-// A notice is a hint. The inbox reads the task from kagent under Slipway's
+// A notice is a hint. The reconciler reads the task from kagent under Slipway's
 // own identity before it acts, so a forged notice costs one read and changes
 // nothing.
 type Receiver struct {
-	// Workflows signals seat inboxes.
-	Workflows Signaler
+	// Notices queues seat reconciliations. A full channel drops redundant hints.
+	Notices chan<- event.GenericEvent
 	// Verifier checks that a notice was signed by kagent. Nil accepts every
 	// notice.
 	Verifier *Verifier
-	// BaseURL is the URL at which kagent reaches the worker, as a scheme and
+	// BaseURL is the URL at which kagent reaches the controller, as a scheme and
 	// authority. A signed notice names the full URL it was sent to.
 	BaseURL string
 }
@@ -108,38 +107,24 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 
-	err = r.Workflows.SignalWorkflow(request.Context(), seat.WorkflowID(), "", taskUpdatedSignal, received.StatusUpdate.TaskID)
-	var closed *serviceerror.NotFound
-	switch {
-	case errors.As(err, &closed):
-		// The inbox is closed, so nothing waits for the task.
-	case err != nil:
-		// kagent sends the notice again.
-		http.Error(w, "the notice could not be passed on", http.StatusServiceUnavailable)
-		return
+	select {
+	case r.Notices <- event.GenericEvent{Object: &slipwayv1alpha1.AgentClaim{Namespace: seat.Namespace, Name: seat.Name}}:
+	default:
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // seatOf reads the seat a notice is for from the path it was sent to.
-func seatOf(target *url.URL) (Seat, bool) {
+func seatOf(target *url.URL) (types.NamespacedName, bool) {
 	rest, found := strings.CutPrefix(target.EscapedPath(), callbackPath)
 	if !found {
-		return Seat{}, false
+		return types.NamespacedName{}, false
 	}
 	namespace, claim, found := strings.Cut(rest, "/")
-	if !found || strings.Contains(claim, "/") {
-		return Seat{}, false
+	if !found || len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(claim)) != 0 {
+		return types.NamespacedName{}, false
 	}
-	seat := Seat{}
-	var err error
-	if seat.Namespace, err = url.PathUnescape(namespace); err != nil || seat.Namespace == "" {
-		return Seat{}, false
-	}
-	if seat.Claim, err = url.PathUnescape(claim); err != nil || seat.Claim == "" {
-		return Seat{}, false
-	}
-	return seat, true
+	return types.NamespacedName{Namespace: namespace, Name: claim}, true
 }
 
 // Verifier checks the token kagent signs each notice with: a JWT signed with

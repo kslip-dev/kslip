@@ -29,7 +29,6 @@ import (
 
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
 	. "github.com/onsi/gomega"
-	temporalclient "go.temporal.io/sdk/client"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -37,8 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
-	"github.com/tflynn3/slipway/internal/seat"
 )
 
 const (
@@ -53,13 +50,6 @@ func TestChange(t *testing.T) {
 	g := newGomega(t)
 	git := newChangeRepository(t, g)
 	set := newChangeSet(t, g, git.origin)
-
-	address, stopForward, err := forwardPort(slipwayNamespace, "service/temporal", 7233)
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(stopForward)
-	temporal, err := temporalclient.Dial(temporalclient.Options{HostPort: address, Namespace: "default"})
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(temporal.Close)
 
 	script := &changeScript{
 		request: "Add both test files to " + git.url,
@@ -77,26 +67,21 @@ func TestChange(t *testing.T) {
 		script.finishFirst()
 	})
 
-	request, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	run, err := temporal.ExecuteWorkflow(request, temporalclient.StartWorkflowOptions{
-		TaskQueue: seat.TaskQueue, WorkflowExecutionTimeout: 12 * time.Minute,
-	}, change.WorkflowName, change.Input{
-		Namespace: set.Namespace, AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
-		Repository: git.url, BaseBranch: changeBase, Request: script.request,
-	})
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(func() {
-		request, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		_ = temporal.CancelWorkflow(request, run.GetID(), run.GetRunID())
-	})
+	work := &slipwayv1alpha1.Change{
+		Namespace: set.Namespace, GenerateName: "slipway-e2e-change-",
+		Spec: slipwayv1alpha1.ChangeSpec{
+			AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
+			Repository: git.url, BaseBranch: changeBase, Request: script.request, Timeout: "12m",
+		},
+	}
+	createChangeObject(t, g, work)
+	workKey := client.ObjectKeyFromObject(work)
 
 	t.Log("Both tasks push branches while the first task holds its merge position.")
 	g.Eventually(func(g Gomega) {
 		g.Expect(script.first).To(BeClosed(), "%s", served.log())
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
-	taskBranch := "slipway/" + run.GetRunID()
+	taskBranch := "slipway/" + string(work.UID)
 	branchOne, branchTwo := taskBranch+"-01", taskBranch+"-02"
 	firstTip := git.tip(g, branchOne)
 	g.Expect(firstTip).NotTo(BeEmpty())
@@ -108,8 +93,8 @@ func TestChange(t *testing.T) {
 	g.Expect(git.tip(g, changeBase)).To(Equal(git.seed))
 
 	secondLease := &slipwayv1alpha1.PathLease{}
-	firstLease := "change-" + run.GetRunID() + "-01"
-	secondKey := client.ObjectKey{Namespace: set.Namespace, Name: "change-" + run.GetRunID() + "-02"}
+	firstLease := "change-" + string(work.UID) + "-01"
+	secondKey := client.ObjectKey{Namespace: set.Namespace, Name: "change-" + string(work.UID) + "-02"}
 	g.Expect(kube.Get(ctx, secondKey, secondLease)).To(Succeed())
 	g.Expect(secondLease.Status.Phase).To(Equal(slipwayv1alpha1.PathLeaseHeld))
 	g.Expect(secondLease.Status.MergeAfter).To(Equal([]string{firstLease}))
@@ -117,10 +102,11 @@ func TestChange(t *testing.T) {
 
 	t.Log("The base advances in lease order and the second builder rebases its original commit.")
 	script.finishFirst()
-	complete, stop := context.WithTimeout(ctx, 4*time.Minute)
-	defer stop()
-	var result change.Result
-	g.Expect(run.Get(complete, &result)).To(Succeed(), "%s", served.log())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, workKey, work)).To(Succeed())
+		g.Expect(work.Status.Phase).To(Equal(slipwayv1alpha1.ChangeSucceeded), "%+v, model: %s", work.Status, served.log())
+	}).WithTimeout(4 * time.Minute).Should(Succeed())
+	result := work.Status
 	g.Expect(result.Tasks).To(HaveLen(2))
 	g.Expect(result.Tasks[0].Branch).To(Equal(branchOne))
 	g.Expect(result.Tasks[0].Commit).To(Equal(firstTip))

@@ -22,39 +22,20 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
-	"go.temporal.io/api/serviceerror"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 const (
-	workerURL = "http://slipway-worker.slipway-system.svc.cluster.local:8080"
-	noticeURL = workerURL + "/a2a/callbacks/team-a/checkout-builder-0"
+	controllerURL = "http://slipway-controller.slipway-system.svc.cluster.local:8080"
+	noticeURL     = controllerURL + "/a2a/callbacks/team-a/checkout-builder-0"
 )
-
-// signals records the signals a Receiver sends.
-type signals struct {
-	mu   sync.Mutex
-	sent []string
-	err  error
-}
-
-func (s *signals) SignalWorkflow(_ context.Context, workflowID, _, signalName string, arg any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return s.err
-	}
-	s.sent = append(s.sent, workflowID+" "+signalName+" "+arg.(string))
-	return nil
-}
 
 // notify sends a notice to a Receiver and returns the status it answers with.
 func notify(receiver *Receiver, method, path, body, token string) int {
@@ -69,14 +50,17 @@ func notify(receiver *Receiver, method, path, body, token string) int {
 
 const settled = `{"statusUpdate":{"taskId":"task-1","contextId":"session-1","status":{"state":"TASK_STATE_COMPLETED"}}}`
 
-func TestReceiverWakesTheSeatsInbox(t *testing.T) {
+func TestReceiverWakesTheSeatsReconciler(t *testing.T) {
 	g := NewWithT(t)
-	workflows := &signals{}
-	receiver := &Receiver{Workflows: workflows}
+	notices := make(chan event.GenericEvent, 1)
+	receiver := &Receiver{Notices: notices}
 
 	g.Expect(notify(receiver, http.MethodPost, "/a2a/callbacks/team-a/checkout-builder-0", settled, "")).
 		To(Equal(http.StatusNoContent))
-	g.Expect(workflows.sent).To(ConsistOf("seat/team-a/checkout-builder-0 task-updated task-1"))
+	var queued event.GenericEvent
+	g.Expect(notices).To(Receive(&queued))
+	g.Expect(queued.Object.GetNamespace()).To(Equal("team-a"))
+	g.Expect(queued.Object.GetName()).To(Equal("checkout-builder-0"))
 }
 
 func TestReceiverRejectsWhatIsNotANotice(t *testing.T) {
@@ -95,25 +79,23 @@ func TestReceiverRejectsWhatIsNotANotice(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
-			workflows := &signals{}
-			receiver := &Receiver{Workflows: workflows}
+			notices := make(chan event.GenericEvent, 1)
+			receiver := &Receiver{Notices: notices}
 			g.Expect(notify(receiver, tc.method, tc.path, tc.body, "")).To(Equal(tc.want))
-			g.Expect(workflows.sent).To(BeEmpty())
+			g.Expect(notices).To(HaveLen(0))
 		})
 	}
 }
 
-func TestReceiverWhenTheInboxCannotBeSignaled(t *testing.T) {
+func TestReceiverDropsRedundantNoticesWhenFull(t *testing.T) {
 	g := NewWithT(t)
 	path := "/a2a/callbacks/team-a/checkout-builder-0"
+	notices := make(chan event.GenericEvent, 1)
+	receiver := &Receiver{Notices: notices}
 
-	closed := &Receiver{Workflows: &signals{err: serviceerror.NewNotFound("workflow not found")}}
-	g.Expect(notify(closed, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent),
-		"a closed inbox waits for no task")
-
-	failing := &Receiver{Workflows: &signals{err: errors.New("temporal is unreachable")}}
-	g.Expect(notify(failing, http.MethodPost, path, settled, "")).To(Equal(http.StatusServiceUnavailable),
-		"kagent sends the notice again")
+	g.Expect(notify(receiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
+	g.Expect(notify(receiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
+	g.Expect(notices).To(HaveLen(1))
 }
 
 // signer plays kagent's part: it publishes a signing key and signs notices.
@@ -197,7 +179,7 @@ func TestVerifier(t *testing.T) {
 			c["iss"] = "https://impostor.example.com"
 		}), "issued by"},
 		"another URL": {eddsa, with(func(c map[string]any) {
-			c["aud"] = workerURL + "/a2a/callbacks/team-a/other-seat"
+			c["aud"] = controllerURL + "/a2a/callbacks/team-a/other-seat"
 		}), "another URL"},
 		"another task":       {eddsa, with(func(c map[string]any) { c["taskId"] = "task-2" }), "another task"},
 		"another algorithm":  {map[string]any{"alg": "none", "kid": "key-1"}, valid(now), "not EdDSA"},
@@ -267,11 +249,11 @@ func TestReceiverChecksSignedNotices(t *testing.T) {
 	g := NewWithT(t)
 	now := time.Unix(1_700_000_000, 0)
 	kagent := newSigner(t)
-	workflows := &signals{}
+	notices := make(chan event.GenericEvent, 1)
 	receiver := &Receiver{
-		Workflows: workflows,
-		BaseURL:   workerURL + "/",
-		Verifier:  &Verifier{KeysURL: kagent.keys.URL, Now: func() time.Time { return now }},
+		Notices:  notices,
+		BaseURL:  controllerURL + "/",
+		Verifier: &Verifier{KeysURL: kagent.keys.URL, Now: func() time.Time { return now }},
 	}
 	path := "/a2a/callbacks/team-a/checkout-builder-0"
 	token := kagent.token(map[string]any{"alg": "EdDSA", "kid": "key-1"}, valid(now))
@@ -281,8 +263,11 @@ func TestReceiverChecksSignedNotices(t *testing.T) {
 		To(Equal(http.StatusUnauthorized), "a token for another seat's URL")
 	other := `{"statusUpdate":{"taskId":"task-2"}}`
 	g.Expect(notify(receiver, http.MethodPost, path, other, token)).To(Equal(http.StatusUnauthorized), "a token for another task")
-	g.Expect(workflows.sent).To(BeEmpty())
+	g.Expect(notices).To(HaveLen(0))
 
 	g.Expect(notify(receiver, http.MethodPost, path, settled, token)).To(Equal(http.StatusNoContent))
-	g.Expect(workflows.sent).To(ConsistOf("seat/team-a/checkout-builder-0 task-updated task-1"))
+	var queued event.GenericEvent
+	g.Expect(notices).To(Receive(&queued))
+	g.Expect(queued.Object.GetNamespace()).To(Equal("team-a"))
+	g.Expect(queued.Object.GetName()).To(Equal("checkout-builder-0"))
 }

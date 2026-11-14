@@ -90,11 +90,11 @@ neither of them was given.
 
 ## What a lease does not do
 
-Slipway does not read or write Git, and nothing stops a commit that ignores a
-lease. A lease reports; its holder acts on the report. The component that
-drives the work is the one that waits for `Held` before starting, renews
-while it runs, waits for `MergeReady` before merging, and deletes the lease
-afterwards.
+A PathLease claims paths. Git access remains available outside the lease.
+The holder waits for `Held` before starting, renews while it runs, waits for
+`MergeReady` before merging, and deletes the lease afterwards. The
+[Change controller](../concepts/change.md) checks these conditions before
+merging its own tasks.
 
 A lease is also a prediction. Work can turn out to touch paths its lease does
 not name. Such work takes another lease for those paths, which takes its
