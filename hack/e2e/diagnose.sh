@@ -49,6 +49,9 @@ done
 section "AgentClaims"
 show kubectl get agentclaims --all-namespaces --output yaml
 
+section "Assignments, Changes and PathLeases"
+show kubectl get assignments,changes,pathleases --all-namespaces --output yaml
+
 section "kagent Agents"
 show kubectl get agents.api.kagent.dev --all-namespaces --output yaml
 
@@ -57,12 +60,6 @@ show kubectl get harnesses.api.kagent.dev,modelconfigs.api.kagent.dev --all-name
 
 section "Slipway controller log"
 show kubectl logs --namespace slipway-system deployment/slipway-controller --tail=300
-
-section "Slipway worker log"
-show kubectl logs --namespace slipway-system deployment/slipway-worker --tail=300
-
-section "Temporal log"
-show kubectl logs --namespace slipway-system deployment/temporal --tail=300
 
 section "Test Git server log"
 show kubectl logs --namespace slipway-system deployment/slipway-e2e-git --tail=300

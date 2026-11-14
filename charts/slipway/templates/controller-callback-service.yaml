@@ -1,16 +1,16 @@
-{{- if and .Values.worker.enabled .Values.worker.callback.enabled }}
+{{- if .Values.controller.callback.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "slipway.worker.name" . }}
+  name: {{ include "slipway.callback.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "slipway.labels" . | nindent 4 }}
-    app.kubernetes.io/component: worker
+    app.kubernetes.io/component: controller
 spec:
   type: ClusterIP
   selector:
-    {{- include "slipway.worker.selectorLabels" . | nindent 4 }}
+    {{- include "slipway.controller.selectorLabels" . | nindent 4 }}
   ports:
     - name: http
       port: 8080

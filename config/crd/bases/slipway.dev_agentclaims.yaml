@@ -95,6 +95,27 @@ spec:
           status:
             description: AgentClaimStatus reports the binding of an AgentClaim.
             properties:
+              activeAssignment:
+                description: |-
+                  ActiveAssignment reserves one Session for admitted work through task
+                  completion or cancellation. Queued work does not reserve a Session.
+                properties:
+                  name:
+                    description: Name is the Assignment in the claim's namespace.
+                    type: string
+                  sessionID:
+                    description: SessionID is the binding the seat reserved for this
+                      work.
+                    type: string
+                  uid:
+                    description: UID distinguishes the Assignment from any replacement
+                      with the same name.
+                    type: string
+                required:
+                - name
+                - sessionID
+                - uid
+                type: object
               bindings:
                 description: |-
                   Bindings counts the Sessions the claim has requested. The count and the
@@ -179,6 +200,11 @@ spec:
                 - Pending
                 - Bound
                 type: string
+              replacing:
+                description: |-
+                  Replacing is true while the controller is deleting an outdated Session.
+                  The seat waits to admit work until replacement is resolved.
+                type: boolean
               session:
                 description: |-
                   Session is the Session kagent created for the latest request. It is

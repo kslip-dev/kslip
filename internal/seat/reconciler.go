@@ -1,0 +1,511 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package seat dispatches queued assignments to the Sessions of AgentClaims.
+package seat
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/kagent"
+)
+
+const (
+	callbackPath           = "/a2a/callbacks/"
+	claimField             = "spec.claimName"
+	phaseField             = "status.phase"
+	pollInterval           = 10 * time.Second
+	defaultDeadlineSeconds = 1800
+
+	// A send's local deadline bounds attempts by another reconciler. kagent
+	// also fences an uncommitted send when its two-minute reservation expires.
+	sendTimeout         = 30 * time.Second
+	dispatchReservation = 2 * time.Minute
+	maxResultText       = 32 << 10
+	maxEncodedData      = 512 << 10
+	maxJSONResultText   = 256 << 10
+
+	stopRequested     = "Canceled"
+	stopDeadline      = "DeadlineExceeded"
+	stopInputDeadline = "InputTimedOut"
+)
+
+// Reconciler processes each seat's queue with one admitted Assignment at a time.
+type Reconciler struct {
+	client.Client
+	// APIReader makes admission and cancellation decisions from current state.
+	APIReader       client.Reader
+	Tasks           kagent.Tasks
+	CallbackBaseURL string
+	Notices         <-chan event.GenericEvent
+}
+
+// +kubebuilder:rbac:groups=slipway.dev,resources=assignments,verbs=get;list;watch;update;patch;delete
+// +kubebuilder:rbac:groups=slipway.dev,resources=assignments/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=slipway.dev,resources=assignments/finalizers,verbs=update
+
+// Reconcile reads the queue for one AgentClaim. The claim's status serializes
+// admission with Session replacement and identifies the reserved binding.
+func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	reader := r.reader()
+	queue := &slipwayv1alpha1.AssignmentList{}
+	if err := reader.List(ctx, queue, client.InNamespace(request.Namespace),
+		client.MatchingFieldsSelector{Selector: queueSelector(request.Name)}); err != nil {
+		return ctrl.Result{}, err
+	}
+	claim := &slipwayv1alpha1.AgentClaim{}
+	if err := reader.Get(ctx, request.NamespacedName, claim); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		claim = nil
+	}
+	slices.SortFunc(queue.Items, func(a, b slipwayv1alpha1.Assignment) int {
+		if age := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); age != 0 {
+			return age
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	now := time.Now()
+	active := reservedAssignment(claim, queue.Items)
+
+	// Finish queued cancellations and recover admitted work even when a claim
+	// has been deleted or its binding is gone.
+	var first *slipwayv1alpha1.Assignment
+	for i := range queue.Items {
+		work := &queue.Items[i]
+		if work == active {
+			continue
+		}
+		if reason := stopReason(claim, work, now); work.Status.SessionID != "" || reason != "" {
+			return r.stop(ctx, work, now, reason)
+		}
+		if work.Status.Phase == "" {
+			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentPending, "Queued", "")
+		}
+		if first == nil {
+			first = work
+		}
+	}
+
+	if active != nil {
+		return r.advance(ctx, claim, active, now)
+	}
+	if claim != nil && claim.Status.ActiveAssignment != nil {
+		// Admission can commit after the queue list. Read the reservation's
+		// object separately before clearing it, so another owner cannot
+		// discard a live reservation based on that older list.
+		work := &slipwayv1alpha1.Assignment{}
+		reservation := claim.Status.ActiveAssignment
+		err := reader.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: reservation.Name}, work)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		if err == nil && string(work.UID) == reservation.UID && !work.Status.Phase.Terminal() {
+			return poll(), nil
+		}
+		claim.Status.ActiveAssignment = nil
+		return changed(), r.Status().Update(ctx, claim)
+	}
+	return r.admit(ctx, claim, first)
+}
+
+func queueSelector(claim string) fields.Selector {
+	return fields.AndSelectors(
+		fields.OneTermEqualSelector(claimField, claim),
+		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentSucceeded)),
+		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentFailed)),
+		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentCanceled)),
+	)
+}
+
+func reservedAssignment(claim *slipwayv1alpha1.AgentClaim, queue []slipwayv1alpha1.Assignment) *slipwayv1alpha1.Assignment {
+	if claim == nil || claim.Status.ActiveAssignment == nil {
+		return nil
+	}
+	reservation := claim.Status.ActiveAssignment
+	for i := range queue {
+		work := &queue[i]
+		if work.Name == reservation.Name && string(work.UID) == reservation.UID && !work.Status.Phase.Terminal() {
+			return work
+		}
+	}
+	return nil
+}
+
+func stopReason(claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time) string {
+	if work.Status.StopReason != "" {
+		return work.Status.StopReason
+	}
+	if work.Spec.Cancel || !work.DeletionTimestamp.IsZero() {
+		return stopRequested
+	}
+	if work.Status.SessionID != "" && (claim == nil || !claim.DeletionTimestamp.IsZero()) {
+		return "ClaimLost"
+	}
+	if work.Status.SessionID != "" && (claim.Status.Session == nil || claim.Status.Session.ID != work.Status.SessionID ||
+		string(claim.UID) != work.Status.ClaimUID) {
+		return "SessionLost"
+	}
+	seconds := int32(defaultDeadlineSeconds)
+	if work.Spec.DeadlineSeconds != nil {
+		seconds = *work.Spec.DeadlineSeconds
+	}
+	if !work.CreationTimestamp.IsZero() && !now.Before(work.CreationTimestamp.Add(time.Duration(seconds)*time.Second)) {
+		return stopDeadline
+	}
+	if work.Status.InputDeadline != nil && !now.Before(work.Status.InputDeadline.Time) {
+		return stopInputDeadline
+	}
+	return ""
+}
+
+// stop keeps the reservation until kagent confirms cancellation. When an
+// opening send has no task ID yet, recover it only in the selected Session.
+func (r *Reconciler) stop(
+	ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time, reason string,
+) (ctrl.Result, error) {
+	if reason == "" {
+		reason = "SessionLost"
+	}
+	if work.Status.SessionID != "" && work.Status.Phase != slipwayv1alpha1.AssignmentStopping {
+		work.Status.StopReason = reason
+		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentStopping, reason, "")
+	}
+	task, stopped, err := r.stopTask(ctx, work, now)
+	if err != nil {
+		if work.Status.Reason != "StopUnconfirmed" {
+			err = errors.Join(err, r.status(ctx, work, slipwayv1alpha1.AssignmentStopping,
+				"StopUnconfirmed", "The seat is waiting for kagent to confirm that the task stopped"))
+		}
+		return ctrl.Result{}, err
+	}
+	if !stopped {
+		return poll(), nil
+	}
+	work.Status.SendUntil, work.Status.SendingReply = nil, nil
+	if task != nil && task.State != kagent.TaskCanceled {
+		// Preserve the agent's outcome if it settled before the stop.
+		return r.observe(ctx, work, task)
+	}
+	if task != nil {
+		work.Status.TaskID = task.ID
+	}
+	phase, message := stopOutcome(reason)
+	return changed(), r.status(ctx, work, phase, reason, message)
+}
+
+func (r *Reconciler) stopTask(ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time) (*kagent.Task, bool, error) {
+	id, session := work.Status.TaskID, work.Status.SessionID
+	if id == "" {
+		if work.Status.SendUntil == nil {
+			return nil, true, nil
+		}
+		task, err := r.Tasks.Active(ctx, session)
+		if errors.Is(err, kagent.ErrNotFound) {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if task != nil && slices.Contains(task.Messages, string(work.UID)) {
+			id = task.ID
+		} else {
+			// A canceled activity's response can precede a late kagent save.
+			// Only the server's dispatch expiry excludes a late acceptance.
+			return nil, !now.Before(work.Status.SendUntil.Add(dispatchReservation)), nil
+		}
+	}
+	task, err := r.Tasks.Cancel(ctx, session, id)
+	if errors.Is(err, kagent.ErrNotFound) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !task.State.Settled() || task.State.Waiting() {
+		return nil, false, fmt.Errorf("task %s is still %s after cancellation", id, task.State)
+	}
+	return task, true, nil
+}
+
+func stopOutcome(reason string) (slipwayv1alpha1.AssignmentPhase, string) {
+	switch reason {
+	case stopRequested:
+		return slipwayv1alpha1.AssignmentCanceled, "The assignment was canceled"
+	case stopDeadline:
+		return slipwayv1alpha1.AssignmentFailed, "The assignment reached its deadline"
+	case stopInputDeadline:
+		return slipwayv1alpha1.AssignmentFailed, "The assignment did not receive input or authorization in time"
+	case string(kagent.TaskInputRequired), string(kagent.TaskAuthRequired):
+		return slipwayv1alpha1.AssignmentFailed, "The assignment stopped because it needed an answer"
+	case "ReplyRejected":
+		return slipwayv1alpha1.AssignmentFailed, "kagent rejected the reply"
+	default:
+		return slipwayv1alpha1.AssignmentFailed, "The seat lost its selected Session"
+	}
+}
+
+func (r *Reconciler) admit(ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment) (ctrl.Result, error) {
+	switch {
+	case work == nil:
+		return ctrl.Result{}, nil
+	case claim == nil, !claim.DeletionTimestamp.IsZero(), claim.Status.Phase != slipwayv1alpha1.AgentClaimBound,
+		claim.Status.Session == nil, claim.Status.Replacing:
+		return poll(), nil
+	}
+	if controllerutil.AddFinalizer(work, slipwayv1alpha1.AssignmentFinalizer) {
+		return changed(), r.Update(ctx, work)
+	}
+	claim.Status.ActiveAssignment = &slipwayv1alpha1.SeatAssignment{
+		Name: work.Name, UID: string(work.UID), SessionID: claim.Status.Session.ID,
+	}
+	return changed(), r.Status().Update(ctx, claim)
+}
+
+func (r *Reconciler) advance(
+	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time,
+) (ctrl.Result, error) {
+	if reason := stopReason(claim, work, now); reason != "" {
+		return r.stop(ctx, work, now, reason)
+	}
+	if work.Status.SessionID == "" {
+		work.Status.ClaimUID = string(claim.UID)
+		work.Status.SessionID = claim.Status.ActiveAssignment.SessionID
+		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentSending, "Admitted", "")
+	}
+	if work.Status.Phase == slipwayv1alpha1.AssignmentSending {
+		return r.send(ctx, work, now)
+	}
+	if work.Status.Phase == slipwayv1alpha1.AssignmentInputRequired || work.Status.Phase == slipwayv1alpha1.AssignmentAuthRequired {
+		if reply := work.Spec.Reply; reply != nil && reply.ID != work.Status.LastReplyID {
+			work.Status.SendingReply = reply.DeepCopy()
+			work.Status.InputDeadline = nil
+			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentSending, "Replying", "")
+		}
+	}
+	task, err := r.Tasks.Get(ctx, work.Status.SessionID, work.Status.TaskID)
+	if errors.Is(err, kagent.ErrNotFound) {
+		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The task is no longer available")
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.observe(ctx, work, task)
+}
+
+// send records an attempt before opening the task. A failed or interrupted
+// attempt retries with the same message and the same Session even after a
+// controller restart or a revision change.
+func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time) (ctrl.Result, error) {
+	if until := work.Status.SendUntil; until != nil && now.Before(until.Time) {
+		return ctrl.Result{RequeueAfter: min(pollInterval, until.Sub(now))}, nil
+	}
+	work.Status.SendUntil = new(metav1.NewTime(now.Add(sendTimeout)))
+	if err := r.Status().Update(ctx, work); err != nil {
+		return ctrl.Result{}, err
+	}
+	message := kagent.Message{
+		ID: string(work.UID), Text: work.Spec.Text, CallbackURL: r.callbackURL(work),
+	}
+	if reply := work.Status.SendingReply; reply != nil {
+		message.ID += "-" + reply.ID
+		message.Text, message.TaskID = reply.Text, work.Status.TaskID
+	}
+	sendCtx, cancel := context.WithDeadline(ctx, work.Status.SendUntil.Time)
+	defer cancel()
+	task, err := r.Tasks.Send(sendCtx, work.Status.SessionID, message)
+	switch {
+	case errors.Is(err, kagent.ErrNotFound):
+		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The selected Session or task is no longer available")
+	case errors.Is(err, kagent.ErrInvalid):
+		if work.Status.SendingReply != nil {
+			// The task could have ended while accepting the reply. Read its
+			// actual outcome before letting another assignment use the seat.
+			work.Status.StopReason = "ReplyRejected"
+			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentStopping, "ReplyRejected", "kagent rejected the reply")
+		}
+		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "SendRejected", "kagent rejected the assignment")
+	case err != nil:
+		return ctrl.Result{}, err
+	}
+	work.Status.SendUntil = nil
+	if reply := work.Status.SendingReply; reply != nil {
+		work.Status.LastReplyID = reply.ID
+		work.Status.SendingReply = nil
+	}
+	return r.observe(ctx, work, task)
+}
+
+func (r *Reconciler) observe(ctx context.Context, work *slipwayv1alpha1.Assignment, task *kagent.Task) (ctrl.Result, error) {
+	previous := work.Status.DeepCopy()
+	work.Status.TaskID = task.ID
+	work.Status.Phase, work.Status.Reason, work.Status.Message = phaseFor(task.State), string(task.State), ""
+	setResult(work, task)
+	switch {
+	case !task.State.Waiting():
+		work.Status.InputDeadline = nil
+	case work.Spec.CancelOnWait:
+		work.Status.StopReason = string(task.State)
+		work.Status.Phase = slipwayv1alpha1.AssignmentStopping
+	case work.Status.InputDeadline == nil && work.Spec.InputTimeoutSeconds != nil && *work.Spec.InputTimeoutSeconds > 0:
+		duration := time.Duration(*work.Spec.InputTimeoutSeconds) * time.Second
+		work.Status.InputDeadline = new(metav1.NewTime(time.Now().Add(duration)))
+	}
+	if work.Status.Phase.Terminal() {
+		finishAssignment(work)
+	}
+	if equality.Semantic.DeepEqual(previous, &work.Status) {
+		return poll(), nil
+	}
+	return changed(), r.Status().Update(ctx, work)
+}
+
+func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
+	work.Status.Text = shorten(task.Text)
+	work.Status.Data = ""
+	data := task.Data
+	if len(data) == 0 && task.State == kagent.TaskCompleted && len(task.Text) > maxResultText && len(task.Text) <= maxJSONResultText {
+		if json.Valid([]byte(task.Text)) {
+			data = json.RawMessage(task.Text)
+		}
+	}
+	if len(data) == 0 {
+		return
+	}
+	// A JSON string can be significantly larger than its raw input.
+	encoded, err := json.Marshal(string(data))
+	if err == nil && len(encoded) <= maxEncodedData {
+		work.Status.Data = string(data)
+	} else if task.State == kagent.TaskCompleted {
+		work.Status.Phase = slipwayv1alpha1.AssignmentFailed
+		work.Status.Reason = "ResultTooLarge"
+		work.Status.Message = "The structured result exceeds the Assignment limit"
+	}
+}
+
+func phaseFor(state kagent.TaskState) slipwayv1alpha1.AssignmentPhase {
+	switch state {
+	case kagent.TaskCompleted:
+		return slipwayv1alpha1.AssignmentSucceeded
+	case kagent.TaskFailed, kagent.TaskRejected:
+		return slipwayv1alpha1.AssignmentFailed
+	case kagent.TaskCanceled:
+		return slipwayv1alpha1.AssignmentCanceled
+	case kagent.TaskInputRequired:
+		return slipwayv1alpha1.AssignmentInputRequired
+	case kagent.TaskAuthRequired:
+		return slipwayv1alpha1.AssignmentAuthRequired
+	default:
+		return slipwayv1alpha1.AssignmentRunning
+	}
+}
+
+func (r *Reconciler) status(
+	ctx context.Context, work *slipwayv1alpha1.Assignment, phase slipwayv1alpha1.AssignmentPhase, reason, message string,
+) error {
+	work.Status.Phase, work.Status.Reason, work.Status.Message = phase, reason, message
+	if phase.Terminal() {
+		finishAssignment(work)
+	}
+	return r.Status().Update(ctx, work)
+}
+
+// changed follows a durable transition promptly, including when its watch
+// notification reaches the work queue after this reconcile has returned.
+func changed() ctrl.Result {
+	return ctrl.Result{RequeueAfter: time.Millisecond}
+}
+
+func poll() ctrl.Result {
+	return ctrl.Result{RequeueAfter: pollInterval}
+}
+
+func shorten(text string) string {
+	if len(text) <= maxResultText {
+		return text
+	}
+	end := maxResultText
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
+func (r *Reconciler) callbackURL(work *slipwayv1alpha1.Assignment) string {
+	if r.CallbackBaseURL == "" {
+		return ""
+	}
+	return strings.TrimSuffix(r.CallbackBaseURL, "/") + callbackPath +
+		url.PathEscape(work.Namespace) + "/" + url.PathEscape(work.Spec.ClaimName)
+}
+
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// SetupWithManager watches changes to the binding and the queue. Notices wake
+// the same seat key as an object change.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	queue := ctrl.NewControllerManagedBy(mgr).
+		Named("assignment").
+		For(&slipwayv1alpha1.AgentClaim{}).
+		Watches(&slipwayv1alpha1.Assignment{}, handler.EnqueueRequestsFromMapFunc(claimOf)).
+		WithOptions(controller.Options{
+			MaxConcurrentReconciles: 32,
+			RateLimiter:             workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, time.Minute),
+		})
+	if r.Notices != nil {
+		queue.WatchesRawSource(source.Channel(r.Notices, &handler.EnqueueRequestForObject{}))
+	}
+	if err := queue.Complete(r); err != nil {
+		return err
+	}
+	return r.setupRetention(mgr)
+}
+
+func claimOf(_ context.Context, object client.Object) []reconcile.Request {
+	work := object.(*slipwayv1alpha1.Assignment)
+	return []reconcile.Request{{Namespace: work.Namespace, Name: work.Spec.ClaimName}}
+}

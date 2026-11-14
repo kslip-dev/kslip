@@ -14,14 +14,13 @@ COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -trimpath -o /out/ ./cmd/controller ./cmd/worker
+    go build -trimpath -o /slipway-controller ./cmd/controller
 
 FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /out/controller /slipway-controller
-COPY --from=builder /out/worker /slipway-worker
+COPY --from=builder /slipway-controller /slipway-controller
 USER 65532:65532
 
 ENTRYPOINT ["/slipway-controller"]

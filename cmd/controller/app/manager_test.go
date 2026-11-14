@@ -23,12 +23,19 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
 	. "github.com/onsi/gomega"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -36,7 +43,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
 	"github.com/tflynn3/slipway/internal/kagent"
+	"github.com/tflynn3/slipway/internal/kagent/fake"
 	"github.com/tflynn3/slipway/internal/testenv"
 )
 
@@ -138,6 +147,155 @@ func TestManagerServesProbes(t *testing.T) {
 	}
 }
 
+func TestManagerAcceptsTaskNotifications(t *testing.T) {
+	g := NewWithT(t)
+	opts := testOptions()
+	opts.CallbackBindAddress = freeAddress(t)
+	opts.CallbackURL = "http://" + opts.CallbackBindAddress
+	start(t, opts)
+
+	g.Eventually(func(g Gomega) {
+		body := strings.NewReader(`{"statusUpdate":{"taskId":"example-task"}}`)
+		response, err := http.Post(opts.CallbackURL+"/a2a/callbacks/default/example-seat", "application/json", body)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(response.Body.Close()).To(Succeed())
+		g.Expect(response.StatusCode).To(Equal(http.StatusNoContent))
+	}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+}
+
+func TestNotificationStandbyAsksForRetry(t *testing.T) {
+	g := NewWithT(t)
+	elected := make(chan struct{})
+	handler := activeHandler(elected, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/a2a/callbacks/default/example-seat", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	g.Expect(response.Code).To(Equal(http.StatusServiceUnavailable))
+
+	close(elected)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	g.Expect(response.Code).To(Equal(http.StatusNoContent))
+}
+
+func TestAssignmentSelectorExcludesTerminalResults(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	claimName := "selector-seat"
+	var queued string
+	for _, phase := range []slipwayv1alpha1.AssignmentPhase{
+		"", slipwayv1alpha1.AssignmentSucceeded, slipwayv1alpha1.AssignmentFailed, slipwayv1alpha1.AssignmentCanceled,
+	} {
+		work := &slipwayv1alpha1.Assignment{
+			Namespace: "default", GenerateName: "selector-work-",
+			Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claimName, Text: "Check dispatch selector."},
+		}
+		g.Expect(kube.Create(ctx, work)).To(Succeed())
+		t.Cleanup(func() { _ = kube.Delete(context.Background(), work) })
+		if phase == "" {
+			queued = work.Name
+			continue
+		}
+		work.Status.Phase = phase
+		g.Expect(kube.Status().Update(ctx, work)).To(Succeed())
+	}
+
+	selector, err := fields.ParseSelector("spec.claimName=" + claimName +
+		",status.phase!=Succeeded,status.phase!=Failed,status.phase!=Canceled")
+	g.Expect(err).NotTo(HaveOccurred())
+	listed := &slipwayv1alpha1.AssignmentList{}
+	g.Expect(kube.List(ctx, listed, client.InNamespace("default"), client.MatchingFieldsSelector{Selector: selector})).To(Succeed())
+	g.Expect(listed.Items).To(ConsistOf(HaveField("Name", queued)))
+}
+
+func TestManagerDispatchesAssignmentAndRecordsItsOutcome(t *testing.T) {
+	g := NewWithT(t)
+	server, err := fake.Start()
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(server.Stop)
+	ctx := t.Context()
+	kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	agent := &kagentv1alpha3.Agent{}
+	agent.Namespace, agent.GenerateName = "default", "assignment-agent-"
+	agent.Spec.Template.Ref = &corev1.LocalObjectReference{Name: "builder"}
+	agent.Spec.HarnessRef = corev1.LocalObjectReference{Name: "default"}
+	g.Expect(kube.Create(ctx, agent)).To(Succeed())
+	t.Cleanup(func() { _ = kube.Delete(context.Background(), agent) })
+	server.SetAgent(client.ObjectKeyFromObject(agent), string(agent.UID), "rev-1")
+	agent.Status.LatestSuccessfulRevision = "rev-1"
+	g.Expect(kube.Status().Update(ctx, agent)).To(Succeed())
+
+	opts := testOptions()
+	opts.Kagent.APIURL = server.URL()
+	opts.CallbackBindAddress = freeAddress(t)
+	opts.CallbackURL = "http://" + opts.CallbackBindAddress
+	start(t, opts)
+
+	claim := &slipwayv1alpha1.AgentClaim{}
+	claim.Namespace, claim.GenerateName = agent.Namespace, "assignment-seat-"
+	claim.Spec.AgentRef.Name = agent.Name
+	g.Expect(kube.Create(ctx, claim)).To(Succeed())
+	t.Cleanup(func() { _ = kube.Delete(context.Background(), claim) })
+
+	assignment := &slipwayv1alpha1.Assignment{
+		Namespace: agent.Namespace, GenerateName: "test-task-",
+		Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: "Run the tests."},
+	}
+	g.Expect(kube.Create(ctx, assignment)).To(Succeed())
+	t.Cleanup(func() { _ = kube.Delete(context.Background(), assignment) })
+	key := client.ObjectKeyFromObject(assignment)
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
+		g.Expect(assignment.Status.SessionID).NotTo(BeEmpty())
+		g.Expect(assignment.Status.TaskID).NotTo(BeEmpty())
+	}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+	sessionID, taskID := assignment.Status.SessionID, assignment.Status.TaskID
+	server.Settle(taskID, a2a.TaskStateInputRequired, "Which suite?")
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
+		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentInputRequired))
+	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+
+	server.SetAgent(client.ObjectKeyFromObject(agent), string(agent.UID), "rev-2")
+	agent.Status.LatestSuccessfulRevision = "rev-2"
+	g.Expect(kube.Status().Update(ctx, agent)).To(Succeed())
+	claimKey := client.ObjectKeyFromObject(claim)
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, claimKey, claim)).To(Succeed())
+		current := meta.FindStatusCondition(claim.Status.Conditions, slipwayv1alpha1.AgentClaimConditionRevisionCurrent)
+		g.Expect(current).NotTo(BeNil())
+		g.Expect(current.Reason).To(Equal(slipwayv1alpha1.ReasonRebindWaitingForIdle))
+		g.Expect(claim.Status.Session).NotTo(BeNil())
+		g.Expect(claim.Status.Session.ID).To(Equal(sessionID))
+	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+
+	assignment.Spec.Reply = &slipwayv1alpha1.AssignmentReply{ID: "unit-suite", Text: "Run the unit tests."}
+	g.Expect(kube.Update(ctx, assignment)).To(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
+		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentRunning))
+		g.Expect(assignment.Status.SessionID).To(Equal(sessionID))
+		g.Expect(assignment.Status.TaskID).To(Equal(taskID))
+	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+	server.Settle(taskID, a2a.TaskStateCompleted, "All tests pass.")
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
+		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentSucceeded))
+		g.Expect(assignment.Status.Text).To(Equal("All tests pass."))
+	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, claimKey, claim)).To(Succeed())
+		g.Expect(claim.Status.Session).NotTo(BeNil())
+		g.Expect(claim.Status.Session.Revision).To(Equal("rev-2"))
+		g.Expect(claim.Status.Session.ID).NotTo(Equal(sessionID))
+	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+}
+
 func TestManagerRejectsUnauthenticatedMetricsRequests(t *testing.T) {
 	g := NewWithT(t)
 	opts := testOptions()
@@ -201,6 +359,7 @@ func TestOptionsFlags(t *testing.T) {
 		MetricsSecure:          true,
 		HealthProbeBindAddress: ":8081",
 		SessionResyncPeriod:    time.Minute,
+		CallbackBindAddress:    ":8080",
 	}))
 
 	parsed := NewOptions()
@@ -218,6 +377,10 @@ func TestOptionsFlags(t *testing.T) {
 		"--kagent-token-file=/var/run/secrets/slipway.dev/kagent/token",
 		"--kagent-user-id=slipway@example.com",
 		"--session-resync-period=30s",
+		"--callback-bind-address=:9090",
+		"--callback-url=http://slipway-callback.slipway-system.svc:8080",
+		"--callback-jwks-url=http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
+		"--callback-issuer=kagent",
 	})).To(Succeed())
 	g.Expect(parsed).To(Equal(Options{
 		MetricsBindAddress:      ":8443",
@@ -233,6 +396,10 @@ func TestOptionsFlags(t *testing.T) {
 			UserID:    "slipway@example.com",
 		},
 		SessionResyncPeriod: 30 * time.Second,
+		CallbackBindAddress: ":9090",
+		CallbackURL:         "http://slipway-callback.slipway-system.svc:8080",
+		CallbackKeysURL:     "http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
+		CallbackIssuer:      "kagent",
 	}))
 }
 

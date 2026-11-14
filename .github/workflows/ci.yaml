@@ -39,5 +39,5 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the image and check both binaries
+      - name: Build the image and check the controller and Git binaries
         run: make test-image

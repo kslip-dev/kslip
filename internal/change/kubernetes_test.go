@@ -17,26 +17,33 @@ limitations under the License.
 package change
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/seat"
 )
 
 func changeKubernetes(t *testing.T, objects ...client.Object) *Kubernetes {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	NewWithT(t).Expect(slipwayv1alpha1.AddToScheme(scheme)).To(Succeed())
+	// The fake client does not advance the generation on a spec update.
 	return &Kubernetes{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&slipwayv1alpha1.PathLease{}).Build()}
+		WithStatusSubresource(&slipwayv1alpha1.PathLease{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+				object.SetGeneration(object.GetGeneration() + 1)
+				return c.Update(ctx, object, opts...)
+			},
+		}).Build()}
 }
 
 func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
@@ -72,56 +79,90 @@ func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
 	first, second := claim("builder-2", "builder", "2"), claim("builder-10", "builder", "10")
 	kube := changeKubernetes(t, set, planner, first, second, foreign, stale)
 
-	resolved, err := kube.ResolveSeats(t.Context(), Input{
-		Namespace: set.Namespace, AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
+	resolved, err := kube.ResolveSeats(t.Context(), &slipwayv1alpha1.Change{
+		Namespace: set.Namespace,
+		Spec:      slipwayv1alpha1.ChangeSpec{AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder"},
 	})
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(resolved.Planner).To(Equal(seat.Seat{Namespace: set.Namespace, Claim: planner.Name}))
-	g.Expect(resolved.Builders).To(Equal([]seat.Seat{
-		{Namespace: set.Namespace, Claim: first.Name},
-		{Namespace: set.Namespace, Claim: second.Name},
-	}))
+	g.Expect(resolved.Planner).To(Equal(planner.Name))
+	g.Expect(resolved.Builders).To(Equal([]string{first.Name, second.Name}))
 }
 
-func TestLeaseActivitiesProtectOwnershipAndExpiry(t *testing.T) {
+func TestLeaseOperationsProtectOwnershipAndExpiry(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
 	kube := changeKubernetes(t)
 	key := LeaseKey{Namespace: "team", Name: "task-01", Holder: "task-01"}
-	req := LeaseRequest{Key: key, Repository: "git.example.com/team/checkout", Task: Task{
+	req := LeaseRequest{Key: key, Repository: "git.example.com/team/checkout", Task: slipwayv1alpha1.ChangeTask{
 		Writes: []slipwayv1alpha1.PathPattern{"internal/**"},
 	}}
 	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
 	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
 	unowned := key
 	unowned.Holder = "other-run"
-	g.Expect(kube.ReleaseLease(ctx, unowned)).To(MatchError(ContainSubstring("different holder")))
+	g.Expect(kube.VerifyMergeLease(ctx, unowned)).To(MatchError(ContainSubstring("different holder")))
 	lease := &slipwayv1alpha1.PathLease{}
 	name := client.ObjectKey{Namespace: key.Namespace, Name: key.Name}
 	g.Expect(kube.Client.Get(ctx, name, lease)).To(Succeed())
 	g.Expect(lease.Spec.Repository).To(Equal(req.Repository))
 	g.Expect(lease.Spec.Writes).To(Equal(req.Task.Writes))
+	g.Expect(lease.Spec.LeaseDurationSeconds).To(Equal(int32(300)))
 
-	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-40 * time.Second)))
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-90 * time.Second)))
 	g.Expect(kube.Client.Update(ctx, lease)).To(Succeed())
 	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("waiting to merge")))
 	status, err := kube.RenewLease(ctx, key)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(status).To(Equal(LeaseStatus{}))
 	g.Expect(kube.Client.Get(ctx, name, lease)).To(Succeed())
-	g.Expect(time.Until(lease.ExpiresAt())).To(BeNumerically(">", 55*time.Second))
+	g.Expect(time.Until(lease.ExpiresAt())).To(BeNumerically(">", 4*time.Minute+55*time.Second))
 
 	lease.Status.Phase = slipwayv1alpha1.PathLeaseHeld
 	lease.Status.ObservedGeneration = lease.Generation
 	lease.Status.Conditions = []metav1.Condition{{Type: slipwayv1alpha1.PathLeaseConditionMergeReady, Status: metav1.ConditionTrue}}
 	g.Expect(kube.Client.Status().Update(ctx, lease)).To(Succeed())
 	g.Expect(kube.VerifyMergeLease(ctx, key)).To(Succeed())
-	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-time.Minute)))
+	// A lease long enough for Git to exit may still expire during readback.
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-5*time.Minute + 2*pushTimeout)))
+	g.Expect(kube.Client.Update(ctx, lease)).To(Succeed())
+	lease.Status.ObservedGeneration = lease.Generation
+	g.Expect(kube.Client.Status().Update(ctx, lease)).To(Succeed())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("needs renewal before merging")))
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-5 * time.Minute)))
 	g.Expect(kube.Client.Update(ctx, lease)).To(Succeed())
 	_, err = kube.RenewLease(ctx, key)
 	g.Expect(err).To(MatchError(ContainSubstring("expired")))
 	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("expired")))
-	g.Expect(kube.ReleaseLease(ctx, key)).To(Succeed())
-	g.Expect(kube.ReleaseLease(ctx, key)).To(Succeed())
-	g.Expect(apierrors.IsNotFound(kube.Client.Get(ctx, name, lease))).To(BeTrue())
+}
+
+func TestRenewLeasePreservesSchedulingStatusAndRequiresFreshMergeAuthorization(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	key := LeaseKey{Namespace: "team", Name: "task-01", Holder: "task-01"}
+	lease := &slipwayv1alpha1.PathLease{
+		Namespace: key.Namespace, Name: key.Name, Generation: 2,
+		Spec: slipwayv1alpha1.PathLeaseSpec{
+			Holder: key.Holder, LeaseDurationSeconds: 60,
+			RenewTime: new(metav1.NewMicroTime(time.Now().Add(-40 * time.Second))),
+		},
+		Status: slipwayv1alpha1.PathLeaseStatus{
+			Phase: slipwayv1alpha1.PathLeaseHeld, ObservedGeneration: 2,
+			Conditions: []metav1.Condition{{Type: slipwayv1alpha1.PathLeaseConditionMergeReady, Status: metav1.ConditionTrue}},
+		},
+	}
+	kube := changeKubernetes(t, lease)
+
+	status, err := kube.RenewLease(ctx, key)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status).To(Equal(LeaseStatus{Held: true}))
+	g.Expect(kube.Client.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
+	g.Expect(lease.Spec.LeaseDurationSeconds).To(Equal(int32(300)))
+	g.Expect(lease.Generation).To(Equal(int64(3)))
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("waiting to merge")))
+	lease.Status.ObservedGeneration = lease.Generation
+	g.Expect(kube.Client.Status().Update(ctx, lease)).To(Succeed())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(Succeed())
+	status, err = kube.RenewLease(ctx, key)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status).To(Equal(LeaseStatus{Held: true, MergeReady: true}))
 }

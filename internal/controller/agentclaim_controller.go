@@ -196,6 +196,7 @@ func (r *AgentClaimReconciler) ready(
 	agent *kagentv1alpha3.Agent, session *kagent.Session,
 ) (ctrl.Result, bool, error) {
 	bound := claim.Status.Session
+	claim.Status.Replacing = false
 	if agent == nil {
 		message := fmt.Sprintf("Agent %q does not exist", claim.Spec.AgentRef.Name)
 		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotFound, message)
@@ -234,11 +235,25 @@ func (r *AgentClaimReconciler) ready(
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, true, nil
 	}
 
+	if claim.Status.ActiveAssignment != nil {
+		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
+			slipwayv1alpha1.ReasonRebindWaitingForIdle, "The Session is reserved by an assignment")
+		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
+	}
+	// Announce the replacement with the same resource version used to check
+	// for admissions. A concurrent Assignment either acquires the reservation
+	// first, or sees this claim as Pending before selecting a Session.
+	claim.Status.Replacing = true
+	if err := r.store(ctx, claim, stored); err != nil {
+		return ctrl.Result{}, true, err
+	}
+
 	// A delete without force succeeds only while no turn is active, so work in
 	// flight finishes on the revision it started on.
 	err := r.Sessions.Delete(ctx, session.ID, false)
 	switch {
 	case errors.Is(err, kagent.ErrBusy):
+		claim.Status.Replacing = false
 		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
 			slipwayv1alpha1.ReasonRebindWaitingForIdle,
 			fmt.Sprintf("The Session pins revision %s and is replaced once its active turn ends; the Agent's latest is %s",
@@ -294,6 +309,7 @@ func (r *AgentClaimReconciler) replace(
 	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, eventType, message string,
 ) (ctrl.Result, bool, error) {
 	claim.Status.Session = nil
+	claim.Status.Replacing = false
 	claim.Status.Bindings++
 	r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonSessionLost, message)
 	r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, slipwayv1alpha1.ReasonUnbound,
@@ -485,7 +501,8 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		UpdateFunc: func(update event.UpdateEvent) bool {
 			return update.ObjectOld.GetGeneration() != update.ObjectNew.GetGeneration() ||
 				!update.ObjectOld.GetDeletionTimestamp().Equal(update.ObjectNew.GetDeletionTimestamp()) ||
-				!slices.Equal(update.ObjectOld.GetFinalizers(), update.ObjectNew.GetFinalizers())
+				!slices.Equal(update.ObjectOld.GetFinalizers(), update.ObjectNew.GetFinalizers()) ||
+				assignmentReleased(update)
 		},
 	}
 
@@ -498,6 +515,13 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, time.Minute),
 		}).
 		Complete(r)
+}
+
+// assignmentReleased lets a revision waiting for an active assignment proceed.
+func assignmentReleased(update event.UpdateEvent) bool {
+	before := update.ObjectOld.(*slipwayv1alpha1.AgentClaim)
+	after := update.ObjectNew.(*slipwayv1alpha1.AgentClaim)
+	return before.Status.ActiveAssignment != nil && after.Status.ActiveAssignment == nil
 }
 
 // claimsOf lists the claims that reference an Agent.

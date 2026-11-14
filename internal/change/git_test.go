@@ -22,19 +22,30 @@ import (
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 )
 
 func TestRepositoryKey(t *testing.T) {
 	g := NewWithT(t)
-	key, err := RepositoryKey("https://Git.Example.org.:8443/team/project.git/")
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(key).To(Equal("git.example.org/team/project"))
+	for repository, want := range map[string]string{
+		"https://Git.Example.org.:8443/Team/Project.git/": "git.example.org:8443/Team/Project",
+		"https://Git.Example.org.:443/Team/Project.git/":  "git.example.org/Team/Project",
+		"http://git.example.org:80/Team/Project":          "git.example.org/Team/Project",
+		"https://GitHub.COM/Team/Project.GIT/":            "github.com/team/project",
+		"https://github.com/team/project":                 "github.com/team/project",
+	} {
+		key, err := RepositoryKey(repository)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(key).To(Equal(want))
+	}
 	for _, bad := range []string{
 		"git@example.org:team/project.git",
 		"https://user:secret@git.example.org/team/project.git",
@@ -43,11 +54,15 @@ func TestRepositoryKey(t *testing.T) {
 		"https://git.example.org/team/project?token=secret",
 		"https://git.example.org/team/project#main",
 		"https://git.example.org",
+		"https://git.example.org:0/team/project",
+		"https://git.example.org:65536/team/project",
+		"https://[git.example.org:8443]/team/project",
 	} {
 		_, err := RepositoryKey(bad)
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).NotTo(ContainSubstring("secret"))
 	}
+
 }
 
 func TestValidateBranch(t *testing.T) {
@@ -65,17 +80,18 @@ func TestGitMergeFastForwardsAndCanBeRetried(t *testing.T) {
 	f := newGitFixture(t)
 	in := f.input(nil)
 	head := f.commit("task", f.initial)
-	a := GitActivities{CheckLease: acceptLease}
+	a := GitMerger{CheckLease: acceptLease}
 
 	result, err := a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(MergeResult{Commit: head}))
+	g.Expect(result).To(Equal(MergeResult{Commit: head, PushStarted: true}))
 	g.Expect(f.base()).To(Equal(head))
 
-	// A later merge may advance the base again before this activity retries.
+	// A later merge may advance the base again before the merge retries.
 	f.commit("later", head)
 	later := f.git(f.bare, "rev-parse", "refs/heads/later")
 	f.git(f.bare, "update-ref", "refs/heads/main", later)
+	a.CheckLease = func(context.Context, LeaseKey) error { return errors.New("lease expired") }
 	result, err = a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(MergeResult{Commit: head}))
@@ -89,7 +105,7 @@ func TestGitMergeRequestsRebaseForDivergedBranches(t *testing.T) {
 	f.commit("task", f.initial)
 	later := f.commit("later", f.initial)
 	f.git(f.bare, "update-ref", "refs/heads/main", later)
-	a := GitActivities{CheckLease: acceptLease}
+	a := GitMerger{CheckLease: acceptLease}
 
 	result, err := a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -104,7 +120,7 @@ func TestGitMergeChecksExpectedBaseAtPush(t *testing.T) {
 	newBase := f.commit("middle", f.initial)
 	f.git(f.bare, "update-ref", "refs/heads/main", newBase)
 	f.commit("task", newBase)
-	a := GitActivities{CheckLease: func(context.Context, LeaseKey) error {
+	a := GitMerger{CheckLease: func(context.Context, LeaseKey) error {
 		// Rewind after the worker has fetched the base. A push that checks
 		// only for fast-forward ancestry could still accept this update.
 		f.git(f.bare, "update-ref", "refs/heads/main", f.initial)
@@ -113,7 +129,7 @@ func TestGitMergeChecksExpectedBaseAtPush(t *testing.T) {
 
 	result, err := a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(MergeResult{BaseCommit: f.initial, Moved: true}))
+	g.Expect(result).To(Equal(MergeResult{BaseCommit: f.initial, Moved: true, PushStarted: true}))
 	g.Expect(f.base()).To(Equal(f.initial))
 }
 
@@ -131,11 +147,36 @@ func TestGitMergeRecognizesPushWithLostResponse(t *testing.T) {
 		})
 	})
 	head := f.commit("task", f.initial)
-	a := GitActivities{CheckLease: acceptLease}
+	a := GitMerger{CheckLease: acceptLease}
 
 	result, err := a.Merge(t.Context(), in)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(MergeResult{Commit: head}))
+	g.Expect(result).To(Equal(MergeResult{Commit: head, PushStarted: true}))
+	g.Expect(f.base()).To(Equal(head))
+}
+
+func TestGitMergeChecksALostPushResponseAfterCancellation(t *testing.T) {
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newGitFixture(t)
+	in := f.input(func(backend http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+				backend.ServeHTTP(httptest.NewRecorder(), r)
+				cancel()
+				http.Error(w, "response lost", http.StatusBadGateway)
+				return
+			}
+			backend.ServeHTTP(w, r)
+		})
+	})
+	head := f.commit("task", f.initial)
+	a := GitMerger{CheckLease: acceptLease}
+
+	result, err := a.Merge(ctx, in)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(MergeResult{Commit: head, PushStarted: true}))
 	g.Expect(f.base()).To(Equal(head))
 }
 
@@ -145,10 +186,96 @@ func TestGitMergeChecksLeaseBeforePublishing(t *testing.T) {
 	in := f.input(nil)
 	f.commit("task", f.initial)
 	lost := errors.New("lease expired")
-	a := GitActivities{CheckLease: func(context.Context, LeaseKey) error { return lost }}
+	a := GitMerger{CheckLease: func(context.Context, LeaseKey) error { return lost }}
 
-	_, err := a.Merge(t.Context(), in)
+	result, err := a.Merge(t.Context(), in)
 	g.Expect(err).To(MatchError(lost))
+	g.Expect(result.PushStarted).To(BeFalse())
+	g.Expect(f.base()).To(Equal(f.initial))
+}
+
+func TestGitMergeDoesNotPushWhenCanceledDuringLeaseCheck(t *testing.T) {
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newGitFixture(t)
+	in := f.input(nil)
+	f.commit("task", f.initial)
+	a := GitMerger{CheckLease: func(context.Context, LeaseKey) error {
+		cancel()
+		return nil
+	}}
+
+	result, err := a.Merge(ctx, in)
+	g.Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+	g.Expect(result.PushStarted).To(BeFalse())
+	g.Expect(f.base()).To(Equal(f.initial))
+}
+
+func TestGitMergeFetchesWithoutHistoricalBlobs(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	f.git(f.bare, "config", "uploadpack.allowFilter", "true")
+	in := f.input(nil)
+	f.git(f.work, "switch", "--create", "task")
+	g.Expect(os.WriteFile(filepath.Join(f.work, "result.txt"), []byte("changed\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "result.txt")
+	f.git(f.work, "commit", "-m", "Add result")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/task")
+	head := f.git(f.work, "rev-parse", "HEAD")
+	blob := f.git(f.work, "rev-parse", "HEAD:result.txt")
+	merger := GitMerger{CheckLease: acceptLease}
+
+	scratch := gitRepository(t.TempDir())
+	g.Expect(scratch.initialize(t.Context(), in.Repository)).To(Succeed())
+	g.Expect(scratch.fetch(t.Context(), "+refs/heads/task:"+taskRef)).To(Succeed())
+	objects, err := scratch.run(t.Context(), "rev-list", "--objects", "--missing=print", taskRef)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(objects).To(ContainSubstring("?" + blob))
+	result, err := merger.Merge(t.Context(), in)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(MergeResult{Commit: head, PushStarted: true}))
+	g.Expect(f.git(f.bare, "show", "main:result.txt")).To(Equal("changed"))
+
+	// Readback can find a landed commit after the base has advanced.
+	in.Commit = f.initial
+	landed, err := merger.Landed(t.Context(), in)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(landed).To(BeTrue())
+
+	// A commit absent from the fetched base resolves without an error.
+	in.Commit = strings.Repeat("b", 40)
+	landed, err = merger.Landed(t.Context(), in)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(landed).To(BeFalse())
+}
+
+func TestGitMergeReportsAttemptForUnconfirmedPush(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	var blockReadback atomic.Bool
+	in := f.input(func(backend http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if blockReadback.Load() || strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+				blockReadback.Store(true)
+				http.Error(w, "connection lost", http.StatusBadGateway)
+				return
+			}
+			backend.ServeHTTP(w, r)
+		})
+	})
+	head := f.commit("task", f.initial)
+	merger := GitMerger{
+		CheckLease: acceptLease,
+		PreparePush: func(_ context.Context, commit string, deadline time.Time) error {
+			g.Expect(commit).To(Equal(head))
+			g.Expect(time.Until(deadline)).To(BeNumerically("<=", pushTimeout))
+			return nil
+		},
+	}
+	result, err := merger.Merge(t.Context(), in)
+	g.Expect(err).To(MatchError(ContainSubstring("recheck base branch")))
+	g.Expect(result.PushStarted).To(BeTrue())
 	g.Expect(f.base()).To(Equal(f.initial))
 }
 

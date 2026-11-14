@@ -25,12 +25,12 @@ set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null
 
 # Phrases that tie a statement to a moment in the project's history.
-temporal='not yet|as of |currently|for now|for the time being|at the moment|at this time'
-temporal+='|at present|right now|so far|to date|no longer|previously|formerly|recently'
-temporal+='|roadmap|road map|prototype|proof of concept|work in progress|wip'
-temporal+='|coming soon|upcoming|planned|in the future|future release|future version'
-temporal+='|later release|later version|next release|next version|temporar(y|ily)'
-temporal+='|stopgap|placeholder|will be (added|supported|implemented|available|removed)'
+historical='not yet|as of |currently|for now|for the time being|at the moment|at this time'
+historical+='|at present|right now|so far|to date|no longer|previously|formerly|recently'
+historical+='|roadmap|road map|prototype|proof of concept|work in progress|wip'
+historical+='|coming soon|upcoming|planned|in the future|future release|future version'
+historical+='|later release|later version|next release|next version|temporar(y|ily)'
+historical+='|stopgap|placeholder|will be (added|supported|implemented|available|removed)'
 
 # Calendar references.
 calendar='(19|20)[0-9]{2}|january|february|march [0-9]|april|june|july|august'
@@ -60,7 +60,7 @@ done < <(git ls-files --cached --others --exclude-standard -- '*.md' 'api/*.go')
 
 if [[ ${#docs[@]} -gt 0 ]]; then
   report "Documentation refers to a point in the project's history" \
-    "$(grep -n -i -w -E "${temporal}" "${docs[@]}" || true)"
+    "$(grep -n -i -w -E "${historical}" "${docs[@]}" || true)"
   report "Documentation refers to a calendar date" \
     "$(grep -n -i -w -E "${calendar}" "${docs[@]}" || true)"
 fi

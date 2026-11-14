@@ -1,0 +1,7 @@
+apiVersion: slipway.dev/v1alpha1
+kind: Assignment
+metadata:
+  name: checkout-tests
+spec:
+  claimName: checkout-builder-0
+  text: Run the checkout tests.

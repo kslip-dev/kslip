@@ -104,12 +104,12 @@ type Tasks interface {
 	// another task is unfinished; and ErrInvalid when kagent can never
 	// accept the message.
 	Send(ctx context.Context, sessionID string, message Message) (*Task, error)
-	// Get returns a task of a Session. It returns ErrNotFound when the
-	// Session or the task does not exist.
+	// Get returns a task's state and output without its message history. It
+	// returns ErrNotFound when the Session or the task does not exist.
 	Get(ctx context.Context, sessionID, taskID string) (*Task, error)
-	// Waiting returns the task of a Session that waits for an answer, or nil
-	// when none does. It returns ErrNotFound when the Session does not exist.
-	Waiting(ctx context.Context, sessionID string) (*Task, error)
+	// Active returns the unfinished task of a Session, or nil when there is
+	// none. It returns ErrNotFound when the Session does not exist.
+	Active(ctx context.Context, sessionID string) (*Task, error)
 	// Cancel ends a task of a Session and returns it. A task that has ended
 	// is returned as it is. Cancel returns ErrNotFound when the Session or
 	// the task does not exist.

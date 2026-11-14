@@ -21,6 +21,7 @@ package chart_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -139,8 +140,7 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 		"metrics disabled":         {"controller.metrics.enabled=false"},
 		"leader election disabled": {"controller.leaderElection=false"},
 		"existing service account": {"serviceAccount.create=false", "serviceAccount.name=existing"},
-		"worker with polling":      {"worker.enabled=true", "worker.temporal.address=temporal:7233"},
-		"worker with callbacks":    {"worker.enabled=true", "worker.temporal.address=temporal:7233", "worker.callback.enabled=true"},
+		"kagent callbacks":         {"controller.callback.enabled=true"},
 		"kagent without authentication": {
 			"kagent.auth.serviceAccountToken=false",
 			"kagent.auth.userID=slipway@example.com",
@@ -175,6 +175,9 @@ func TestDefaultRendering(t *testing.T) {
 
 	container := controllerContainer(g, objects)
 	g.Expect(container["image"]).To(Equal("slipway:0.0.0"))
+	memory, _, err := unstructured.NestedString(container, "resources", "limits", "memory")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(memory).To(Equal("1Gi"))
 	g.Expect(container["command"]).To(ConsistOf("/slipway-controller"))
 	g.Expect(container["args"]).To(ConsistOf(
 		"--health-probe-bind-address=:8081",
@@ -198,6 +201,70 @@ func TestDefaultRendering(t *testing.T) {
 		g.Expect(find(objects, "ClusterRoleBinding", name)).NotTo(BeNil(), name)
 	}
 	g.Expect(find(objects, "ClusterRole", "slipway-metrics-reader")).NotTo(BeNil())
+	g.Expect(find(objects, "Service", "slipway-callback")).To(BeNil())
+
+	config := find(objects, "ConfigMap", "slipway-change-plan")
+	g.Expect(config).NotTo(BeNil())
+	schema, found, err := unstructured.NestedString(config.Object, "data", "plan.json")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(json.Valid([]byte(schema))).To(BeTrue())
+}
+
+func TestControllerCallbacksAndGitEnvironment(t *testing.T) {
+	g := NewWithT(t)
+	objects := render(t,
+		"fullnameOverride=custom",
+		"controller.callback.enabled=true",
+		"controller.callback.jwksURL=https://kagent.example.com/.well-known/jwks.json",
+		"controller.callback.issuer=https://kagent.example.com",
+		"controller.gitScratchSizeLimit=3Gi",
+		"controller.env[0].name=GIT_CONFIG_VALUE_0",
+		"controller.env[0].valueFrom.secretKeyRef.name=credentials",
+		"controller.env[0].valueFrom.secretKeyRef.key=extra-header",
+	)
+	deployment := find(objects, "Deployment", "custom-controller")
+	g.Expect(deployment).NotTo(BeNil())
+	containers, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(containers).To(HaveLen(1))
+	container := containers[0].(map[string]any)
+	g.Expect(container["args"]).To(ContainElements(
+		"--callback-bind-address=:8080",
+		"--callback-url=http://custom-callback.slipway-system.svc:8080",
+		"--callback-jwks-url=https://kagent.example.com/.well-known/jwks.json",
+		"--callback-issuer=https://kagent.example.com",
+	))
+	g.Expect(container["env"]).To(ConsistOf(map[string]any{
+		"name":      "GIT_CONFIG_VALUE_0",
+		"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "credentials", "key": "extra-header"}},
+	}))
+	g.Expect(container["ports"]).To(ContainElement(HaveKeyWithValue("name", "callback")))
+	volumes, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(volumes).To(ContainElement(map[string]any{
+		"name": "git-scratch", "emptyDir": map[string]any{"sizeLimit": "3Gi"},
+	}))
+
+	service := find(objects, "Service", "custom-callback")
+	g.Expect(service).NotTo(BeNil())
+	labels, _, err := unstructured.NestedStringMap(deployment.Object, "spec", "selector", "matchLabels")
+	g.Expect(err).NotTo(HaveOccurred())
+	selector, _, err := unstructured.NestedStringMap(service.Object, "spec", "selector")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(selector).To(Equal(labels))
+	ports, _, err := unstructured.NestedSlice(service.Object, "spec", "ports")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ports).To(ConsistOf(map[string]any{
+		"name": "http", "port": int64(8080), "targetPort": "callback", "protocol": "TCP",
+	}))
+}
+
+func TestCallbackIssuerRequiresKeys(t *testing.T) {
+	g := NewWithT(t)
+	_, stderr, err := helmTemplate("controller.callback.enabled=true", "controller.callback.issuer=https://kagent.example.com")
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(stderr).To(ContainSubstring("controller.callback.jwksURL is required"))
 }
 
 func TestControllerRoleCarriesTheGeneratedRules(t *testing.T) {
@@ -225,8 +292,11 @@ func TestServiceAccountTokenForKagent(t *testing.T) {
 
 	volumes, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(volumes).To(HaveLen(1))
-	sources, _, err := unstructured.NestedSlice(volumes[0].(map[string]any), "projected", "sources")
+	g.Expect(volumes).To(HaveLen(2))
+	g.Expect(volumes[0]).To(Equal(map[string]any{
+		"name": "git-scratch", "emptyDir": map[string]any{"sizeLimit": "2Gi"},
+	}))
+	sources, _, err := unstructured.NestedSlice(volumes[1].(map[string]any), "projected", "sources")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(sources).To(HaveLen(1))
 	token := sources[0].(map[string]any)["serviceAccountToken"].(map[string]any)
@@ -234,8 +304,9 @@ func TestServiceAccountTokenForKagent(t *testing.T) {
 	g.Expect(token["path"]).To(Equal("token"))
 
 	mounts := controllerContainer(g, render(t))["volumeMounts"].([]any)
-	g.Expect(mounts).To(HaveLen(1))
-	g.Expect(mounts[0].(map[string]any)["mountPath"]).To(Equal("/var/run/secrets/slipway.dev/kagent"))
+	g.Expect(mounts).To(HaveLen(2))
+	g.Expect(mounts[0].(map[string]any)["mountPath"]).To(Equal("/tmp"))
+	g.Expect(mounts[1].(map[string]any)["mountPath"]).To(Equal("/var/run/secrets/slipway.dev/kagent"))
 }
 
 func TestKagentWithoutAuthentication(t *testing.T) {
@@ -254,12 +325,15 @@ func TestKagentWithoutAuthentication(t *testing.T) {
 		"--session-resync-period=15s",
 	))
 	g.Expect(container["args"]).NotTo(ContainElement(ContainSubstring("--kagent-token-file")))
-	g.Expect(container).NotTo(HaveKey("volumeMounts"))
+	g.Expect(container["volumeMounts"]).To(ConsistOf(map[string]any{"name": "git-scratch", "mountPath": "/tmp"}))
 
 	deployment := find(objects, "Deployment", "slipway-controller")
-	_, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
+	volumes, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(found).To(BeFalse())
+	g.Expect(found).To(BeTrue())
+	g.Expect(volumes).To(ConsistOf(map[string]any{
+		"name": "git-scratch", "emptyDir": map[string]any{"sizeLimit": "2Gi"},
+	}))
 }
 
 func TestKagentEndpointIsRequired(t *testing.T) {

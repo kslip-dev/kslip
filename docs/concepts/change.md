@@ -1,27 +1,24 @@
-# Change workflow
+# Change
 
 A `Change` turns a request for a Git repository into tasks for an
 [AgentSet](agentset.md). The planner returns each task's instructions and
-the paths it writes or reads. The worker acquires an ordered
-[PathLease](pathlease.md) for each task and gives it a branch and a builder
-seat. Each builder works on one task at a time. The worker renews the
-leases while the tasks run.
+path patterns. The Change controller creates an [Assignment](dispatch.md)
+for each builder task and acquires an ordered [PathLease](pathlease.md)
+for its paths. Each builder works on one task at a time.
 
-When a lease reports `MergeReady`, the worker fast-forwards the base
-branch to the task commit. If the base has advanced and the task branch
-needs a rebase, the same builder rebases and pushes its task branch.
-The worker allows up to three rebases per task and gives each Change
-45 minutes to plan, build and merge. It releases each lease when the
-task finishes or fails. Merges that already succeeded stay on the base
-branch.
+When a lease reports `MergeReady`, the controller checks the live lease
+and fast-forwards the base branch to the task commit. If the base advances,
+the same builder rebases and pushes the task branch. Each task gets one
+rebase for every other task in its batch, plus three for other writers.
+The next batch starts after the current batch finishes.
 
 ## Configure the seats
 
-[Enable the worker](../install.md#enable-seat-dispatch) and create an AgentSet
-with a planner group and a builder group. The [sample AgentSet](../../config/samples/agentset.yaml)
+Create an AgentSet with a planner group and a builder group.
+The [sample AgentSet](../../config/samples/agentset.yaml)
 uses one `planner` and two `builder` seats.
 
-Use the kagent Harness for the planner. The Slipway chart publishes the
+Use the kagent Harness for the planner. The chart publishes the
 planner schema in the `slipway-change-plan` ConfigMap under `plan.json`.
 When the planner Agent is in another namespace, create a ConfigMap with the
 [same schema](../../charts/slipway/files/change-plan.json) in that namespace.
@@ -48,33 +45,40 @@ array that can be empty. Use the path patterns described in
 
 Give builders a harness that can run Git commands and an EgressPolicy for
 the Git remote. Builder credentials need write access to the task branches.
-The worker connects directly to the remote and needs read access to task
+The controller connects directly to the remote and needs read access to task
 branches and write access to the base branch. Configure its Git credentials
 [in the chart](../install.md#configure-git-for-changes).
 
 ## Submit a change
 
-Run the `Change` workflow on the `slipway` task queue. Point the Temporal
-CLI at the worker's Temporal server and namespace.
+Create a Change in the AgentSet's namespace.
+
+Use the [sample Change](../../config/samples/change.yaml) with your repository URL and request.
 
 ```sh
-temporal workflow execute --type Change --task-queue slipway \
-  --input '{
-    "namespace": "team-a",
-    "agentSet": "checkout",
-    "plannerGroup": "planner",
-    "builderGroup": "builder",
-    "repository": "https://git.example.com/team/checkout.git",
-    "baseBranch": "main",
-    "request": "Add a regression test for rounding the cart total."
-  }'
+kubectl --namespace team-a apply -f config/samples/change.yaml
+kubectl --namespace team-a get change cart-rounding --watch
+kubectl --namespace team-a get change cart-rounding -o yaml
 ```
 
-Use an HTTP or HTTPS Git remote. Slipway compares leases within one
-namespace using the lowercase hostname and repository path with the
-terminal `.git` removed. Submit changes that share leases in the same
-namespace using the same repository identity.
+Use an HTTP or HTTPS Git remote. Slipway compares leases within a namespace
+using a lowercase hostname, any nondefault port, and the repository path
+with a trailing slash and terminal `.git` removed. Slipway lowercases the
+path on `github.com` and preserves it on other hosts.
 
-The result lists task branches and the commits that landed, in plan order.
-To exercise the workflow with a real model, use a test repository and set
-the planner's and builders' kagent ModelConfigs to your model provider.
+The Change has 45 minutes to start and finish planning and building. Set
+`spec.timeout` to a positive Go duration string up to `2h` to change the limit.
+When the deadline passes, the controller starts cleanup. Set `spec.cancel`
+to `true` to request cancellation and keep the outcome on the resource.
+By default, Slipway stops unfinished assignments before releasing their leases. Set
+`spec.keepSeatWork` to `true` to let those assignments continue.
+If an assignment needs input or authorization, the Change reports a failure.
+An assignment kept by `spec.keepSeatWork` gives its caller up to five minutes
+to [reply on the Assignment](dispatch.md) before it stops and releases its seat.
+The Change stays in `Stopping` while the controller confirms stops. If a Git
+push has an uncertain outcome, the controller holds the lease through a short
+wait, then checks the base branch before releasing it.
+
+`status.tasks` records task branches and confirmed merged commits in plan
+order. Confirmed commits stay on the base branch after cancellation or
+failure. Read the Change's phase, reason and message for its final outcome.

@@ -1,0 +1,411 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package seat
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakekube "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/kagent"
+	fakekagent "github.com/tflynn3/slipway/internal/kagent/fake"
+)
+
+type seatBench struct {
+	t       *testing.T
+	g       *WithT
+	server  *fakekagent.Server
+	key     client.ObjectKey
+	session string
+	r       *Reconciler
+}
+
+func newSeatBench(t *testing.T) *seatBench {
+	t.Helper()
+	g := NewWithT(t)
+	server, err := fakekagent.Start()
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(server.Stop)
+
+	const namespace = "team"
+	key := client.ObjectKey{Namespace: namespace, Name: "builder"}
+	server.SetAgent(key, "agent-uid", "agent-revision")
+	cfg := kagent.Config{APIURL: server.URL()}
+	sessions, err := kagent.NewClient(cfg)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { g.Expect(sessions.Close()).To(Succeed()) })
+	session, err := sessions.Create(t.Context(), key, "binding-1", key.Name)
+	g.Expect(err).NotTo(HaveOccurred())
+	gateway, err := kagent.NewGateway(cfg)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { g.Expect(gateway.Close()).To(Succeed()) })
+
+	scheme := runtime.NewScheme()
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+	claim := &v1.AgentClaim{
+		Namespace: namespace, Name: key.Name, UID: "claim-1",
+		Status: v1.AgentClaimStatus{
+			Phase: v1.AgentClaimBound, Bindings: 1, Session: &v1.BoundSession{ID: session.ID, Revision: "agent-revision", AgentUID: "agent-uid"},
+		},
+	}
+	kube := fakekube.NewClientBuilder().WithScheme(scheme).WithObjects(claim).
+		WithStatusSubresource(&v1.AgentClaim{}, &v1.Assignment{}, &v1.Change{}).
+		WithInterceptorFuncs(interceptor.Funcs{List: listSeatBench}).
+		Build()
+	return &seatBench{t: t, g: g, server: server, key: key, session: session.ID, r: &Reconciler{Client: kube, Tasks: gateway}}
+}
+
+// The fake client only supports equality field selectors. The API server
+// validates the queue's actual field selector in the manager tests.
+func listSeatBench(ctx context.Context, c client.WithWatch, out client.ObjectList, opts ...client.ListOption) error {
+	queue, ok := out.(*v1.AssignmentList)
+	options := (&client.ListOptions{}).ApplyOptions(opts)
+	if !ok || options.FieldSelector == nil {
+		return c.List(ctx, out, opts...)
+	}
+	if err := c.List(ctx, queue, client.InNamespace(options.Namespace)); err != nil {
+		return err
+	}
+	queue.Items = slices.DeleteFunc(queue.Items, func(work v1.Assignment) bool {
+		return !options.FieldSelector.Matches(fields.Set{claimField: work.Spec.ClaimName, phaseField: string(work.Status.Phase)})
+	})
+	return nil
+}
+
+func (s *seatBench) create(name string, at time.Time, owned bool) *v1.Assignment {
+	s.t.Helper()
+	work := &v1.Assignment{
+		Namespace: s.key.Namespace, Name: name, UID: types.UID(name + "-uid"), CreationTimestamp: metav1.NewTime(at),
+		Spec: v1.AssignmentSpec{ClaimName: s.key.Name, Text: "Run " + name, CancelOnWait: owned},
+	}
+	s.g.Expect(s.r.Create(s.t.Context(), work)).To(Succeed())
+	return work
+}
+
+func (s *seatBench) update(work *v1.Assignment, change func(*v1.Assignment)) {
+	s.t.Helper()
+	s.g.Expect(s.r.Get(s.t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	change(work)
+	s.g.Expect(s.r.Update(s.t.Context(), work)).To(Succeed())
+}
+
+func (s *seatBench) reconcile() error {
+	s.t.Helper()
+	_, err := s.r.Reconcile(s.t.Context(), ctrl.Request{NamespacedName: s.key})
+	return err
+}
+
+func (s *seatBench) retain(work *v1.Assignment) (ctrl.Result, error) {
+	s.t.Helper()
+	retention := &assignmentRetentionReconciler{Reconciler: s.r}
+	return retention.Reconcile(s.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(work)})
+}
+
+func (s *seatBench) phase(work *v1.Assignment, phase v1.AssignmentPhase) {
+	s.t.Helper()
+	for range 25 {
+		s.g.Expect(s.r.Get(s.t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+		if work.Status.Phase == phase {
+			return
+		}
+		s.g.Expect(s.reconcile()).To(Succeed())
+	}
+	s.t.Fatalf("assignment %s stays in phase %s, want %s", work.Name, work.Status.Phase, phase)
+}
+
+func TestDispatchRecoversAnAcceptedSendAcrossControllerRestart(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentSending)
+	b.g.Expect(work.Status.SessionID).To(Equal(b.session))
+	b.server.LoseNextResponses(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	tasks := b.server.Tasks(b.session)
+	b.g.Expect(tasks).To(HaveLen(1))
+
+	// Recreate the reconciler with just its durable API state. The previous
+	// attempt's local call window has passed, while kagent retains its task.
+	b.r = &Reconciler{Client: b.r.Client, Tasks: b.r.Tasks}
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.SendUntil).NotTo(BeNil())
+	b.g.Expect(work.Status.TaskID).To(BeEmpty())
+	work.Status.SendUntil = new(metav1.NewTime(time.Now().Add(-time.Second)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+}
+
+func TestDispatchCancelsAnAcceptedSendWithNoRecordedTask(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), true)
+	b.phase(work, v1.AssignmentSending)
+	b.server.LoseNextResponses(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	b.update(work, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(work, v1.AssignmentCanceled)
+	tasks := b.server.Tasks(b.session)
+	b.g.Expect(tasks).To(HaveLen(1))
+	b.g.Expect(tasks[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
+}
+
+func TestDispatchQueuesWorkAndResumesTheWaitingTask(t *testing.T) {
+	b := newSeatBench(t)
+	now := time.Now()
+	first := b.create("z-first", now.Add(-time.Second), false)
+	second := b.create("a-second", now, false)
+	b.phase(first, v1.AssignmentRunning)
+	b.phase(second, v1.AssignmentPending)
+	taskID := first.Status.TaskID
+	b.server.Settle(taskID, a2a.TaskStateInputRequired, "What name?")
+	b.phase(first, v1.AssignmentInputRequired)
+	b.g.Expect(first.Status.Text).To(Equal("What name?"))
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+
+	b.update(first, func(work *v1.Assignment) { work.Spec.Reply = &v1.AssignmentReply{ID: "one", Text: "Use cart."} })
+	b.phase(first, v1.AssignmentRunning)
+	b.g.Expect(first.Status.TaskID).To(Equal(taskID))
+	b.server.Settle(taskID, a2a.TaskStateInputRequired, "Which package?")
+	b.phase(first, v1.AssignmentInputRequired)
+	b.g.Expect(b.reconcile()).To(Succeed())
+	tasks := b.server.Tasks(b.session)
+	b.g.Expect(tasks).To(HaveLen(1))
+	b.g.Expect(tasks[0].History).To(HaveLen(2), "the same reply is not delivered again")
+
+	b.server.Settle(taskID, a2a.TaskStateCompleted, "Done")
+	b.phase(first, v1.AssignmentSucceeded)
+	b.phase(second, v1.AssignmentRunning)
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(2))
+}
+
+func TestDispatchStopsOwnedWorkWaitingForInput(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), true)
+	b.phase(work, v1.AssignmentRunning)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateInputRequired, "A question")
+	b.phase(work, v1.AssignmentFailed)
+	b.g.Expect(work.Status.Reason).To(Equal("InputRequired"))
+	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+}
+
+func TestDispatchPreservesCompletionWhenAReplyArrivesLate(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateInputRequired, "Need an answer")
+	b.phase(work, v1.AssignmentInputRequired)
+	b.update(work, func(work *v1.Assignment) {
+		work.Spec.Reply = &v1.AssignmentReply{ID: "late", Text: "Use cart."}
+	})
+	b.phase(work, v1.AssignmentSending)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateCompleted, "Finished before the reply")
+
+	b.phase(work, v1.AssignmentSucceeded)
+	b.g.Expect(work.Status.Text).To(Equal("Finished before the reply"))
+	b.g.Expect(work.Status.FinishedAt).NotTo(BeNil())
+	b.g.Expect(b.server.Tasks(b.session)[0].History).To(HaveLen(1))
+}
+
+func TestDispatchReleasesSeatAfterInputTimeout(t *testing.T) {
+	b := newSeatBench(t)
+	now := time.Now()
+	work := b.create("first", now, false)
+	b.update(work, func(work *v1.Assignment) { work.Spec.InputTimeoutSeconds = new(int32(300)) })
+	next := b.create("next", now.Add(time.Second), false)
+	b.phase(work, v1.AssignmentRunning)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateAuthRequired, "Need authorization")
+	b.phase(work, v1.AssignmentAuthRequired)
+	b.g.Expect(work.Status.InputDeadline).NotTo(BeNil())
+	b.g.Expect(time.Until(work.Status.InputDeadline.Time)).To(BeNumerically("~", 5*time.Minute, 2*time.Second))
+	work.Status.InputDeadline = new(metav1.NewTime(time.Now().Add(-time.Second)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+
+	b.phase(work, v1.AssignmentFailed)
+	b.g.Expect(work.Status.Reason).To(Equal(stopInputDeadline))
+	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+	b.phase(next, v1.AssignmentRunning)
+}
+
+func TestDispatchKeepsReplyWhenItsResponseIsLost(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.update(work, func(work *v1.Assignment) { work.Spec.InputTimeoutSeconds = new(int32(300)) })
+	b.phase(work, v1.AssignmentRunning)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateInputRequired, "Need an answer")
+	b.phase(work, v1.AssignmentInputRequired)
+	b.update(work, func(work *v1.Assignment) {
+		work.Spec.Reply = &v1.AssignmentReply{ID: "answer", Text: "Use cart."}
+	})
+	b.phase(work, v1.AssignmentSending)
+	b.g.Expect(work.Status.InputDeadline).To(BeNil(), "the caller met the input deadline")
+	b.server.LoseNextResponses(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	work.Status.SendUntil = new(metav1.NewTime(time.Now().Add(-time.Second)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(b.server.Tasks(b.session)[0].History).To(HaveLen(2), "the reply is accepted once")
+}
+
+func TestDispatchPreservesLargeJSONTextResult(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+	jsonText := `{"value":"` + strings.Repeat("x", maxResultText) + `"}`
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateCompleted, jsonText)
+	b.phase(work, v1.AssignmentSucceeded)
+	b.g.Expect(work.Status.Text).To(HaveLen(maxResultText))
+	b.g.Expect(work.Status.Data).To(Equal(jsonText))
+}
+
+func TestDispatchDeletesAnAssignmentAfterStoppingItsTask(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(b.r.Delete(t.Context(), work)).To(Succeed())
+	b.phase(work, v1.AssignmentCanceled)
+	_, err := b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	err = b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)
+	b.g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+}
+
+func TestDispatchKeepsQueuedWorkAcrossSeatDeletion(t *testing.T) {
+	b := newSeatBench(t)
+	claim := &v1.AgentClaim{}
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	claim.Finalizers = []string{v1.AgentClaimFinalizer}
+	b.g.Expect(b.r.Update(t.Context(), claim)).To(Succeed())
+	b.g.Expect(b.r.Delete(t.Context(), claim)).To(Succeed())
+
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentPending)
+	b.g.Expect(b.reconcile()).To(Succeed())
+	b.phase(work, v1.AssignmentPending)
+
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	controllerutil.RemoveFinalizer(claim, v1.AgentClaimFinalizer)
+	b.g.Expect(b.r.Update(t.Context(), claim)).To(Succeed())
+	b.g.Expect(b.reconcile()).To(Succeed())
+	b.phase(work, v1.AssignmentPending)
+	b.g.Expect(b.server.Tasks(b.session)).To(BeEmpty())
+
+	replacement := &v1.AgentClaim{Namespace: b.key.Namespace, Name: b.key.Name, UID: "replacement", Status: claim.Status}
+	b.g.Expect(b.r.Create(t.Context(), replacement)).To(Succeed())
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(work.Status.ClaimUID).To(Equal(string(replacement.UID)))
+}
+
+func TestRetentionProtectsResultsNeededByAnActiveChange(t *testing.T) {
+	b := newSeatBench(t)
+	change := &v1.Change{Namespace: b.key.Namespace, Name: "change", UID: "change-uid", Status: v1.ChangeStatus{Phase: v1.ChangePlanning}}
+	b.g.Expect(b.r.Create(t.Context(), change)).To(Succeed())
+	work := b.create("first", time.Now(), false)
+	b.update(work, func(work *v1.Assignment) {
+		work.Annotations = map[string]string{v1.ChangeNameAnnotation: change.Name, v1.ChangeUIDAnnotation: string(change.UID)}
+	})
+	b.phase(work, v1.AssignmentRunning)
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateCompleted, "Done")
+	b.phase(work, v1.AssignmentSucceeded)
+
+	_, err := b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Finalizers).NotTo(ContainElement(v1.AssignmentFinalizer))
+	work.Status.FinishedAt = new(metav1.NewTime(time.Now().Add(-assignmentRetention - time.Minute)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+
+	next, err := b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	b.g.Expect(next.RequeueAfter).To(BeNumerically(">", 0))
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	change.Status.Phase = v1.ChangeSucceeded
+	b.g.Expect(b.r.Status().Update(t.Context(), change)).To(Succeed())
+
+	_, err = b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	err = b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)
+	b.g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+}
+
+func TestDispatchCancelsQueuedWorkWithoutStartingATask(t *testing.T) {
+	b := newSeatBench(t)
+	now := time.Now()
+	first := b.create("first", now, false)
+	second := b.create("second", now.Add(time.Second), false)
+	b.phase(first, v1.AssignmentRunning)
+	b.update(second, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(second, v1.AssignmentCanceled)
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateWorking))
+}
+
+func TestDispatchDoesNotStartWorkDuringReplacement(t *testing.T) {
+	b := newSeatBench(t)
+	claim := &v1.AgentClaim{}
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	claim.Status.Replacing = true
+	b.g.Expect(b.r.Status().Update(t.Context(), claim)).To(Succeed())
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentPending)
+	b.g.Expect(b.reconcile()).To(Succeed())
+	b.g.Expect(b.server.Tasks(b.session)).To(BeEmpty())
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+
+	claim.Status.Replacing = false
+	b.g.Expect(b.r.Status().Update(t.Context(), claim)).To(Succeed())
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+}
+
+func TestDispatchLeavesAnUnconfirmedStopReserved(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+	b.update(work, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(work, v1.AssignmentStopping)
+	b.server.FailNext(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.Reason).To(Equal("StopUnconfirmed"))
+	b.g.Expect(work.Status.Phase.Terminal()).To(BeFalse())
+	claim := &v1.AgentClaim{}
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	b.g.Expect(claim.Status.ActiveAssignment).NotTo(BeNil())
+	b.phase(work, v1.AssignmentCanceled)
+}

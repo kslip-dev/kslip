@@ -73,6 +73,8 @@ func TestSendStartsATask(t *testing.T) {
 
 	read, err := gateway.Get(ctx, session, sent.ID)
 	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(read.Messages).To(BeEmpty(), "status polling does not need message history")
+	sent.Messages = nil
 	g.Expect(read).To(Equal(sent))
 }
 
@@ -207,28 +209,29 @@ func TestSendWhileATaskWaitsForAnAnswer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 }
 
-func TestWaitingReturnsTheTaskThatWaitsForAnAnswer(t *testing.T) {
+func TestActiveReturnsTheUnfinishedTask(t *testing.T) {
 	for _, state := range []a2a.TaskState{a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired} {
 		t.Run(string(state), func(t *testing.T) {
 			g := NewWithT(t)
 			ctx := context.Background()
 			server, gateway, session := seat(t, nil)
 
-			none, err := gateway.Waiting(ctx, session)
+			none, err := gateway.Active(ctx, session)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(none).To(BeNil())
 
 			done, err := gateway.Send(ctx, session, Message{ID: "message-1", Text: "Add a total to the cart."})
 			g.Expect(err).NotTo(HaveOccurred())
-			working, err := gateway.Waiting(ctx, session)
+			working, err := gateway.Active(ctx, session)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(working).To(BeNil(), "a task the agent works on waits for no one")
+			g.Expect(working).NotTo(BeNil())
+			g.Expect(working.ID).To(Equal(done.ID))
 			server.Settle(done.ID, a2a.TaskStateCompleted, "The cart shows a total.")
 
 			asked, err := gateway.Send(ctx, session, Message{ID: "message-2", Text: "Rename the package."})
 			g.Expect(err).NotTo(HaveOccurred())
 			server.Settle(asked.ID, state, "Rename it to what?")
-			waiting, err := gateway.Waiting(ctx, session)
+			waiting, err := gateway.Active(ctx, session)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(waiting).NotTo(BeNil())
 			g.Expect(waiting.ID).To(Equal(asked.ID))
@@ -311,7 +314,7 @@ func TestTasksOfAMissingSession(t *testing.T) {
 	g.Expect(err).To(MatchError(ErrNotFound))
 	_, err = gateway.Cancel(ctx, session, sent.ID)
 	g.Expect(err).To(MatchError(ErrNotFound))
-	_, err = gateway.Waiting(ctx, session)
+	_, err = gateway.Active(ctx, session)
 	g.Expect(err).To(MatchError(ErrNotFound))
 }
 

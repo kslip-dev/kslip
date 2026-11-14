@@ -1,0 +1,11 @@
+apiVersion: slipway.dev/v1alpha1
+kind: Change
+metadata:
+  name: cart-rounding
+spec:
+  agentSet: checkout
+  plannerGroup: planner
+  builderGroup: builder
+  repository: https://git.example.com/team/checkout.git
+  baseBranch: main
+  request: Add a regression test for rounding the cart total.

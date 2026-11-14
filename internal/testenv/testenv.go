@@ -15,31 +15,23 @@ limitations under the License.
 */
 
 // Package testenv starts what integration tests run against: a Kubernetes API
-// server and etcd with the Slipway CRDs and the kagent CRDs installed, and a
-// Temporal development server.
+// server and etcd with the Slipway and kagent CRDs installed.
 package testenv
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 
-	"go.temporal.io/sdk/testsuite"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-const (
-	// kagentCRDsEnv names the directory holding the kagent CRDs, which
-	// `make test` generates from the kagent version in go.mod.
-	kagentCRDsEnv = "KAGENT_CRDS"
-	// temporalCLIEnv names the Temporal CLI, which `make test` installs.
-	temporalCLIEnv = "TEMPORAL_CLI"
-)
+// kagentCRDsEnv names the directory holding the kagent CRDs, which
+// `make test` generates from the kagent version in go.mod.
+const kagentCRDsEnv = "KAGENT_CRDS"
 
 // Root returns the root directory of the repository.
 func Root() string {
@@ -66,24 +58,4 @@ func Start() (*rest.Config, func() error, error) {
 		return nil, nil, fmt.Errorf("start test control plane (run tests through `make test`): %w", err)
 	}
 	return cfg, env.Stop, nil
-}
-
-// StartTemporal runs a Temporal development server, which keeps its state in
-// memory, and returns its address and a function that stops it. Workflows
-// run in its namespace "default".
-func StartTemporal(ctx context.Context) (string, func() error, error) {
-	cli := os.Getenv(temporalCLIEnv)
-	if cli == "" {
-		return "", nil, errors.New(temporalCLIEnv + " is not set; run tests through `make test`")
-	}
-	server, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{
-		ExistingPath: cli,
-		LogLevel:     "error",
-		Stdout:       io.Discard,
-		Stderr:       os.Stderr,
-	})
-	if err != nil {
-		return "", nil, fmt.Errorf("start Temporal development server (run tests through `make test`): %w", err)
-	}
-	return server.FrontendHostPort(), server.Stop, nil
 }

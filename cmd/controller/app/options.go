@@ -17,7 +17,10 @@ limitations under the License.
 package app
 
 import (
+	"errors"
 	"flag"
+	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/tflynn3/slipway/internal/kagent"
@@ -51,6 +54,16 @@ type Options struct {
 	// again.
 	SessionResyncPeriod time.Duration
 
+	// CallbackBindAddress is the listener for kagent task notifications.
+	CallbackBindAddress string
+	// CallbackURL is the scheme and authority kagent uses for the listener.
+	// When empty, task state is read on a timer.
+	CallbackURL string
+	// CallbackKeysURL locates the signing keys for notifications.
+	CallbackKeysURL string
+	// CallbackIssuer is the expected issuer of signed notifications.
+	CallbackIssuer string
+
 	// skipNameValidation lets one process build several managers, which tests
 	// do and the binary does not.
 	skipNameValidation bool
@@ -63,6 +76,7 @@ func NewOptions() Options {
 		MetricsSecure:          true,
 		HealthProbeBindAddress: ":8081",
 		SessionResyncPeriod:    time.Minute,
+		CallbackBindAddress:    ":8080",
 	}
 }
 
@@ -86,4 +100,42 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 	o.Kagent.AddFlags(fs)
 	fs.DurationVar(&o.SessionResyncPeriod, "session-resync-period", o.SessionResyncPeriod,
 		"How often the Session of each AgentClaim is read again.")
+	fs.StringVar(&o.CallbackBindAddress, "callback-bind-address", o.CallbackBindAddress,
+		"The address the receiver of kagent task notifications binds to.")
+	fs.StringVar(&o.CallbackURL, "callback-url", o.CallbackURL,
+		"The scheme and authority at which kagent reaches the notification receiver.")
+	fs.StringVar(&o.CallbackKeysURL, "callback-jwks-url", o.CallbackKeysURL,
+		"The URL where kagent publishes the keys it signs notifications with.")
+	fs.StringVar(&o.CallbackIssuer, "callback-issuer", o.CallbackIssuer,
+		"The issuer a signed notification names. When empty, any issuer is accepted.")
+}
+
+func (o Options) validateCallbacks() error {
+	if o.CallbackIssuer != "" && o.CallbackKeysURL == "" {
+		return errors.New("callback-issuer requires callback-jwks-url")
+	}
+	if o.CallbackURL != "" {
+		base, err := callbackURL(o.CallbackURL)
+		if err != nil || (base.Path != "" && base.Path != "/") {
+			return errors.New("callback-url requires an HTTP or HTTPS scheme and authority")
+		}
+		if o.CallbackBindAddress == "" {
+			return errors.New("callback-url requires a callback-bind-address")
+		}
+	}
+	if o.CallbackKeysURL != "" {
+		if _, err := callbackURL(o.CallbackKeysURL); err != nil {
+			return fmt.Errorf("callback-jwks-url requires an HTTP or HTTPS URL: %w", err)
+		}
+	}
+	return nil
+}
+
+func callbackURL(value string) (*url.URL, error) {
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return nil, errors.New("expected an HTTP or HTTPS URL without credentials, query or fragment")
+	}
+	return parsed, nil
 }

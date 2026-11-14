@@ -43,6 +43,7 @@ builder   builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
 |---|---|
 | `phase` | `Bound` while the claim has a Session that accepts work, `Pending` otherwise. |
 | `session.id` | The bound Session. It is also the A2A context ID of the seat's conversation. |
+| `activeAssignment` | The admitted Assignment and the Session it reserves. |
 | `session.revision` | The Agent revision the Session pins. |
 | `session.agentUID` | The UID the Agent had when the Session was requested. |
 | `bindings` | How many Sessions the claim has requested. |
@@ -70,7 +71,7 @@ revision.
 |---|---|---|
 | `RevisionCurrent` | `True` | The Session pins the latest successful revision. |
 | `RevisionPinned` | `False` | The Session pins another revision, and `rebindPolicy: OnLoss` keeps it there. |
-| `RebindWaitingForIdle` | `False` | The Session pins another revision and is replaced once its active turn ends. |
+| `RebindWaitingForIdle` | `False` | The Session pins another revision and is replaced once its active turn and any admitted Assignment end. |
 | `Unbound` | `Unknown` | The claim has no Session to compare. |
 | `AgentNotFound`, `AgentNotReady` | `Unknown` | The Agent does not exist or reports no successful revision. |
 
@@ -110,9 +111,9 @@ kagent keeps a Session on the revision it was created with. Editing an Agent
 therefore changes nothing for a bound seat until the seat rebinds.
 
 - `Always` rebinds the seat to the latest revision. Slipway waits until the
-  Session has no active turn, so work in flight finishes on the revision it
-  started on. A task that is waiting for input does not count as active and is
-  canceled by the rebind.
+  Session has no active turn or admitted [Assignment](dispatch.md). An
+  admitted Assignment keeps its Session while waiting for a reply. Queued
+  Assignments use the Session that is bound when they are admitted.
 - `OnLoss` leaves the seat on its revision. `RevisionCurrent` reports the
   difference. A replacement for a lost Session uses the latest revision.
 

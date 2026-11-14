@@ -1,33 +1,40 @@
 # Seat dispatch
 
-The Slipway worker runs on Temporal and sends work to the kagent Session
-bound to an [AgentClaim](agentclaim.md). Each seat has an inbox. The inbox
-takes work in arrival order and sends one task at a time. It reads the
-claim's current binding when sending new work.
+An `Assignment` queues a turn for a Session bound to an
+[AgentClaim](agentclaim.md). Create it in the same namespace as the claim.
+The controller admits one assignment at a time per seat and pins admitted
+work to the Session it starts on. It queues assignments by creation time
+and uses the resource name to break ties. Queued assignments can wait for
+a replacement claim with the same name.
 
-## Assign work
-
-Run the `Assign` workflow on the `slipway` task queue. Point the Temporal
-CLI at the same server and namespace as the worker:
+Use the [sample Assignment](../../config/samples/assignment.yaml) to run the checkout tests.
 
 ```sh
-temporal workflow execute --type Assign --task-queue slipway \
-  --input '{"seat":{"namespace":"team-a","claim":"checkout-builder-0"},"text":"Run the checkout tests."}'
+kubectl --namespace team-a apply -f config/samples/assignment.yaml
+kubectl --namespace team-a get assignment checkout-tests --watch
+kubectl --namespace team-a get assignment checkout-tests -o yaml
 ```
 
-The result includes the kagent Session ID and task ID when the assignment
-reaches kagent. It reports the task state and the agent's text when available.
-Structured results are returned in the `data` field.
-A `failure` field describes a dispatch failure, such as a claim that does
-not exist or a task that disappears.
+The status reports the phase, the kagent Session and task IDs, and the text
+or structured result when available. A JSON answer that exceeds the text
+preview can appear in the structured result. A missed kagent notification is
+recovered by reading task state on a timer. [Enable callbacks](../install.md#enable-kagent-callbacks)
+for faster task updates.
 
-When the task state is `input-required`, the inbox holds the seat for an
-answer for up to 30 minutes. Run `Assign` with the same seat, the returned
-`taskID`, and the answer in `text` to continue that task.
+When the phase is `InputRequired` or `AuthRequired`, set `spec.reply` to
+an object with a fresh `id` and the answer in `text`. The controller sends
+the answer to the same task in the same Session.
 
-## Task updates
+The assignment deadline includes time queued, running, and waiting for a
+reply. Set `spec.deadlineSeconds` to change the default of 1,800 seconds.
+Set `spec.inputTimeoutSeconds` to limit each wait for input or
+authorization. Zero uses the overall deadline.
+Set `spec.cancel` to `true` to cancel work and keep its outcome on the resource.
+The controller stops admitted work before allowing the seat to take more.
+While kagent cannot confirm a stop, the assignment stays in `Stopping` and
+holds the seat.
+Set `spec.cancelOnWait` when the caller cannot answer a task that needs input
+or authorization.
 
-The worker reads the task from kagent to determine its state. By default it
-polls. With [callbacks enabled](../install.md#enable-seat-dispatch), a kagent
-notification wakes the inbox to read the task. The inbox still polls when a
-notification does not arrive.
+The controller expires finished assignments after 24 hours. A Change can
+hold its assignment results past that period while it is still running.

@@ -139,6 +139,16 @@ type BoundSession struct {
 	AgentUID string `json:"agentUID,omitempty"`
 }
 
+// SeatAssignment identifies the work that reserves a claim's Session.
+type SeatAssignment struct {
+	// Name is the Assignment in the claim's namespace.
+	Name string `json:"name"`
+	// UID distinguishes the Assignment from any replacement with the same name.
+	UID string `json:"uid"`
+	// SessionID is the binding the seat reserved for this work.
+	SessionID string `json:"sessionID"`
+}
+
 // AgentClaimStatus reports the binding of an AgentClaim.
 type AgentClaimStatus struct {
 	// ObservedGeneration is the generation of the claim this status describes.
@@ -161,6 +171,16 @@ type AgentClaimStatus struct {
 	// unset while that request is unconfirmed.
 	// +optional
 	Session *BoundSession `json:"session,omitempty"`
+
+	// ActiveAssignment reserves one Session for admitted work through task
+	// completion or cancellation. Queued work does not reserve a Session.
+	// +optional
+	ActiveAssignment *SeatAssignment `json:"activeAssignment,omitempty"`
+
+	// Replacing is true while the controller is deleting an outdated Session.
+	// The seat waits to admit work until replacement is resolved.
+	// +optional
+	Replacing bool `json:"replacing,omitempty"`
 
 	// Conditions report the state of the binding. Bound is True while the
 	// claim has a Session that accepts work. RevisionCurrent is True while

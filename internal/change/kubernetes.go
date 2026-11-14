@@ -19,25 +19,61 @@ package change
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"time"
 
-	"go.temporal.io/sdk/temporal"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/seat"
 )
 
+var (
+	errNoBoundSeats     = errors.New("no bound seats")
+	errGroupMissing     = errors.New("claim group missing")
+	errLeaseUnavailable = errors.New("lease unavailable")
+)
+
+// Seats identifies the planner and builders resolved from an AgentSet.
+type Seats struct {
+	Planner  string
+	Builders []string
+}
+
+// LeaseKey identifies one PathLease and its holder.
+type LeaseKey struct {
+	Namespace string
+	Name      string
+	Holder    string
+	UID       types.UID
+}
+
+// LeaseRequest describes the PathLease that one task needs.
+type LeaseRequest struct {
+	Key         LeaseKey
+	Repository  string
+	Task        slipwayv1alpha1.ChangeTask
+	Annotations map[string]string
+}
+
+// LeaseStatus describes the conditions last observed for scheduling.
+type LeaseStatus struct {
+	Held       bool
+	MergeReady bool
+}
+
 const (
-	leaseDuration = time.Minute
-	// Leave more time on the lease than the Git push can use.
-	mergeLeaseWindow = pushTimeout + 5*time.Second
+	leaseDurationSeconds = int32(5 * time.Minute / time.Second)
+	// Start renewing early enough for the controller to retry through an outage.
+	leaseRenewWindow = 4 * time.Minute
+	// Leave enough time for the Git push and its settlement window.
+	mergeLeaseWindow = 2*pushTimeout + 5*time.Second
 )
 
 // Kubernetes resolves seats and holds the leases used by a Change.
@@ -48,8 +84,9 @@ type Kubernetes struct {
 }
 
 // ResolveSeats finds the planner and available builders owned by the AgentSet.
-func (k *Kubernetes) ResolveSeats(ctx context.Context, input Input) (Seats, error) {
-	key := client.ObjectKey{Namespace: input.Namespace, Name: input.AgentSet}
+func (k *Kubernetes) ResolveSeats(ctx context.Context, change *slipwayv1alpha1.Change) (Seats, error) {
+	input := change.Spec
+	key := client.ObjectKey{Namespace: change.Namespace, Name: input.AgentSet}
 	set := &slipwayv1alpha1.AgentSet{}
 	if err := k.Client.Get(ctx, key, set); err != nil {
 		return Seats{}, err
@@ -70,7 +107,7 @@ func (k *Kubernetes) ResolveSeats(ctx context.Context, input Input) (Seats, erro
 	plannerSeats := boundSeats(set, planners, claims.Items)
 	builderSeats := boundSeats(set, builders, claims.Items)
 	if len(plannerSeats) == 0 || len(builderSeats) == 0 {
-		return Seats{}, fmt.Errorf("AgentSet %s needs a bound seat in each of %q and %q", key, planners.Name, builders.Name)
+		return Seats{}, fmt.Errorf("%w: AgentSet %s needs a bound seat in each of %q and %q", errNoBoundSeats, key, planners.Name, builders.Name)
 	}
 	return Seats{Planner: plannerSeats[0], Builders: builderSeats}, nil
 }
@@ -82,17 +119,17 @@ func groupOf(set *slipwayv1alpha1.AgentSet, name string) (slipwayv1alpha1.ClaimG
 		}
 	}
 	err := fmt.Errorf("AgentSet %s/%s has no group %q", set.Namespace, set.Name, name)
-	return slipwayv1alpha1.ClaimGroup{}, temporal.NewNonRetryableApplicationError(err.Error(), "ChangeGroupMissing", nil)
+	return slipwayv1alpha1.ClaimGroup{}, fmt.Errorf("%w: %v", errGroupMissing, err)
 }
 
-func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim) []seat.Seat {
+func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup, claims []slipwayv1alpha1.AgentClaim) []string {
 	replicas := 1
 	if group.Replicas != nil {
 		replicas = int(*group.Replicas)
 	}
 	type indexedSeat struct {
 		index int
-		seat  seat.Seat
+		seat  string
 	}
 	var found []indexedSeat
 	for i := range claims {
@@ -107,10 +144,10 @@ func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup,
 		if err != nil || index < 0 || index >= replicas {
 			continue
 		}
-		found = append(found, indexedSeat{index: index, seat: seat.Seat{Namespace: claim.Namespace, Claim: claim.Name}})
+		found = append(found, indexedSeat{index: index, seat: claim.Name})
 	}
 	slices.SortFunc(found, func(a, b indexedSeat) int { return cmp.Compare(a.index, b.index) })
-	seats := make([]seat.Seat, len(found))
+	seats := make([]string, len(found))
 	for i, match := range found {
 		seats[i] = match.seat
 	}
@@ -122,15 +159,17 @@ func boundSeats(set *slipwayv1alpha1.AgentSet, group slipwayv1alpha1.ClaimGroup,
 func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 	key := req.Key
 	lease := &slipwayv1alpha1.PathLease{
-		Namespace: key.Namespace,
-		Name:      key.Name,
+		Namespace:   key.Namespace,
+		Name:        key.Name,
+		Annotations: req.Annotations,
 		Spec: slipwayv1alpha1.PathLeaseSpec{
 			Repository:           req.Repository,
 			Writes:               req.Task.Writes,
 			Reads:                req.Task.Reads,
 			Mode:                 slipwayv1alpha1.PathLeaseOrdered,
 			Holder:               key.Holder,
-			LeaseDurationSeconds: int32(leaseDuration / time.Second),
+			LeaseDurationSeconds: leaseDurationSeconds,
+			RenewTime:            new(metav1.NewMicroTime(time.Now())),
 		},
 	}
 	err := k.Client.Create(ctx, lease)
@@ -145,8 +184,6 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 			return leaseError(key, "has a different specification")
 		}
 		return nil
-	case apierrors.IsInvalid(err):
-		return temporal.NewNonRetryableApplicationError("create PathLease", "ChangeInvalidLease", err)
 	default:
 		return err
 	}
@@ -158,21 +195,25 @@ func (k *Kubernetes) RenewLease(ctx context.Context, key LeaseKey) (LeaseStatus,
 	if err != nil {
 		return LeaseStatus{}, err
 	}
+	status := LeaseStatus{
+		Held:       lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation,
+		MergeReady: mergeReady(lease),
+	}
 	now := time.Now()
-	// Space updates so the controller can reconcile the generation it reads.
-	if lease.ExpiresAt().Sub(now) <= leaseDuration/2 {
+	if lease.ExpiresAt().Sub(now) <= leaseRenewWindow || lease.Spec.LeaseDurationSeconds < leaseDurationSeconds {
+		lease.Spec.LeaseDurationSeconds = max(lease.Spec.LeaseDurationSeconds, leaseDurationSeconds)
 		lease.Spec.RenewTime = new(metav1.NewMicroTime(now))
 		if err := k.Client.Update(ctx, lease); err != nil {
 			return LeaseStatus{}, err
 		}
+		// The renewal advances the generation. Defer merge work until the
+		// lease controller publishes current authorization.
+		status.MergeReady = false
 	}
-	return LeaseStatus{
-		Held:       lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld,
-		MergeReady: mergeReady(lease),
-	}, nil
+	return status, nil
 }
 
-// VerifyMergeLease checks the lease again immediately before the Git activity
+// VerifyMergeLease checks the lease again immediately before the Git operation
 // updates the base ref.
 func (k *Kubernetes) VerifyMergeLease(ctx context.Context, key LeaseKey) error {
 	lease, err := k.liveLease(ctx, key)
@@ -191,17 +232,6 @@ func (k *Kubernetes) VerifyMergeLease(ctx context.Context, key LeaseKey) error {
 func mergeReady(lease *slipwayv1alpha1.PathLease) bool {
 	return lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation &&
 		meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)
-}
-
-// ReleaseLease deletes the owned lease even if it has expired. Preconditions
-// prevent deletion of a replacement when cleanup runs concurrently.
-func (k *Kubernetes) ReleaseLease(ctx context.Context, key LeaseKey) error {
-	lease, err := k.ownedLease(ctx, key)
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	err = k.Client.Delete(ctx, lease, client.Preconditions{UID: &lease.UID, ResourceVersion: &lease.ResourceVersion})
-	return client.IgnoreNotFound(err)
 }
 
 func (k *Kubernetes) liveLease(ctx context.Context, key LeaseKey) (*slipwayv1alpha1.PathLease, error) {
@@ -224,13 +254,12 @@ func (k *Kubernetes) ownedLease(ctx context.Context, key LeaseKey) (*slipwayv1al
 	if err := k.Client.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name}, lease); err != nil {
 		return nil, err
 	}
-	if lease.Spec.Holder != key.Holder {
+	if lease.Spec.Holder != key.Holder || key.UID != "" && lease.UID != key.UID {
 		return nil, leaseError(key, "has a different holder")
 	}
 	return lease, nil
 }
 
 func leaseError(key LeaseKey, reason string) error {
-	err := fmt.Sprintf("PathLease %s/%s %s", key.Namespace, key.Name, reason)
-	return temporal.NewNonRetryableApplicationError(err, "ChangeLeaseUnavailable", nil)
+	return fmt.Errorf("%w: PathLease %s/%s %s", errLeaseUnavailable, key.Namespace, key.Name, reason)
 }

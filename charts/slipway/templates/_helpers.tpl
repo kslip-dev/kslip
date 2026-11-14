@@ -42,32 +42,22 @@ app.kubernetes.io/component: controller
 {{- end }}
 
 {{/*
-The worker Deployment and callback Service share a name. Leave room for the
-suffix within the Service's 63-character name limit.
+Leave room for the callback suffix within the Service's name limit.
 */}}
-{{- define "slipway.worker.name" -}}
-{{- printf "%s-worker" (include "slipway.fullname" . | trunc 56 | trimSuffix "-") }}
+{{- define "slipway.callback.name" -}}
+{{- printf "%s-callback" (include "slipway.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
 
 {{/*
-Labels selecting the worker Pods.
-*/}}
-{{- define "slipway.worker.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "slipway.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/component: worker
-{{- end }}
-
-{{/*
-Name of the ServiceAccount the workloads run as.
+Name of the ServiceAccount the controller runs as.
 */}}
 {{- define "slipway.serviceAccountName" -}}
 {{- default (include "slipway.fullname" .) .Values.serviceAccount.name }}
 {{- end }}
 
 {{/*
-The controller and worker present the same identity to kagent because kagent
-accepts work for a Session from the identity that created it.
+The controller presents one identity because kagent accepts work for a
+Session from the identity that created it.
 */}}
 {{- define "slipway.kagent.args" -}}
 - --kagent-api-url={{ required "kagent.apiURL is required" .Values.kagent.apiURL }}

@@ -22,6 +22,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
+	"time"
 
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,14 +32,17 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/controller"
 	"github.com/tflynn3/slipway/internal/kagent"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
 // LeaderElectionID names the Lease replicas compete for.
@@ -54,14 +59,31 @@ func NewScheme() *runtime.Scheme {
 
 // NewManager builds a controller manager for the cluster cfg points at, with
 // every Slipway reconciler registered. The caller starts it.
-func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
+func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error) {
 	if opts.SessionResyncPeriod <= 0 {
 		return nil, errors.New("session resync period must be positive")
+	}
+	if err := opts.validateCallbacks(); err != nil {
+		return nil, err
 	}
 	sessions, err := kagent.NewClient(opts.Kagent)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, sessions.Close())
+		}
+	}()
+	gateway, err := kagent.NewGateway(opts.Kagent)
+	if err != nil {
+		return nil, fmt.Errorf("create kagent task gateway: %w", err)
+	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, gateway.Close())
+		}
+	}()
 
 	var tlsOpts []func(*tls.Config)
 	if !opts.EnableHTTP2 {
@@ -90,6 +112,7 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 		LeaderElection:          opts.LeaderElect,
 		LeaderElectionID:        LeaderElectionID,
 		LeaderElectionNamespace: opts.LeaderElectionNamespace,
+		GracefulShutdownTimeout: new(30 * time.Second),
 		// The process exits as soon as the manager stops, so the leader can
 		// give up its Lease on shutdown and let a successor take over at once.
 		LeaderElectionReleaseOnCancel: true,
@@ -98,17 +121,8 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 		},
 	})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("create manager: %w", err), sessions.Close())
+		return nil, fmt.Errorf("create manager: %w", err)
 	}
-	// The kagent connection lives as long as the manager runs.
-	closeSessions := manager.RunnableFunc(func(ctx context.Context) error {
-		<-ctx.Done()
-		return sessions.Close()
-	})
-	if err := mgr.Add(closeSessions); err != nil {
-		return nil, errors.Join(fmt.Errorf("register kagent connection: %w", err), sessions.Close())
-	}
-
 	claims := &controller.AgentClaimReconciler{
 		Client:       mgr.GetClient(),
 		Sessions:     sessions,
@@ -139,5 +153,73 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("add readiness check: %w", err)
 	}
-	return mgr, nil
+	if err := addWorkControllers(mgr, opts, gateway); err != nil {
+		return nil, err
+	}
+	return &controllerManager{Manager: mgr, sessions: sessions, gateway: gateway}, nil
+}
+
+type controllerManager struct {
+	ctrl.Manager
+	sessions *kagent.Client
+	gateway  *kagent.Gateway
+}
+
+func (m *controllerManager) Start(ctx context.Context) error {
+	// Keep connections available while the reconcilers drain.
+	err := m.Manager.Start(ctx)
+	return errors.Join(err, m.gateway.Close(), m.sessions.Close())
+}
+
+func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway) error {
+	var notices chan event.GenericEvent
+	if opts.CallbackURL != "" {
+		notices = make(chan event.GenericEvent, 256)
+	}
+	assignments := &seat.Reconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway,
+		CallbackBaseURL: opts.CallbackURL, Notices: notices,
+	}
+	if err := assignments.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register Assignment reconciler: %w", err)
+	}
+	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	if err := changes.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register Change reconciler: %w", err)
+	}
+	if notices != nil {
+		return addNotifications(mgr, opts, notices)
+	}
+	return nil
+}
+
+func addNotifications(mgr ctrl.Manager, opts Options, notices chan<- event.GenericEvent) error {
+	receiver := &seat.Receiver{BaseURL: opts.CallbackURL, Notices: notices}
+	if opts.CallbackKeysURL != "" {
+		receiver.Verifier = &seat.Verifier{
+			KeysURL: opts.CallbackKeysURL, Issuer: opts.CallbackIssuer, Client: &http.Client{Timeout: 10 * time.Second},
+		}
+	}
+	server := &manager.Server{
+		Name: "notifications", ShutdownTimeout: new(10 * time.Second),
+		Server: &http.Server{
+			Addr: opts.CallbackBindAddress, Handler: activeHandler(mgr.Elected(), receiver), ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
+		},
+	}
+	if err := mgr.Add(server); err != nil {
+		return fmt.Errorf("register notification server: %w", err)
+	}
+	return nil
+}
+
+func activeHandler(elected <-chan struct{}, handler http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, request *http.Request) {
+		select {
+		case <-elected:
+			handler.ServeHTTP(w, request)
+		default:
+			http.Error(w, "notification receiver is on standby", http.StatusServiceUnavailable)
+		}
+	}
 }
