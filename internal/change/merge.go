@@ -27,7 +27,7 @@ import (
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
-var errGitBusy = errors.New("another Change is using Git")
+var errGitBusy = errors.New("another operation is using Git")
 
 func (run changeRun) mergeInput(task *v1.ChangeTaskStatus) MergeInput {
 	return MergeInput{
@@ -43,10 +43,11 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 	if task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 		return false, nil
 	}
-	if !run.gitSlot.TryLock() {
+	lock := run.gitLock()
+	if !lock.TryLock() {
 		return false, errGitBusy
 	}
-	defer run.gitSlot.Unlock()
+	defer lock.Unlock()
 
 	if task.MergeCommit != "" {
 		landed, err := run.mergeLanded(ctx, task)
@@ -74,7 +75,7 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 			task.MergeCommit = commit
 			// A server can finish applying a push after the client disconnects.
 			// Persist a short wait beyond the push deadline for recovery.
-			task.MergeUntil = new(metav1.NewMicroTime(deadline.Add(pushTimeout)))
+			task.MergeUntil = new(metav1.NewMicroTime(deadline.Add(PushSettleTime)))
 			// The client replaces the object with the server response. Keep
 			// the task pointer live for the outcome of this push.
 			intent := run.change.DeepCopy()
@@ -90,7 +91,7 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 	if err != nil && result.PushStarted {
 		// A failed HTTP response can come back before the remote updates its
 		// ref. Let it settle before treating an absent commit as final.
-		task.MergeUntil = new(metav1.NewMicroTime(time.Now().Add(pushTimeout)))
+		task.MergeUntil = new(metav1.NewMicroTime(time.Now().Add(PushSettleTime)))
 	} else {
 		task.MergeCommit = ""
 		task.MergeUntil = nil
@@ -127,7 +128,7 @@ func (run changeRun) checkMergeLease(ctx context.Context, key LeaseKey) error {
 }
 
 func (run changeRun) retryMerge(task *v1.ChangeTaskStatus, err error) (bool, error) {
-	if errors.Is(err, errChangeStopped) || errors.Is(err, errLeaseUnavailable) {
+	if errors.Is(err, errChangeStopped) || errors.Is(err, ErrLeaseUnavailable) {
 		return false, err
 	}
 	task.RetryAfter = new(metav1.NewTime(time.Now().Add(5 * time.Second)))

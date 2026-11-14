@@ -49,8 +49,8 @@ done
 section "AgentClaims"
 show kubectl get agentclaims --all-namespaces --output yaml
 
-section "Assignments, Changes and PathLeases"
-show kubectl get assignments,changes,pathleases --all-namespaces --output yaml
+section "Assignments, Changes, PathLeases and WorkflowRuns"
+show kubectl get assignments,changes,pathleases,workflowruns --all-namespaces --output yaml
 
 section "kagent Agents"
 show kubectl get agents.api.kagent.dev --all-namespaces --output yaml

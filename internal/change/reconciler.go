@@ -56,9 +56,16 @@ type Reconciler struct {
 	client.Client
 	// APIReader reads the latest state before beginning external operations.
 	APIReader client.Reader
-	// A long-running Git command occupies one worker. The others can still
-	// renew leases and handle assignment progress and cancellation.
+	// GitSlot can be shared with other reconcilers to serialize Git operations.
+	GitSlot *sync.Mutex
 	gitSlot sync.Mutex
+}
+
+func (r *Reconciler) gitLock() *sync.Mutex {
+	if r.GitSlot != nil {
+		return r.GitSlot
+	}
+	return &r.gitSlot
 }
 
 type changeRun struct {
@@ -99,7 +106,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	run := changeRun{
 		Reconciler: r, change: change, stored: change.Status.DeepCopy(), now: time.Now(),
-		kube: Kubernetes{Client: &readClient{Client: r.Client, Reader: r.reader()}},
+		kube: Kubernetes{Client: &ReadClient{Client: r.Client, Reader: r.reader()}},
 	}
 	result, err := run.advance(ctx)
 	if !equality.Semantic.DeepEqual(run.stored, &change.Status) {
@@ -211,17 +218,17 @@ func (run changeRun) resolve(ctx context.Context) (ctrl.Result, error) {
 	return run.wait(waitInterval), nil
 }
 
-// readClient writes through the manager client and reads directly from the API.
-type readClient struct {
+// ReadClient writes through the manager client and reads directly from the API.
+type ReadClient struct {
 	client.Client
 	Reader client.Reader
 }
 
-func (c *readClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (c *ReadClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	return c.Reader.Get(ctx, key, obj, opts...)
 }
 
-func (c *readClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (c *ReadClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	return c.Reader.List(ctx, list, opts...)
 }
 

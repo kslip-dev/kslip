@@ -1,0 +1,299 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package workflow sequences agent assignments and Git landing.
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+)
+
+const (
+	runFinalizer       = "slipway.dev/workflowrun"
+	waitInterval       = 5 * time.Second
+	reconcileSoon      = time.Millisecond
+	maxMessage         = 1024
+	leaseRunAnnotation = "slipway.dev/workflow-run"
+)
+
+// Reconciler advances a run from durable step results and side-effect intents.
+type Reconciler struct {
+	client.Client
+	// APIReader reads live ownership, cancellation, and scheduling state.
+	APIReader client.Reader
+	// GitSlot limits Git subprocesses shared with the Change controller.
+	GitSlot *sync.Mutex
+	gitSlot sync.Mutex
+}
+
+type runState struct {
+	*Reconciler
+	run    *v1.WorkflowRun
+	stored *v1.WorkflowRunStatus
+}
+
+var errRunStopping = errors.New("workflow is stopping")
+
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/finalizers,verbs=update
+
+// Reconcile advances one run and persists observable progress.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	run := &v1.WorkflowRun{}
+	if err := r.reader().Get(ctx, req.NamespacedName, run); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if run.Status.Phase.Terminal() {
+		if run.DeletionTimestamp != nil && controllerutil.RemoveFinalizer(run, runFinalizer) {
+			return ctrl.Result{}, r.Update(ctx, run)
+		}
+		return ctrl.Result{}, nil
+	}
+	if !controllerutil.ContainsFinalizer(run, runFinalizer) {
+		if run.DeletionTimestamp != nil {
+			return ctrl.Result{}, nil
+		}
+		controllerutil.AddFinalizer(run, runFinalizer)
+		return ctrl.Result{RequeueAfter: reconcileSoon}, r.Update(ctx, run)
+	}
+
+	state := runState{Reconciler: r, run: run, stored: run.Status.DeepCopy()}
+	result, err := state.advance(ctx)
+	return result, errors.Join(err, state.save(ctx))
+}
+
+// SetupWithManager watches workflow-owned work and lease progress.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1.WorkflowRun{}).
+		Owns(&v1.Assignment{}).
+		Watches(&v1.PathLease{}, handler.EnqueueRequestsFromMapFunc(enqueueLeaseRun)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
+		Complete(r)
+}
+
+func enqueueLeaseRun(_ context.Context, object client.Object) []ctrl.Request {
+	name := object.GetAnnotations()[leaseRunAnnotation]
+	if name == "" {
+		return nil
+	}
+	key := client.ObjectKey{Namespace: object.GetNamespace(), Name: name}
+	return []ctrl.Request{{NamespacedName: key}}
+}
+
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+func (r *Reconciler) lock() *sync.Mutex {
+	if r.GitSlot != nil {
+		return r.GitSlot
+	}
+	return &r.gitSlot
+}
+
+func (s runState) save(ctx context.Context) error {
+	if equality.Semantic.DeepEqual(s.stored, &s.run.Status) {
+		return nil
+	}
+	// Update a copy to keep pointers to individual steps valid after the call.
+	snapshot := s.run.DeepCopy()
+	if err := s.Status().Update(ctx, snapshot); err != nil {
+		return err
+	}
+	snapshot.Status.DeepCopyInto(s.stored)
+	s.run.ResourceVersion = snapshot.ResourceVersion
+	return nil
+}
+
+func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
+	if s.run.Status.Phase == v1.WorkflowRunStopping {
+		return s.cleanup(ctx)
+	}
+	if s.run.Spec.Cancel || s.run.DeletionTimestamp != nil {
+		return s.stop("Canceled", "the workflow was canceled"), nil
+	}
+	if deadline := s.run.Status.Deadline; deadline != nil && !time.Now().Before(deadline.Time) {
+		return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+	}
+	plan, err := validateSpec(s.run.Spec)
+	if err != nil {
+		return s.stop("InvalidWorkflow", err.Error()), nil
+	}
+	if s.run.Status.Deadline == nil {
+		s.run.Status.Deadline = new(metav1.NewTime(s.run.CreationTimestamp.Add(plan.timeout)))
+		s.run.Status.Phase = v1.WorkflowRunRunning
+		for _, step := range s.run.Spec.Steps {
+			s.run.Status.Steps = append(s.run.Status.Steps, v1.WorkflowStepStatus{Name: step.Name, Phase: v1.WorkflowStepPending})
+		}
+		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
+	}
+	return s.advanceSteps(ctx, plan)
+}
+
+func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result, error) {
+	var seats seatSelection
+	var pending, progressed bool
+	for i, spec := range s.run.Spec.Steps {
+		step := &s.run.Status.Steps[i]
+		if step.Phase == v1.WorkflowStepSucceeded {
+			continue
+		}
+		pending = true
+		if !s.dependenciesReady(plan, spec) {
+			continue
+		}
+		var changed bool
+		var err error
+		if spec.Agent != nil {
+			changed, err = s.advanceAgent(ctx, &seats, spec, step, plan.contracts[spec.Name])
+		} else {
+			changed, err = s.advanceLand(ctx, spec, step)
+		}
+		if errors.Is(err, errRunStopping) {
+			return ctrl.Result{RequeueAfter: reconcileSoon}, nil
+		}
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if s.run.Status.Phase == v1.WorkflowRunStopping {
+			return ctrl.Result{RequeueAfter: reconcileSoon}, nil
+		}
+		progressed = progressed || changed
+	}
+	switch {
+	case !pending:
+		s.run.Status.Phase = v1.WorkflowRunSucceeded
+		s.run.Status.Reason = "Completed"
+		return ctrl.Result{}, nil
+	case progressed:
+		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
+	default:
+		return ctrl.Result{RequeueAfter: min(waitInterval, time.Until(s.run.Status.Deadline.Time))}, nil
+	}
+}
+
+func (s runState) dependenciesReady(plan *runSpec, spec v1.WorkflowStep) bool {
+	return slices.IndexFunc(spec.DependsOn, func(name string) bool {
+		// Success must be saved before any downstream step uses the result.
+		return s.stored.Steps[plan.steps[name]].Phase != v1.WorkflowStepSucceeded
+	}) == -1
+}
+
+func (s runState) checkActive(ctx context.Context) error {
+	live := &v1.WorkflowRun{}
+	if err := s.reader().Get(ctx, client.ObjectKeyFromObject(s.run), live); err != nil {
+		return err
+	}
+	if live.UID != s.run.UID || live.Spec.Cancel || live.DeletionTimestamp != nil ||
+		live.Status.Phase != v1.WorkflowRunRunning || !time.Now().Before(s.run.Status.Deadline.Time) {
+		return errRunStopping
+	}
+	return nil
+}
+
+func (s runState) fail(step *v1.WorkflowStepStatus, reason string, err error) bool {
+	step.Phase = v1.WorkflowStepFailed
+	step.Reason = reason
+	step.Message = message(err.Error())
+	s.stop(reason, "step "+step.Name+": "+step.Message)
+	return true
+}
+
+func (s runState) stop(reason, detail string) ctrl.Result {
+	s.run.Status.Phase = v1.WorkflowRunStopping
+	s.run.Status.Reason = reason
+	s.run.Status.Message = message(detail)
+	return ctrl.Result{RequeueAfter: reconcileSoon}
+}
+
+func (s runState) cleanup(ctx context.Context) (ctrl.Result, error) {
+	var unresolved []string
+	var errs error
+	for i := range s.run.Status.Steps {
+		step := &s.run.Status.Steps[i]
+		wait, err := s.stopAssignment(ctx, step)
+		errs = errors.Join(errs, err)
+		switch {
+		case err != nil:
+			unresolved = append(unresolved, step.Name+": "+err.Error())
+		case wait:
+			unresolved = append(unresolved, step.Name+": "+step.Message)
+		}
+	}
+	for i := range s.run.Status.Steps {
+		step := &s.run.Status.Steps[i]
+		wait, err := s.stopLanding(ctx, s.run.Spec.Steps[i], step)
+		errs = errors.Join(errs, err)
+		switch {
+		case err != nil:
+			unresolved = append(unresolved, step.Name+": "+err.Error())
+		case wait:
+			unresolved = append(unresolved, step.Name+": waiting for Git readback")
+		}
+	}
+	s.run.Status.CleanupMessage = message(strings.Join(unresolved, ". "))
+	if len(unresolved) > 0 {
+		return ctrl.Result{RequeueAfter: waitInterval}, errs
+	}
+	for i := range s.run.Status.Steps {
+		step := &s.run.Status.Steps[i]
+		if step.Phase != v1.WorkflowStepSucceeded && step.Phase != v1.WorkflowStepFailed {
+			step.Phase = v1.WorkflowStepCanceled
+			step.Reason = "WorkflowStopped"
+		}
+	}
+	s.run.Status.Phase = v1.WorkflowRunFailed
+	if s.run.Status.Reason == "Canceled" {
+		s.run.Status.Phase = v1.WorkflowRunCanceled
+	}
+	return ctrl.Result{}, nil
+}
+
+func (s runState) owner() metav1.OwnerReference {
+	return *metav1.NewControllerRef(s.run, v1.GroupVersion.WithKind("WorkflowRun"))
+}
+
+func (s runState) childKey(kind, step string) client.ObjectKey {
+	return client.ObjectKey{Namespace: s.run.Namespace, Name: fmt.Sprintf("workflow-%s-%s-%s", s.run.UID, kind, step)}
+}
+
+func message(detail string) string {
+	if len(detail) > maxMessage {
+		return strings.ToValidUTF8(detail[:maxMessage], "") + "…"
+	}
+	return detail
+}

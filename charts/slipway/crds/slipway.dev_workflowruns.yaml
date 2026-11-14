@@ -1,0 +1,404 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workflowruns.slipway.dev
+spec:
+  group: slipway.dev
+  names:
+    categories:
+    - slipway
+    kind: WorkflowRun
+    listKind: WorkflowRunList
+    plural: workflowruns
+    singular: workflowrun
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.agentSet
+      name: Team
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkflowRun sequences agent work and lease-aware Git landing.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: WorkflowRunSpec declares the team, graph, and deadline.
+            properties:
+              agentSet:
+                description: AgentSet names the team in the run's namespace.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: agentSet is immutable
+                  rule: self == oldSelf
+              cancel:
+                default: false
+                description: Cancel stops new work and starts cleanup while retaining
+                  the outcome.
+                type: boolean
+              steps:
+                description: Steps are the nodes of the workflow.
+                items:
+                  description: WorkflowStep describes one node of a run.
+                  properties:
+                    agent:
+                      description: Agent dispatches a seat assignment.
+                      properties:
+                        group:
+                          description: Group names a group in the run's AgentSet.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        instructions:
+                          description: Instructions are delivered with the run identity
+                            and resolved inputs.
+                          maxLength: 8192
+                          minLength: 1
+                          type: string
+                      required:
+                      - group
+                      - instructions
+                      type: object
+                    dependsOn:
+                      description: DependsOn lists steps that must succeed before
+                        this step starts.
+                      items:
+                        type: string
+                      maxItems: 31
+                      type: array
+                      x-kubernetes-list-type: set
+                    inputsFrom:
+                      additionalProperties:
+                        description: WorkflowFieldRef selects a top-level output field
+                          of a dependency.
+                        properties:
+                          field:
+                            description: Field is the exact JSON object key.
+                            maxLength: 128
+                            minLength: 1
+                            type: string
+                          step:
+                            description: Step names a direct or transitive dependency.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                        required:
+                        - field
+                        - step
+                        type: object
+                      description: InputsFrom maps input names to fields in dependency
+                        results.
+                      maxProperties: 32
+                      type: object
+                    land:
+                      description: Land fast-forwards a Git branch.
+                      properties:
+                        candidateBranch:
+                          description: CandidateBranch selects the result field that
+                            contains the candidate branch.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                        commit:
+                          description: Commit selects the result field that contains
+                            the exact candidate SHA.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                        reads:
+                          description: Reads lists the paths the work depends on.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        readsFrom:
+                          description: ReadsFrom selects a result field containing
+                            the read patterns.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                        repository:
+                          description: Repository is an HTTP or HTTPS Git remote without
+                            embedded credentials.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        targetBranch:
+                          description: TargetBranch names the branch to advance.
+                          maxLength: 255
+                          minLength: 1
+                          type: string
+                        writes:
+                          description: Writes lists the paths the work changes.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        writesFrom:
+                          description: WritesFrom selects a result field containing
+                            the write patterns.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                      required:
+                      - candidateBranch
+                      - commit
+                      - repository
+                      - targetBranch
+                      type: object
+                    name:
+                      description: Name identifies the step within the run.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    output:
+                      description: Output validates the agent result.
+                      properties:
+                        schema:
+                          description: Schema validates the result as an inline Draft-07
+                            JSON Schema.
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                    successWhen:
+                      description: SuccessWhen is a boolean CEL expression evaluated
+                        over inputs and output.
+                      maxLength: 4096
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: steps are immutable
+                  rule: self == oldSelf
+              timeout:
+                default: ""
+                description: Timeout is a positive Go duration up to two hours. The
+                  default is 45m.
+                maxLength: 64
+                type: string
+                x-kubernetes-validations:
+                - message: timeout is immutable
+                  rule: self == oldSelf
+            required:
+            - agentSet
+            - steps
+            type: object
+            x-kubernetes-validations:
+            - message: cancellation cannot be withdrawn
+              rule: '!oldSelf.cancel || self.cancel'
+          status:
+            description: WorkflowRunStatus records the deadline, step results, and
+              cleanup progress.
+            properties:
+              cleanupMessage:
+                description: CleanupMessage describes outstanding stop or push confirmation.
+                type: string
+              deadline:
+                description: Deadline is the cutoff for starting work.
+                format: date-time
+                type: string
+              message:
+                description: Message describes the state or outcome.
+                type: string
+              phase:
+                description: Phase is the state of the run.
+                enum:
+                - Pending
+                - Running
+                - Stopping
+                - Succeeded
+                - Failed
+                - Canceled
+                type: string
+              reason:
+                description: Reason identifies the current state or outcome.
+                type: string
+              steps:
+                description: Steps holds results in workflow spec order.
+                items:
+                  description: WorkflowStepStatus reports progress and durable results
+                    for a step.
+                  properties:
+                    assignmentDeadlineSeconds:
+                      description: AssignmentDeadlineSeconds is the saved assignment
+                        creation deadline.
+                      format: int32
+                      type: integer
+                    assignmentName:
+                      description: AssignmentName names the owned assignment.
+                      type: string
+                    assignmentUID:
+                      description: AssignmentUID identifies the assignment after creation.
+                      type: string
+                    claimName:
+                      description: ClaimName names the selected seat.
+                      type: string
+                    landedCommit:
+                      description: LandedCommit is the candidate SHA confirmed on
+                        the target branch.
+                      type: string
+                    leaseUID:
+                      description: LeaseUID identifies the owned PathLease.
+                      type: string
+                    message:
+                      description: Message describes the state or outcome.
+                      type: string
+                    name:
+                      description: Name identifies the step.
+                      type: string
+                    output:
+                      description: Output is the bounded JSON object returned by the
+                        step.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    phase:
+                      description: Phase is the state of this step.
+                      enum:
+                      - Pending
+                      - Dispatching
+                      - Running
+                      - Succeeded
+                      - Failed
+                      - Canceled
+                      type: string
+                    push:
+                      description: Push is the outstanding Git update intent.
+                      properties:
+                        commit:
+                          description: Commit is the exact candidate SHA.
+                          type: string
+                        readAfter:
+                          description: ReadAfter allows the remote to finish applying
+                            the update.
+                          format: date-time
+                          type: string
+                        target:
+                          description: Target is the observed target SHA the push
+                            compares against.
+                          type: string
+                      required:
+                      - commit
+                      - readAfter
+                      - target
+                      type: object
+                    reason:
+                      description: Reason identifies the current state or outcome.
+                      type: string
+                    text:
+                      description: Text is the bounded plain text returned by an agent.
+                      type: string
+                  required:
+                  - name
+                  - phase
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

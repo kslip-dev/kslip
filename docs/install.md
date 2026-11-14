@@ -167,10 +167,11 @@ controller:
           key: authorization-header
 ```
 
-The Secret value holds the complete HTTP authorization header. The
-Change spec uses a credential-free repository URL. The
-[Change guide](concepts/change.md) describes how to configure the planner
-and builders.
+The Secret value holds the complete HTTP authorization header. Use
+credential-free repository URLs in Changes and WorkflowRun landing steps.
+The [Change guide](concepts/change.md) describes planner and builder setup.
+The [WorkflowRun guide](concepts/workflowrun.md) describes group configuration
+and landing.
 
 ## Check the installation
 

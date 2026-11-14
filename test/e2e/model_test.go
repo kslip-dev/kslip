@@ -50,6 +50,7 @@ type model struct {
 	requests []string
 	paused   *pausedAnswer
 	change   *changeScript
+	workflow *workflowScript
 }
 
 type pausedAnswer struct {
@@ -168,8 +169,12 @@ func (m *model) complete(w http.ResponseWriter, r *http.Request) {
 	question := request.latestUserText()
 	m.mu.Lock()
 	change := m.change
+	workflow := m.workflow
 	m.mu.Unlock()
 	if change != nil && change.serve(m, w, r, request, question) {
+		return
+	}
+	if workflow != nil && workflow.serve(m, w, request, question) {
 		return
 	}
 	answer := ""

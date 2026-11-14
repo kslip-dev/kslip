@@ -22,13 +22,17 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/controller"
 )
 
 func changeKubernetes(t *testing.T, objects ...client.Object) *Kubernetes {
@@ -38,12 +42,58 @@ func changeKubernetes(t *testing.T, objects ...client.Object) *Kubernetes {
 	// The fake client does not advance the generation on a spec update.
 	return &Kubernetes{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&slipwayv1alpha1.PathLease{}).
+		WithIndex(&slipwayv1alpha1.PathLease{}, "spec.repository", func(object client.Object) []string {
+			return []string{object.(*slipwayv1alpha1.PathLease).Spec.Repository}
+		}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
 				object.SetGeneration(object.GetGeneration() + 1)
 				return c.Update(ctx, object, opts...)
 			},
 		}).Build()}
+}
+
+func TestLandLeaseWaitsForConflictingChangeAndFencesHolder(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	const repository = "git.example.com/team/checkout"
+	earlier := &slipwayv1alpha1.PathLease{
+		Namespace: "team", Name: "change-build", CreationTimestamp: metav1.NewTime(time.Now().Add(-5 * time.Second)),
+		Spec: slipwayv1alpha1.PathLeaseSpec{
+			Repository: repository, Holder: "change-build", Writes: []slipwayv1alpha1.PathPattern{"internal/cart.go"},
+			Mode: slipwayv1alpha1.PathLeaseOrdered, LeaseDurationSeconds: 300,
+		},
+	}
+	kube := changeKubernetes(t, earlier)
+	key := LeaseKey{Namespace: "team", Name: "workflow-land", Holder: "workflow-land"}
+	req := LeaseRequest{Key: key, Repository: repository, Writes: []slipwayv1alpha1.PathPattern{"internal/**"}}
+	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
+	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
+	wrong := key
+	wrong.Holder = "different-workflow"
+	g.Expect(kube.ReleaseLease(ctx, wrong)).To(Succeed())
+	_, err := kube.LeaseUID(ctx, wrong)
+	g.Expect(err).To(MatchError(ErrLeaseUnavailable))
+
+	reconciler := &controller.PathLeaseReconciler{Client: kube.Client, Recorder: events.NewFakeRecorder(10)}
+	ledger := client.ObjectKey{Namespace: key.Namespace, Name: repository}
+	request := ctrl.Request{NamespacedName: ledger}
+	// The fake Create starts with a zero timestamp. Preserve the ordering the
+	// API server records for the later lease.
+	issued := &slipwayv1alpha1.PathLease{}
+	g.Expect(kube.Client.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name}, issued)).To(Succeed())
+	issued.CreationTimestamp = metav1.Now()
+	g.Expect(kube.Client.Update(ctx, issued)).To(Succeed())
+	_, err = reconciler.Reconcile(ctx, request)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(MatchError(ContainSubstring("waiting to merge")))
+	g.Expect(kube.Client.Delete(ctx, earlier)).To(Succeed())
+	_, err = reconciler.Reconcile(ctx, request)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.VerifyMergeLease(ctx, key)).To(Succeed())
+	g.Expect(kube.ReleaseLease(ctx, key)).To(Succeed())
+	_, err = kube.LeaseUID(ctx, key)
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 
 func TestResolveSeatsUsesBoundClaimsOwnedByTheSet(t *testing.T) {
@@ -93,9 +143,7 @@ func TestLeaseOperationsProtectOwnershipAndExpiry(t *testing.T) {
 	ctx := t.Context()
 	kube := changeKubernetes(t)
 	key := LeaseKey{Namespace: "team", Name: "task-01", Holder: "task-01"}
-	req := LeaseRequest{Key: key, Repository: "git.example.com/team/checkout", Task: slipwayv1alpha1.ChangeTask{
-		Writes: []slipwayv1alpha1.PathPattern{"internal/**"},
-	}}
+	req := LeaseRequest{Key: key, Repository: "git.example.com/team/checkout", Writes: []slipwayv1alpha1.PathPattern{"internal/**"}}
 	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
 	g.Expect(kube.AcquireLease(ctx, req)).To(Succeed())
 	unowned := key
@@ -105,7 +153,7 @@ func TestLeaseOperationsProtectOwnershipAndExpiry(t *testing.T) {
 	name := client.ObjectKey{Namespace: key.Namespace, Name: key.Name}
 	g.Expect(kube.Client.Get(ctx, name, lease)).To(Succeed())
 	g.Expect(lease.Spec.Repository).To(Equal(req.Repository))
-	g.Expect(lease.Spec.Writes).To(Equal(req.Task.Writes))
+	g.Expect(lease.Spec.Writes).To(Equal(req.Writes))
 	g.Expect(lease.Spec.LeaseDurationSeconds).To(Equal(int32(300)))
 
 	lease.Spec.RenewTime = new(metav1.NewMicroTime(time.Now().Add(-90 * time.Second)))

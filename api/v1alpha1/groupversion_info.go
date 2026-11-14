@@ -49,6 +49,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ChangeList{},
 		&PathLease{},
 		&PathLeaseList{},
+		&WorkflowRun{},
+		&WorkflowRunList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

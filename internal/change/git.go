@@ -31,6 +31,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
 const (
@@ -38,7 +40,13 @@ const (
 	taskRef     = "refs/slipway/task"
 	gitRemote   = "slipway-source"
 	pushTimeout = 10 * time.Second
+	// PushSettleTime allows a remote to apply a push after the local process exits.
+	PushSettleTime = 10 * time.Second
 )
+
+// ErrCandidateChanged reports that the candidate branch no longer points at
+// the commit the caller selected.
+var ErrCandidateChanged = errors.New("task branch changed during a merge attempt")
 
 var leaseRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
 
@@ -114,6 +122,8 @@ type MergeResult struct {
 	Commit     string
 	BaseCommit string
 	Moved      bool
+	// AlreadyLanded reports a successful land without a push.
+	AlreadyLanded bool
 	// PushStarted reports whether a local push process started, even on error.
 	PushStarted bool
 }
@@ -123,11 +133,31 @@ type GitMerger struct {
 	CheckLease func(context.Context, LeaseKey) error
 	// PreparePush records the Git intent and push deadline before updating the base.
 	PreparePush func(context.Context, string, time.Time) error
+	// PrepareLandPush also records the exact live target used to authorize a land.
+	PrepareLandPush func(ctx context.Context, target, commit string, deadline time.Time) error
 }
 
 // Merge updates the base only when it still points to the commit checked for
 // fast-forward ancestry. Repeating a successful merge leaves the ref alone.
-func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResult, resultErr error) {
+func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (MergeResult, error) {
+	return a.merge(ctx, in, nil)
+}
+
+// Land fast-forwards the live base to the exact selected commit after checking
+// the net tree changes against the authorized write paths.
+func (a *GitMerger) Land(ctx context.Context, in MergeInput, writes []v1.PathPattern) (MergeResult, error) {
+	if !ValidCommit(in.Commit) {
+		return MergeResult{}, errors.New("landing needs an exact candidate commit")
+	}
+	if err := ValidateLeasePaths(nil, writes); err != nil {
+		return MergeResult{}, err
+	}
+	result, err := a.merge(ctx, in, writes)
+	result.AlreadyLanded = err == nil && result.Commit != "" && !result.PushStarted
+	return result, err
+}
+
+func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPattern) (result MergeResult, resultErr error) {
 	if err := validateMergeInput(in); err != nil {
 		return MergeResult{}, err
 	}
@@ -147,6 +177,14 @@ func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResul
 	base := "refs/heads/" + in.BaseBranch
 	task := "refs/heads/" + in.TaskBranch
 	if err := repo.fetch(ctx, "+"+base+":"+baseRef, "+"+task+":"+taskRef); err != nil {
+		if len(writes) > 0 {
+			if repo.refMissing(ctx, base) {
+				return MergeResult{Moved: true}, nil
+			}
+			if repo.refMissing(ctx, task) {
+				return MergeResult{}, ErrCandidateChanged
+			}
+		}
 		return MergeResult{}, fmt.Errorf("fetch base and task branches: %w", err)
 	}
 	baseCommit, err := repo.revision(ctx, baseRef)
@@ -158,7 +196,7 @@ func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResul
 		return MergeResult{}, err
 	}
 	if in.Commit != "" && taskCommit != in.Commit {
-		return MergeResult{}, errors.New("task branch changed during a merge attempt")
+		return MergeResult{}, ErrCandidateChanged
 	}
 	landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
 	if err != nil {
@@ -176,6 +214,17 @@ func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResul
 	if !forward {
 		return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
 	}
+	if len(writes) > 0 {
+		if err := repo.checkChangedPaths(ctx, baseCommit, taskCommit, writes); err != nil {
+			return MergeResult{}, err
+		}
+	}
+	return a.push(ctx, repo, in, base, baseCommit, taskCommit, len(writes) > 0)
+}
+
+func (a *GitMerger) push(
+	ctx context.Context, repo gitRepository, in MergeInput, base, baseCommit, taskCommit string, land bool,
+) (MergeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return MergeResult{}, err
 	}
@@ -183,7 +232,11 @@ func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResul
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(pushDeadline) {
 		pushDeadline = deadline
 	}
-	if a.PreparePush != nil {
+	if land && a.PrepareLandPush != nil {
+		if err := a.PrepareLandPush(ctx, baseCommit, taskCommit, pushDeadline); err != nil {
+			return MergeResult{}, err
+		}
+	} else if a.PreparePush != nil {
 		if err := a.PreparePush(ctx, taskCommit, pushDeadline); err != nil {
 			return MergeResult{}, err
 		}
@@ -215,39 +268,71 @@ func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (result MergeResul
 	if !started {
 		return MergeResult{}, fmt.Errorf("start push: %w", pushErr)
 	}
-	result, resultErr = repo.checkPush(finishCtx, base, baseCommit, taskCommit, pushErr)
+	result, resultErr := repo.checkPush(finishCtx, base, baseCommit, taskCommit, pushErr)
 	result.PushStarted = true
 	return result, resultErr
 }
 
 // Landed tests whether the exact recorded task commit is in the base branch.
-func (a *GitMerger) Landed(ctx context.Context, in MergeInput) (landed bool, resultErr error) {
-	if err := validateMergeInput(in); err != nil {
-		return false, err
+func (a *GitMerger) Landed(ctx context.Context, in MergeInput) (bool, error) {
+	_, landed, err := a.readLanding(ctx, in, false)
+	return landed, err
+}
+
+// ReadLanding returns the current target tip and whether it contains the recorded
+// commit. An empty tip with no error means the target branch is absent.
+func (a *GitMerger) ReadLanding(ctx context.Context, in MergeInput) (target string, landed bool, err error) {
+	return a.readLanding(ctx, in, true)
+}
+
+func (a *GitMerger) readLanding(ctx context.Context, in MergeInput, allowMissing bool) (target string, landed bool, resultErr error) {
+	if err := validateReadback(in, allowMissing); err != nil {
+		return "", false, err
 	}
-	if !commitPattern.MatchString(in.Commit) {
-		return false, errors.New("invalid merge commit")
+	if !ValidCommit(in.Commit) {
+		return "", false, errors.New("invalid merge commit")
 	}
 	dir, err := os.MkdirTemp("", "slipway-merge-")
 	if err != nil {
-		return false, fmt.Errorf("create Git scratch directory: %w", err)
+		return "", false, fmt.Errorf("create Git scratch directory: %w", err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(dir)) }()
 	repo := gitRepository(dir)
 	if err := repo.initialize(ctx, in.Repository); err != nil {
-		return false, err
+		return "", false, err
 	}
-	if err := repo.fetch(ctx, "+refs/heads/"+in.BaseBranch+":"+baseRef); err != nil {
-		return false, fmt.Errorf("fetch base branch: %w", err)
+	ref := "refs/heads/" + in.BaseBranch
+	if err := repo.fetch(ctx, "+"+ref+":"+baseRef); err != nil {
+		if allowMissing && repo.refMissing(ctx, ref) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("fetch base branch: %w", err)
+	}
+	target, err = repo.revision(ctx, baseRef)
+	if err != nil {
+		return "", false, err
 	}
 	landed, err = repo.hasAncestor(ctx, baseRef, in.Commit)
 	if err != nil {
-		return false, fmt.Errorf("check whether recorded commit landed: %w", err)
+		return "", false, fmt.Errorf("check whether recorded commit landed: %w", err)
 	}
-	return landed, nil
+	return target, landed, nil
+}
+
+func validateReadback(in MergeInput, targetOnly bool) error {
+	if !targetOnly {
+		return validateMergeInput(in)
+	}
+	_, repositoryErr := RepositoryKey(in.Repository)
+	return errors.Join(repositoryErr, ValidateBranch(in.BaseBranch))
 }
 
 var commitPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// ValidCommit reports whether a string is a full hexadecimal Git object ID.
+func ValidCommit(commit string) bool {
+	return commitPattern.MatchString(commit)
+}
 
 func validateMergeInput(in MergeInput) error {
 	if _, err := RepositoryKey(in.Repository); err != nil {
@@ -335,6 +420,12 @@ func (repo gitRepository) fetch(ctx context.Context, refspecs ...string) error {
 		"fetch", "--filter=blob:none", "--no-auto-maintenance", "--no-tags", "--no-recurse-submodules", "--", gitRemote,
 	}, refspecs...)...)
 	return err
+}
+
+func (repo gitRepository) refMissing(ctx context.Context, ref string) bool {
+	_, err := repo.run(ctx, "ls-remote", "--exit-code", "--refs", "--", gitRemote, ref)
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == 2
 }
 
 func (repo gitRepository) revision(ctx context.Context, ref string) (string, error) {

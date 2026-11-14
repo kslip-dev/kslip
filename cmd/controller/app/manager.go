@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
@@ -43,6 +44,7 @@ import (
 	"github.com/tflynn3/slipway/internal/controller"
 	"github.com/tflynn3/slipway/internal/kagent"
 	"github.com/tflynn3/slipway/internal/seat"
+	"github.com/tflynn3/slipway/internal/workflow"
 )
 
 // LeaderElectionID names the Lease replicas compete for.
@@ -183,9 +185,14 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if err := assignments.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Assignment reconciler: %w", err)
 	}
-	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	gitSlot := &sync.Mutex{}
+	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitSlot: gitSlot}
 	if err := changes.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Change reconciler: %w", err)
+	}
+	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitSlot: gitSlot}
+	if err := workflows.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register WorkflowRun reconciler: %w", err)
 	}
 	if notices != nil {
 		return addNotifications(mgr, opts, notices)

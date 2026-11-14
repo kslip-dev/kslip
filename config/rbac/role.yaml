@@ -39,6 +39,7 @@ rules:
   - agentsets/finalizers
   - assignments/finalizers
   - changes/finalizers
+  - workflowruns/finalizers
   verbs:
   - update
 - apiGroups:
@@ -49,6 +50,7 @@ rules:
   - assignments/status
   - changes/status
   - pathleases/status
+  - workflowruns/status
   verbs:
   - get
   - patch
@@ -65,6 +67,7 @@ rules:
   - slipway.dev
   resources:
   - changes
+  - workflowruns
   verbs:
   - get
   - list
