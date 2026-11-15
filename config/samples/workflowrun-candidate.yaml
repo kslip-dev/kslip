@@ -1,0 +1,18 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowRun
+metadata:
+  name: checkout-rounding-candidate
+spec:
+  agentSet: checkout-workflow
+  timeout: 45m
+  steps:
+    - name: candidate
+      agent:
+        group: backend
+        instructions: |
+          Work in https://git.example.com/team/checkout.git. Branch from main
+          to slipway/<run.uid>. Update checkout rounding in backend/, commit,
+          and push the candidate branch. Return its name in candidateBranch
+          and the full SHA of the pushed commit in commit as strict JSON.
+      output:
+        schemaFrom: {name: checkout-workflow-schemas, key: candidate.json}
