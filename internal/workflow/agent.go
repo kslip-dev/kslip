@@ -74,7 +74,15 @@ func (s runState) advanceAgent(
 		return false, nil
 	}
 	if work.Status.Phase != v1.AssignmentSucceeded {
-		return s.fail(step, "AssignmentFailed", fmt.Errorf("%s: %s", work.Status.Reason, work.Status.Message)), nil
+		reason := work.Status.Reason
+		if reason == "" {
+			reason = string(work.Status.Phase)
+		}
+		detail := errors.New(reason)
+		if work.Status.Message != "" {
+			detail = fmt.Errorf("%s: %s", reason, work.Status.Message)
+		}
+		return s.fail(step, "AssignmentFailed", detail), nil
 	}
 	return s.finishAgent(step, contract, inputs, work.Status), nil
 }

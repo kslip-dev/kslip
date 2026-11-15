@@ -358,7 +358,11 @@ func readAgentResult(status v1.AssignmentStatus, contract stepContract) (*apiext
 		raw = status.Text
 	}
 	requiresObject := status.Data != "" || contract.needsObject
-	if requiresObject || strings.HasPrefix(strings.TrimSpace(raw), "{") {
+	trimmed := strings.TrimSpace(raw)
+	if requiresObject && trimmed == "" {
+		return nil, "", errors.New("agent returned no result for a step that requires a JSON object")
+	}
+	if requiresObject || strings.HasPrefix(trimmed, "{") {
 		if _, err := decodeObject([]byte(raw)); err == nil {
 			encoded, err := boundedResult(json.RawMessage(raw))
 			if err != nil {

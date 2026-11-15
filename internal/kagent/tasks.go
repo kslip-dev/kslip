@@ -72,6 +72,8 @@ type Task struct {
 	Text string
 	// Data holds the last structured result the agent returned.
 	Data json.RawMessage
+	// FailureMessage holds the status diagnostic for a failed or rejected task.
+	FailureMessage string
 	// Messages holds the IDs of the messages the task has taken and given,
 	// oldest first.
 	Messages []string

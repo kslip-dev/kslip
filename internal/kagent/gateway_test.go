@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	kagenta2a "github.com/kagent-dev/kagent/go/api/a2a"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
 
@@ -104,6 +105,61 @@ func TestGetReportsHowATaskSettled(t *testing.T) {
 		})
 	}
 	NewWithT(t).Expect(TaskWorking.Settled()).To(BeFalse())
+}
+
+func TestA2AResultSelection(t *testing.T) {
+	const reply = `{"commit":"candidate"}`
+	futureActivity := a2a.NewDataPart(map[string]any{"commit": "future-activity"})
+	futureActivity.SetMeta(kagenta2a.PartTypeMetadataKey, "future")
+	activity := a2a.ContentParts{
+		kagenta2a.NewToolCallPart("tool-1", "bash", map[string]any{"command": "git rev-parse HEAD"}),
+		kagenta2a.NewToolResultPart("tool-1", "bash", "candidate"),
+		futureActivity,
+	}
+	cases := []struct {
+		name     string
+		before   a2a.ContentParts
+		after    a2a.ContentParts
+		wantData string
+		wantText string
+	}{
+		{
+			name:   "marked result wins over later generic data",
+			before: a2a.ContentParts{a2a.NewTextPart("Checking the branch.")},
+			after: a2a.ContentParts{
+				kagenta2a.NewStructuredOutputPart(map[string]any{"commit": "older"}, "schema"),
+				kagenta2a.NewStructuredOutputPart(map[string]any{"commit": "candidate"}, "schema"),
+				a2a.NewDataPart(map[string]any{"commit": "generic"}),
+			},
+			wantData: reply,
+			wantText: "Checking the branch.",
+		},
+		{
+			name:     "untyped data fallback",
+			before:   a2a.ContentParts{a2a.NewDataPart(map[string]any{"commit": "candidate"})},
+			wantData: reply,
+		},
+		{
+			name:     "plain text fallback",
+			after:    a2a.ContentParts{a2a.NewTextPart(reply)},
+			wantText: reply,
+		},
+		{name: "activity only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			result, err := fromA2A(&a2a.Task{
+				Status: a2a.TaskStatus{State: a2a.TaskStateCompleted},
+				Artifacts: []*a2a.Artifact{
+					{Parts: tc.before}, {Parts: activity}, {Parts: tc.after}, {Parts: activity},
+				},
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(string(result.Data)).To(Equal(tc.wantData))
+			g.Expect(result.Text).To(Equal(tc.wantText))
+		})
+	}
 }
 
 func TestSendAgainAfterALostResponse(t *testing.T) {

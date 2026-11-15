@@ -27,6 +27,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	kagenta2a "github.com/kagent-dev/kagent/go/api/a2a"
 	kagentclient "github.com/kagent-dev/kagent/go/api/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -192,10 +193,12 @@ func fromA2A(task *a2a.Task) (*Task, error) {
 		result.State = TaskCompleted
 	case a2a.TaskStateFailed:
 		result.State = TaskFailed
+		result.FailureMessage = statusText(task.Status)
 	case a2a.TaskStateCanceled:
 		result.State = TaskCanceled
 	case a2a.TaskStateRejected:
 		result.State = TaskRejected
+		result.FailureMessage = statusText(task.Status)
 	case a2a.TaskStateInputRequired:
 		result.State = TaskInputRequired
 	case a2a.TaskStateAuthRequired:
@@ -206,36 +209,60 @@ func fromA2A(task *a2a.Task) (*Task, error) {
 	return result, nil
 }
 
-// structuredResult reads the last data part of the task's artifacts.
+// structuredResult prefers the latest kagent result over untyped A2A data.
+// Parts with a kagent activity type do not provide result data.
 func structuredResult(task *a2a.Task) (json.RawMessage, error) {
+	var fallback any
 	for _, artifact := range slices.Backward(task.Artifacts) {
 		for _, part := range slices.Backward(artifact.Parts) {
-			if data := part.Data(); data != nil {
+			if _, typed := part.Metadata[kagenta2a.PartTypeMetadataKey]; typed {
+				continue
+			}
+			data := part.Data()
+			if data == nil {
+				continue
+			}
+			if kagenta2a.IsStructuredOutputPart(part) {
 				return json.Marshal(data)
+			}
+			if fallback == nil {
+				fallback = data
 			}
 		}
 	}
-	return nil, nil
+	if fallback == nil {
+		return nil, nil
+	}
+	return json.Marshal(fallback)
 }
 
 // said gathers what the agent said in a task: the text of its artifacts, or
 // of its status message when it produced none.
 func said(task *a2a.Task) string {
 	var text []string
-	add := func(parts a2a.ContentParts) {
-		for _, part := range parts {
-			if value := part.Text(); value != "" {
-				text = append(text, value)
-			}
-		}
-	}
 	for _, artifact := range task.Artifacts {
-		add(artifact.Parts)
+		text = appendTextParts(text, artifact.Parts)
 	}
-	if len(text) == 0 && task.Status.Message != nil {
-		add(task.Status.Message.Parts)
+	if len(text) == 0 {
+		return statusText(task.Status)
 	}
 	return strings.Join(text, "\n")
+}
+
+func statusText(taskStatus a2a.TaskStatus) string {
+	if taskStatus.Message == nil {
+		return ""
+	}
+	return strings.Join(appendTextParts(nil, taskStatus.Message.Parts), "\n")
+}
+
+func appendTextParts(text []string, parts a2a.ContentParts) []string {
+	for _, part := range parts {
+		if value := part.Text(); value != "" {
+			text = append(text, value)
+		}
+	}
+	return text
 }
 
 // classifyTask turns a failed call into the outcome callers act on. Failures

@@ -59,6 +59,7 @@ const (
 	sendTimeout         = 30 * time.Second
 	dispatchReservation = 2 * time.Minute
 	maxResultText       = 32 << 10
+	maxFailureMessage   = 1 << 10
 	maxEncodedData      = 512 << 10
 	maxJSONResultText   = 256 << 10
 
@@ -378,7 +379,9 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 func (r *Reconciler) observe(ctx context.Context, work *slipwayv1alpha1.Assignment, task *kagent.Task) (ctrl.Result, error) {
 	previous := work.Status.DeepCopy()
 	work.Status.TaskID = task.ID
-	work.Status.Phase, work.Status.Reason, work.Status.Message = phaseFor(task.State), string(task.State), ""
+	work.Status.Phase = phaseFor(task.State)
+	work.Status.Reason = string(task.State)
+	work.Status.Message = failureMessage(task)
 	setResult(work, task)
 	switch {
 	case !task.State.Waiting():
@@ -400,7 +403,7 @@ func (r *Reconciler) observe(ctx context.Context, work *slipwayv1alpha1.Assignme
 }
 
 func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
-	work.Status.Text = shorten(task.Text)
+	work.Status.Text = shorten(task.Text, maxResultText)
 	work.Status.Data = ""
 	data := task.Data
 	if len(data) == 0 && task.State == kagent.TaskCompleted && len(task.Text) > maxResultText && len(task.Text) <= maxJSONResultText {
@@ -419,6 +422,19 @@ func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
 		work.Status.Phase = slipwayv1alpha1.AssignmentFailed
 		work.Status.Reason = "ResultTooLarge"
 		work.Status.Message = "The structured result exceeds the Assignment limit"
+	}
+}
+
+func failureMessage(task *kagent.Task) string {
+	switch task.State {
+	case kagent.TaskFailed, kagent.TaskRejected:
+		detail := strings.TrimSpace(strings.ToValidUTF8(task.FailureMessage, "�"))
+		if detail == "" {
+			return "The kagent task " + strings.ToLower(string(task.State))
+		}
+		return shorten(detail, maxFailureMessage)
+	default:
+		return ""
 	}
 }
 
@@ -459,15 +475,14 @@ func poll() ctrl.Result {
 	return ctrl.Result{RequeueAfter: pollInterval}
 }
 
-func shorten(text string) string {
-	if len(text) <= maxResultText {
+func shorten(text string, limit int) string {
+	if len(text) <= limit {
 		return text
 	}
-	end := maxResultText
-	for !utf8.RuneStart(text[end]) {
-		end--
+	for !utf8.RuneStart(text[limit]) {
+		limit--
 	}
-	return text[:end]
+	return text[:limit]
 }
 
 func (r *Reconciler) callbackURL(work *slipwayv1alpha1.Assignment) string {

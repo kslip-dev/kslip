@@ -121,6 +121,38 @@ func TestWorkflowCancellationPreservesCompletedResultAndWaitsForSeat(t *testing.
 	g.Expect(run.Status.Steps[1].Phase).To(Equal(v1.WorkflowStepCanceled))
 }
 
+func TestWorkflowReportsAssignmentFailure(t *testing.T) {
+	const detail = "Provider returned HTTP 400 Bad Request"
+	for _, diagnostic := range []string{detail, ""} {
+		name := "with diagnostic"
+		want := "Failed: " + diagnostic
+		if diagnostic == "" {
+			name, want = "without diagnostic", "Failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+			g.Expect(err).NotTo(HaveOccurred())
+			set := createWorkflowTeam(t, g, kube)
+			run := &v1.WorkflowRun{Spec: v1.WorkflowRunSpec{AgentSet: set.Name, Steps: []v1.WorkflowStep{
+				workflowAgentStep("build"),
+			}}}
+			run.Namespace, run.GenerateName = set.Namespace, "workflow-run-"
+			createWorkflowTestObject(t, g, kube, run)
+			advanceWorkflow(t, g, kube, run, 4)
+			work := readWorkflowAssignment(t, g, kube, run, 0)
+			work.Status = v1.AssignmentStatus{Phase: v1.AssignmentFailed, Reason: "Failed", Message: diagnostic}
+			g.Expect(kube.Status().Update(t.Context(), work)).To(Succeed())
+
+			advanceWorkflow(t, g, kube, run, 2)
+			g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunFailed))
+			g.Expect(run.Status.Reason).To(Equal("AssignmentFailed"))
+			g.Expect(run.Status.Steps[0].Message).To(Equal(want))
+			g.Expect(run.Status.Message).To(Equal("step build: " + want))
+		})
+	}
+}
+
 func workflowAgentStep(name string) v1.WorkflowStep {
 	return v1.WorkflowStep{Name: name, Agent: &v1.WorkflowAgentStep{Group: "worker", Instructions: "Run " + name}}
 }
