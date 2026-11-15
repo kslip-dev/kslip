@@ -63,6 +63,11 @@ func (s *Server) Tasks(sessionID string) []*a2a.Task {
 // it, records what the agent said, and calls the task's callback as kagent
 // does.
 func (s *Server) Settle(taskID string, state a2a.TaskState, said string) {
+	s.SettleWithStatus(taskID, a2a.TaskStatus{State: state}, said)
+}
+
+// SettleWithStatus sets the terminal status separately from the artifact text.
+func (s *Server) SettleWithStatus(taskID string, terminal a2a.TaskStatus, said string) {
 	s.mu.Lock()
 	var held *task
 	for _, candidate := range s.tasks {
@@ -74,7 +79,7 @@ func (s *Server) Settle(taskID string, state a2a.TaskState, said string) {
 		s.mu.Unlock()
 		return
 	}
-	held.api.Status = a2a.TaskStatus{State: state}
+	held.api.Status = terminal
 	if said != "" {
 		held.api.Artifacts = []*a2a.Artifact{{ID: a2a.NewArtifactID(), Parts: a2a.ContentParts{a2a.NewTextPart(said)}}}
 	}

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	. "github.com/onsi/gomega"
@@ -218,6 +219,40 @@ func TestDispatchStopsOwnedWorkWaitingForInput(t *testing.T) {
 	b.phase(work, v1.AssignmentFailed)
 	b.g.Expect(work.Status.Reason).To(Equal("InputRequired"))
 	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+}
+
+func TestDispatchRecordsTerminalDiagnostic(t *testing.T) {
+	const detail = "Provider returned HTTP 400 Bad Request"
+	const narration = "I am checking the branch."
+	cases := []struct {
+		name   string
+		state  a2a.TaskState
+		detail string
+		want   string
+	}{
+		{"failed", a2a.TaskStateFailed, detail, detail},
+		{"rejected", a2a.TaskStateRejected, detail, detail},
+		{"missing detail", a2a.TaskStateFailed, "", "The kagent task failed"},
+		{"bounded detail", a2a.TaskStateFailed, detail + " " + strings.Repeat("界", 1024), detail},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newSeatBench(t)
+			work := b.create("first", time.Now(), false)
+			b.phase(work, v1.AssignmentRunning)
+			terminal := a2a.TaskStatus{State: tc.state}
+			if tc.detail != "" {
+				terminal.Message = a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(tc.detail))
+			}
+			b.server.SettleWithStatus(work.Status.TaskID, terminal, narration)
+			b.phase(work, v1.AssignmentFailed)
+			b.g.Expect(work.Status.Message).To(HavePrefix(tc.want))
+			b.g.Expect(work.Status.Message).NotTo(ContainSubstring(narration))
+			b.g.Expect(len(work.Status.Message)).To(BeNumerically("<=", 1024))
+			b.g.Expect(utf8.ValidString(work.Status.Message)).To(BeTrue())
+			b.g.Expect(work.Status.Text).To(Equal(narration))
+		})
+	}
 }
 
 func TestDispatchPreservesCompletionWhenAReplyArrivesLate(t *testing.T) {

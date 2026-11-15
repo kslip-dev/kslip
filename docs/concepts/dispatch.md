@@ -21,8 +21,9 @@ kubectl --namespace team-a get assignment checkout-tests -o yaml
 ```
 
 The status reports the phase, the kagent Session and task IDs, and the text
-or structured result when available. A JSON answer that exceeds the text
-preview can appear in the structured result. A missed kagent notification is
+or structured result when available. Failed and rejected kagent tasks report
+a bounded diagnostic in `status.message`. A JSON answer that exceeds the
+text preview can appear in the structured result. A missed kagent notification is
 recovered by reading task state on a timer. [Enable callbacks](../install.md#enable-kagent-callbacks)
 for faster task updates.
 
