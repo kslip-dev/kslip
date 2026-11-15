@@ -74,9 +74,10 @@ which sources it can access.
 The [candidate-only sample](../../config/samples/workflowrun-candidate.yaml)
 uses the same AgentSet and candidate schema. When the run reaches
 `Succeeded`, the `candidate` entry in `status.steps` contains the reported
-`output.candidateBranch` and full `output.commit` SHA. External CI checks
-that the remote branch tip matches the reported SHA before verifying that
-exact commit. The Git server can require the trusted CI check on the target
+`output.candidateBranch` and full `output.commit` SHA. The controller validates
+these fields against the schema. External CI reads the Git remote to confirm
+that the branch tip matches the reported SHA before verifying that exact
+commit. The Git server can require the trusted CI check on the target
 branch through [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging).
 External promotion runs outside Slipway's PathLease ordering and
 leased-path enforcement.
