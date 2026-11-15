@@ -219,8 +219,9 @@ spec:
                 description: TaskID is the kagent task that took the assignment.
                 type: string
               text:
-                description: Text is the last task response, bounded to fit in the
-                  resource.
+                description: |-
+                  Text contains the task's artifact text in order and falls back to the
+                  task status message when the artifacts contain no text. Its size is bounded.
                 type: string
             type: object
         required:

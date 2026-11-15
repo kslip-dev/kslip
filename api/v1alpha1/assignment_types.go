@@ -123,7 +123,8 @@ type AssignmentStatus struct {
 	// TaskID is the kagent task that took the assignment.
 	// +optional
 	TaskID string `json:"taskID,omitempty"`
-	// Text is the last task response, bounded to fit in the resource.
+	// Text contains the task's artifact text in order and falls back to the
+	// task status message when the artifacts contain no text. Its size is bounded.
 	// +optional
 	Text string `json:"text,omitempty"`
 	// Data is the task's structured result as JSON text. It can also carry
