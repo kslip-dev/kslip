@@ -76,11 +76,11 @@ func (run changeRun) cleanUpTask(ctx context.Context, task *v1.ChangeTaskStatus,
 		if *verifiedMerge || task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 			return true, run.renewDuringCleanup(ctx, task)
 		}
-		lock := run.gitLock()
-		if !lock.TryLock() {
+		release := TryAcquireGitSlot(run.gitLock(), GitChangeReadback)
+		if release == nil {
 			return true, run.renewDuringCleanup(ctx, task)
 		}
-		defer lock.Unlock()
+		defer release()
 		*verifiedMerge = true
 		landed, err := run.mergeLanded(ctx, task)
 		if err != nil {

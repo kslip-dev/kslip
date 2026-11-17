@@ -24,8 +24,9 @@ Tracking reads is what closes the gap between "no two leases change the same
 file" and "the result still builds". Work that changes a function and work
 that adds a caller of it change different files and conflict all the same.
 
-Order is decided by a rule, never negotiated. Which lease was first is a fact,
-and a rule gives the same answer on every pass.
+The controller records each lease's queue position with its first decision.
+This keeps a newly observed lease from moving ahead of a holder that has
+already started work.
 
 ## Groups
 
@@ -33,8 +34,11 @@ Leases are decided in groups: the leases of one namespace that name the same
 repository. A change to any lease of a group, including its creation and
 deletion, makes the controller decide the whole group again.
 
-Within a group the controller orders leases by creation time, and by name
-among leases created in the same second.
+The controller reads group membership and saved positions from the API server.
+It appends undecided leases after the existing queue, breaking ties by creation
+time and then name. Existing `Pending` and `Held` leases without a saved
+position keep precedence over undecided leases and receive positions in
+creation-time and name order.
 
 ## Deciding a group
 
@@ -51,7 +55,8 @@ On each pass the controller:
      later one's `mergeAfter`.
 3. Reports each lease `Pending` when its `waitingFor` holds anything and
    `Held` otherwise, and sets `MergeReady` when it is held and its
-   `mergeAfter` is empty.
+   `mergeAfter` is empty. It saves the decisions in queue order, recording
+   each new position in the same write as its first decision.
 4. Schedules the next pass for the moment the next lease of the group expires.
 
 A lease that is waiting still counts for the leases after it. Work that

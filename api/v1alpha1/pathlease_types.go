@@ -159,19 +159,26 @@ type PathLeaseStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// QueuePosition is the lease's fixed place in its repository queue.
+	// Smaller positions precede larger ones. An unset position means the
+	// controller has not assigned one.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	QueuePosition int64 `json:"queuePosition,omitempty"`
+
 	// Phase is Pending while the lease waits for earlier leases, Held while
 	// its work may proceed, and Expired once it was not renewed in time.
 	// +optional
 	Phase PathLeasePhase `json:"phase,omitempty"`
 
-	// WaitingFor names the earlier leases this lease waits for, in the order
-	// they were created. The lease is Pending while there are any.
+	// WaitingFor names the earlier leases this lease waits for, in queue
+	// order. The lease is Pending while there are any.
 	// +listType=atomic
 	// +optional
 	WaitingFor []string `json:"waitingFor,omitempty"`
 
 	// MergeAfter names the earlier leases whose work merges before this
-	// lease's, in the order they were created.
+	// lease's, in queue order.
 	// +listType=atomic
 	// +optional
 	MergeAfter []string `json:"mergeAfter,omitempty"`
@@ -192,6 +199,7 @@ type PathLeaseStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=slipway
+// +kubebuilder:selectablefield:JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Repository",type="string",JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Holder",type="string",JSONPath=".spec.holder"
 // +kubebuilder:printcolumn:name="Mode",type="string",JSONPath=".spec.mode"

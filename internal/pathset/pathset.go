@@ -78,25 +78,61 @@ func (p Pattern) Matches(path string) bool {
 }
 
 func matchSegments(pattern, path []string) bool {
-	if len(pattern) == 0 {
-		return len(path) == 0
+	patternIndex, pathIndex := 0, 0
+	afterWildcard, wildcardEnd := -1, 0
+	for pathIndex < len(path) {
+		switch {
+		case patternIndex < len(pattern) && pattern[patternIndex] == multi:
+			patternIndex++
+			afterWildcard, wildcardEnd = patternIndex, pathIndex
+		case patternIndex < len(pattern) && matchGlob(pattern[patternIndex], path[pathIndex]):
+			patternIndex++
+			pathIndex++
+		case afterWildcard >= 0:
+			// Extend only the most recent **. Matching the preceding
+			// pattern earlier leaves this wildcard more room to consume.
+			wildcardEnd++
+			patternIndex, pathIndex = afterWildcard, wildcardEnd
+		default:
+			return false
+		}
 	}
-	if pattern[0] == multi {
-		// ** takes no segment, or takes one and stays.
-		return matchSegments(pattern[1:], path) || (len(path) > 0 && matchSegments(pattern, path[1:]))
+	for _, segment := range pattern[patternIndex:] {
+		if segment != multi {
+			return false
+		}
 	}
-	return len(path) > 0 && matchGlob(pattern[0], path[0]) && matchSegments(pattern[1:], path[1:])
+	return true
 }
 
 // matchGlob reports whether a segment glob describes a segment.
 func matchGlob(glob, segment string) bool {
-	if glob == "" {
-		return segment == ""
+	prefix, rest, hasWildcard := strings.Cut(glob, "*")
+	if !hasWildcard {
+		return glob == segment
 	}
-	if glob[0] == '*' {
-		return matchGlob(glob[1:], segment) || (segment != "" && matchGlob(glob, segment[1:]))
+	segment, ok := strings.CutPrefix(segment, prefix)
+	if !ok {
+		return false
 	}
-	return segment != "" && glob[0] == segment[0] && matchGlob(glob[1:], segment[1:])
+	middle, suffix, multipleWildcards := strings.CutLast(rest, "*")
+	if !multipleWildcards {
+		return strings.HasSuffix(segment, rest)
+	}
+	segment, ok = strings.CutSuffix(segment, suffix)
+	if !ok {
+		return false
+	}
+	// Take the first occurrence of each literal after the previous one.
+	// A later occurrence would leave less space for the remaining literals.
+	for literal := range strings.SplitSeq(middle, "*") {
+		_, tail, found := strings.Cut(segment, literal)
+		if !found {
+			return false
+		}
+		segment = tail
+	}
+	return true
 }
 
 // Intersects reports whether some path is described by both patterns.

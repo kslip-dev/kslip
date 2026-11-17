@@ -29,10 +29,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
@@ -93,12 +95,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return result, errors.Join(err, state.save(ctx))
 }
 
-// SetupWithManager watches workflow-owned work and lease progress.
+// SetupWithManager watches workflow-owned work, lease progress, and seat availability.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := indexSeatWaiters(mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.WorkflowRun{}).
 		Owns(&v1.Assignment{}).
 		Watches(&v1.PathLease{}, handler.EnqueueRequestsFromMapFunc(enqueueLeaseRun)).
+		Watches(&v1.AgentSet{}, handler.EnqueueRequestsFromMapFunc(r.enqueueAgentSetWaiters),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1.AgentClaim{}, handler.EnqueueRequestsFromMapFunc(r.enqueueAvailableSeat),
+			builder.WithPredicates(seatAvailablePredicate())).
+		Watches(&v1.Assignment{}, handler.EnqueueRequestsFromMapFunc(r.enqueueAssignmentRelease),
+			builder.WithPredicates(assignmentReleasePredicate())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }

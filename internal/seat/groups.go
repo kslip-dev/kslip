@@ -23,12 +23,36 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
+
+var (
+	seatSelectionCandidates = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "slipway_seat_selection_candidates",
+		Help:    "Number of bound seat candidates supplied to each idle seat selection.",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 11),
+	})
+	seatSelectionLists = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "slipway_seat_selection_assignment_lists",
+		Help:    "Number of Assignment list requests attempted by each idle seat selection.",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 11),
+	})
+	seatSelectionDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name: "slipway_seat_selection_duration_seconds",
+		Help: "Time spent selecting an idle seat, including Assignment list requests.",
+	})
+)
+
+func init() {
+	metrics.Registry.MustRegister(seatSelectionCandidates, seatSelectionLists, seatSelectionDuration)
+}
 
 // ErrGroupMissing reports a group that is not defined by the AgentSet.
 var ErrGroupMissing = errors.New("claim group missing")
@@ -95,11 +119,19 @@ func (s *GroupSeats) Bound(name string) ([]*v1.AgentClaim, error) {
 // reserved identifies seats already planned for another step in the run.
 // The Assignment queue serializes admissions if two callers select the same seat.
 func SelectIdle(ctx context.Context, reader client.Reader, claims []*v1.AgentClaim, reserved func(string) bool) (string, error) {
+	start := time.Now()
+	lists := 0
+	defer func() {
+		seatSelectionCandidates.Observe(float64(len(claims)))
+		seatSelectionLists.Observe(float64(lists))
+		seatSelectionDuration.Observe(time.Since(start).Seconds())
+	}()
 	for _, claim := range claims {
 		if claim.Status.ActiveAssignment != nil || claim.Status.Replacing || reserved != nil && reserved(claim.Name) {
 			continue
 		}
 		queue := &v1.AssignmentList{}
+		lists++
 		if err := reader.List(ctx, queue, client.InNamespace(claim.Namespace),
 			client.MatchingFieldsSelector{Selector: queueSelector(claim.Name)}, client.Limit(1)); err != nil {
 			return "", err

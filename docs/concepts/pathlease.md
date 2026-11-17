@@ -92,8 +92,11 @@ function touch different files, and still break each other.
 
 ## Order
 
-The leases of a repository are ordered by creation time: the earlier lease
-goes first. Leases created in the same second are ordered by name.
+The controller gives each lease a position at the end of its repository's
+queue when it first reports the lease as `Pending` or `Held`. When several
+leases are waiting for their first decision, it takes them by creation time
+and then by name. A lease keeps its position when it is renewed or moves
+from `Pending` to `Held`.
 
 ## Modes
 
@@ -114,6 +117,7 @@ migrations and lock files.
 
 | Field | Description |
 |---|---|
+| `queuePosition` | The lease's fixed place in the repository queue. Smaller positions go first. |
 | `phase` | `Pending`, `Held` or `Expired`. |
 | `waitingFor` | The earlier leases this lease waits for. The lease is `Pending` while there are any. |
 | `mergeAfter` | The earlier leases whose work merges before this lease's. |

@@ -43,11 +43,15 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 	if task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 		return false, nil
 	}
-	lock := run.gitLock()
-	if !lock.TryLock() {
+	operation := GitChangeMerge
+	if task.MergeCommit != "" {
+		operation = GitChangeReadback
+	}
+	release := TryAcquireGitSlot(run.gitLock(), operation)
+	if release == nil {
 		return false, errGitBusy
 	}
-	defer lock.Unlock()
+	defer release()
 
 	if task.MergeCommit != "" {
 		landed, err := run.mergeLanded(ctx, task)

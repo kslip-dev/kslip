@@ -110,7 +110,28 @@ CustomResourceDefinitions and the pinned Helm binary.
 make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run TestClaimBindsToASession -v'
 ```
 
+The queue benchmarks use envtest to measure seat selection with queued work on
+every candidate and PathLease reconciliation with disjoint claims on one
+repository. They report Assignment lists and lease pairs per operation.
+
+```sh
+make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run NoTests -bench QueueScans -benchtime=10x'
+```
+
 A verbose run of `internal/controller` also prints the controller's logs.
+
+The Git slot benchmark measures acquisition wait and busy attempts for batches
+of four real HTTP Git merges, each on a separate local repository.
+
+```sh
+make test TEST_PACKAGES=./internal/change TEST_ARGS='-run NoTests -bench BenchmarkGitSlot -benchtime=5x'
+```
+
+The steady workload spaces merge arrivals 150 ms apart. The burst workload
+makes all four eligible together. Each waiting benchmark worker polls every
+10 ms. The benchmark reports the 95th percentile acquisition wait and busy
+attempts per merge. Controller requeues have their own cadence, and real Git
+remotes add network and repository work.
 
 ## End-to-end tests
 

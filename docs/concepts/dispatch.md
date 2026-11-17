@@ -44,3 +44,23 @@ or authorization.
 
 The controller expires finished assignments after 24 hours. A Change can
 hold its assignment results past that period while it is still running.
+
+## Dispatch metrics
+
+`slipway_assignment_dispatch_latency_seconds` measures the time from Assignment
+creation to recording its first kagent task ID. It includes queueing and
+recovery. `slipway_assignment_send_duration_seconds` measures each gateway send,
+with separate series for opening messages and replies and for success and error.
+
+The receiver keeps one pending notification per seat. It counts valid notices
+in `slipway_seat_notifications_total` as enqueued, coalesced with a pending notice,
+or dropped when the bounded queue has no room. Polling still reads task state
+when a notification is missed.
+
+`slipway_seat_notification_reconciles_total` counts reconciliations that consume
+a pending notice, including ones that do not need a task read.
+`slipway_seat_task_reads_total` counts whether a task read changed Assignment
+status, found unchanged status, confirmed the task was missing, or failed. Its
+`source` label is `notification` when a pending notice was present at the start
+of the reconcile and `watch_or_poll` otherwise. Watch events, poll timers, and
+notices share a work queue, so the label records the presence of a hint.

@@ -282,14 +282,14 @@ func TestGitMergeReportsAttemptForUnconfirmedPush(t *testing.T) {
 func acceptLease(context.Context, LeaseKey) error { return nil }
 
 type gitFixture struct {
-	t       *testing.T
+	t       testing.TB
 	root    string
 	work    string
 	bare    string
 	initial string
 }
 
-func newGitFixture(t *testing.T) *gitFixture {
+func newGitFixture(t testing.TB) *gitFixture {
 	t.Helper()
 	root := t.TempDir()
 	f := &gitFixture{t: t, root: root, work: filepath.Join(root, "work"), bare: filepath.Join(root, "repo.git")}

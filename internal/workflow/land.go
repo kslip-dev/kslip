@@ -99,11 +99,11 @@ func (s runState) acquireLease(
 func (s runState) land(
 	ctx context.Context, spec v1.WorkflowStep, step *v1.WorkflowStepStatus, key change.LeaseKey, inputs *landInputs,
 ) (bool, error) {
-	slot := s.lock()
-	if !slot.TryLock() {
+	release := change.TryAcquireGitSlot(s.lock(), change.GitWorkflowLand)
+	if release == nil {
 		return false, nil
 	}
-	defer slot.Unlock()
+	defer release()
 
 	if err := s.checkActive(ctx); err != nil {
 		return false, err
@@ -186,11 +186,11 @@ func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v
 	if time.Now().Before(step.Push.ReadAfter.Time) {
 		return false, nil
 	}
-	slot := s.lock()
-	if !slot.TryLock() {
+	release := change.TryAcquireGitSlot(s.lock(), change.GitWorkflowReadback)
+	if release == nil {
 		return false, nil
 	}
-	defer slot.Unlock()
+	defer release()
 	input := change.MergeInput{Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch, Commit: step.Push.Commit}
 	// The readback identifies the target by the saved commit. It does not
 	// depend on the candidate branch still being present.

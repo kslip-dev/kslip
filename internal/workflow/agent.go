@@ -35,6 +35,8 @@ import (
 
 const (
 	workflowStopUnconfirmed = "StopUnconfirmed"
+	waitingForAgentSet      = "WaitingForAgentSet"
+	waitingForSeat          = "WaitingForSeat"
 	maxPromptBytes          = 48 << 10
 )
 
@@ -94,7 +96,7 @@ func (s runState) selectSeat(
 		key := client.ObjectKey{Namespace: s.run.Namespace, Name: s.run.Spec.AgentSet}
 		groups, err := seat.LoadGroupSeats(ctx, s.reader(), key)
 		if apierrors.IsNotFound(err) {
-			step.Reason = "WaitingForAgentSet"
+			step.Reason = waitingForAgentSet
 			return false, nil
 		}
 		if err != nil {
@@ -114,7 +116,7 @@ func (s runState) selectSeat(
 		return false, err
 	}
 	if claim == "" {
-		step.Reason = "WaitingForSeat"
+		step.Reason = waitingForSeat
 		return false, nil
 	}
 	key := s.childKey("assignment", step.Name)
