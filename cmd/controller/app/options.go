@@ -63,6 +63,8 @@ type Options struct {
 	CallbackKeysURL string
 	// CallbackIssuer is the expected issuer of signed notifications.
 	CallbackIssuer string
+	// Verifiers is a JSON map of registered verifier names to immutable images.
+	Verifiers string
 
 	// skipNameValidation lets one process build several managers, which tests
 	// do and the binary does not.
@@ -108,6 +110,8 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"The URL where kagent publishes the keys it signs notifications with.")
 	fs.StringVar(&o.CallbackIssuer, "callback-issuer", o.CallbackIssuer,
 		"The issuer a signed notification names. When empty, any issuer is accepted.")
+	fs.StringVar(&o.Verifiers, "verifiers", o.Verifiers,
+		"JSON map of operator-registered verifier names to images pinned by SHA-256 digest.")
 }
 
 func (o Options) validateCallbacks() error {

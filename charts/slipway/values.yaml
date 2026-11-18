@@ -46,6 +46,8 @@ controller:
     port: 8443
   # Additional command-line arguments for the controller manager.
   extraArgs: []
+  # Trusted verifier names and their image references pinned by SHA-256 digest.
+  verifiers: {}
   # Additional environment variables for the controller and Git. Use
   # valueFrom to read credentials from Secrets.
   env: []

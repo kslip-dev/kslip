@@ -1,0 +1,47 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+)
+
+func main() {
+	file, err := os.Open(os.Args[1])
+	if err != nil {
+		os.Exit(2)
+	}
+	decoder := json.NewDecoder(file)
+	required := map[string]bool{
+		"TestFactoryWritesRow":      false,
+		"TestFactoryRedelivery":     false,
+		"TestFactoryRecoversOutage": false,
+	}
+	for {
+		var record struct {
+			Action string
+			Test   string
+		}
+		err := decoder.Decode(&record)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			os.Exit(2)
+		}
+		if _, exists := required[record.Test]; !exists {
+			continue
+		}
+		if record.Action == "fail" {
+			os.Exit(1)
+		}
+		if record.Action == "pass" {
+			required[record.Test] = true
+		}
+	}
+	for _, passed := range required {
+		if !passed {
+			os.Exit(2)
+		}
+	}
+}

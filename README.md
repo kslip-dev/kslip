@@ -17,6 +17,7 @@ resources a team of agents needs on top.
 | [`Change`](docs/concepts/change.md) | A request that planner and builder seats turn into Git commits. |
 | [`PathLease`](docs/concepts/pathlease.md) | A claim on the repository paths a piece of work changes and depends on. Slipway orders or holds back work whose paths conflict. |
 | [`WorkflowRun`](docs/concepts/workflowrun.md) | A graph of agent steps with result handoffs, gates, and optional Git landing. |
+| [`WorkflowBacklog`](docs/concepts/workflowbacklog.md) | An ordered list of recipe runs with a shared deadline and a confirmed Git checkpoint. |
 
 ```yaml
 apiVersion: slipway.dev/v1alpha1

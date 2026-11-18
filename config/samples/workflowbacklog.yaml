@@ -1,0 +1,18 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowBacklog
+metadata:
+  name: checkout-delivery
+spec:
+  agentSet: checkout-workflow
+  repository: https://git.example.com/team/checkout.git
+  targetBranch: main
+  timeoutSeconds: 7200
+  items:
+    - name: consume-orders
+      recipe: {name: go-pubsub-consumer-v1, key: recipe.yaml}
+      inputs:
+        topic: orders
+        eventSchema: order-v1
+        table: orders
+        deduplicationKey: event_id
+      repairAttempts: 1

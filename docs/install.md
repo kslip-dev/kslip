@@ -141,6 +141,35 @@ slash removed. An empty JWKS URL allows unsigned notifications. A
 notification prompts a task read when it reaches the active controller.
 Standby replicas return a retryable response. Polling covers missed notifications.
 
+### Register verifier images
+
+An operator registers an image by digest for each verifier name used by
+WorkflowRuns. The Helm value `controller.verifiers` maps names to these
+images. The controller binary accepts the same map as JSON in
+`--verifiers`.
+
+```yaml
+controller:
+  verifiers:
+    go-pubsub: "registry.example.com/team/go-pubsub-verifier@sha256:<digest>"
+```
+
+The image entrypoint receives `SLIPWAY_REPOSITORY`, `SLIPWAY_TARGET_BRANCH`,
+`SLIPWAY_BASE_COMMIT`, `SLIPWAY_CANDIDATE_BRANCH`, and
+`SLIPWAY_CANDIDATE_COMMIT`. It verifies the checkout identity and runs the
+required suite. Exit zero means the required checks passed. Exit one means
+the candidate failed. Other exits and Jobs that cannot complete are
+infrastructure errors. For a rejection, write a short diagnostic to
+`/dev/termination-log`.
+
+Verifier Jobs run in the WorkflowRun namespace as an unprivileged user
+without a ServiceAccount token or the controller's Git credentials.
+Use the namespace's workload and network controls for verifier Pods and
+limit Job creation and Job status writes to trusted identities.
+The verifier's Git remote needs read access from that environment.
+The [pub/sub example](concepts/workflowbacklog.md#use-the-go-pubsub-recipe)
+uses the same verifier contract.
+
 ### Configure Git for changes
 
 The controller runs one Git merge or readback per repository at a time, with

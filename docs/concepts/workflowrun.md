@@ -1,8 +1,8 @@
 # WorkflowRun
 
 A `WorkflowRun` sequences work across groups in one
-[AgentSet](agentset.md). Each step runs an `agent` assignment or a Git
-`land` operation. Steps start when all their `dependsOn` steps succeed.
+[AgentSet](agentset.md). A step runs an `agent` assignment, a `verify` Job,
+or a Git `land` operation. Steps start when all their `dependsOn` steps succeed.
 Independent steps can run at the same time.
 
 ## Configure the groups
@@ -117,9 +117,38 @@ coordinate publication with other Slipway writers, while builds and QA can
 overlap. Each repository lands independently. A later failure leaves any
 earlier landing in place.
 
+## Reserve paths and verify independently
+
+Set `spec.repositoryLease` to claim static read and write paths for the run's
+repository and target branch. Slipway waits until the lease is held before
+it dispatches the graph. The controller records the live target SHA under
+that lease and supplies it to each agent. Set `baseCommit` on the lease to
+require a specific starting target. Use `mode: Exclusive` to hold back an
+overlapping run, or `mode: Ordered` to allow work to overlap and wait for
+preceding leases before publication. Ordered is the default.
+
+A `verify` step needs a repository lease and selects a candidate branch and
+commit from an agent dependency. It runs an operator-registered verifier
+image as a Kubernetes Job. The Job tests the exact candidate on the recorded
+base. Status records each Job attempt and its outcome. Use
+`infrastructureRetries` to retry runner errors against the same candidate.
+Each Job has its own `timeoutSeconds`, which defaults to 600 and is capped
+by the run deadline.
+
+A `land` step in a run with a repository lease uses the run-wide write
+paths. Omit the landing step's separate read and write fields in that case.
+Set `land.verification` to the name of a successful verifier dependency to
+require evidence for the exact candidate and base. Slipway fails the landing
+if the target changed after the base was recorded. The controller releases
+the run-wide lease after work and any push readback settle.
+
+[WorkflowBacklog](workflowbacklog.md) supplies the repository, target, and
+run-wide lease when it renders an immutable recipe as a WorkflowRun.
+
 ## Read or stop a run
 
-`status.steps` records assignments, results, and confirmed landed SHAs.
+`status.steps` records assignments, verifier attempts, results, and
+confirmed landed SHAs. Recipe steps include their original `recipePath`.
 An agent step's `readyAt` records when the controller first observes its
 dependencies satisfied, even when the step then waits for a seat.
 The timeout defaults to 45 minutes and accepts a positive Go duration up to

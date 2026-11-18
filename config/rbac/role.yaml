@@ -11,10 +11,26 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
   - api.kagent.dev
   resources:
   - agents
   verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
   - get
   - list
   - watch
@@ -45,6 +61,7 @@ rules:
   - agentsets/finalizers
   - assignments/finalizers
   - changes/finalizers
+  - workflowbacklogs/finalizers
   - workflowruns/finalizers
   verbs:
   - update
@@ -56,6 +73,7 @@ rules:
   - assignments/status
   - changes/status
   - pathleases/status
+  - workflowbacklogs/status
   - workflowruns/status
   verbs:
   - get
@@ -73,7 +91,7 @@ rules:
   - slipway.dev
   resources:
   - changes
-  - workflowruns
+  - workflowbacklogs
   verbs:
   - get
   - list
@@ -89,5 +107,16 @@ rules:
   - delete
   - get
   - list
+  - update
+  - watch
+- apiGroups:
+  - slipway.dev
+  resources:
+  - workflowruns
+  verbs:
+  - create
+  - get
+  - list
+  - patch
   - update
   - watch

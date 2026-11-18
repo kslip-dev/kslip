@@ -33,6 +33,7 @@ const (
 	ChangeReadback   Operation = "change_readback"
 	WorkflowLand     Operation = "workflow_land"
 	WorkflowReadback Operation = "workflow_readback"
+	ReadBranchTip    Operation = "read_branch_tip"
 )
 
 var (

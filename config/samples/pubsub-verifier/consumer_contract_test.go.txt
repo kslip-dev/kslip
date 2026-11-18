@@ -1,0 +1,56 @@
+package consumer
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+type factoryStore struct {
+	rows   map[string]Event
+	outage bool
+}
+
+func (s *factoryStore) Insert(_ context.Context, event Event) error {
+	if s.outage {
+		return errors.New("database unavailable")
+	}
+	if _, found := s.rows[event.ID]; found {
+		return ErrDuplicate
+	}
+	s.rows[event.ID] = event
+	return nil
+}
+
+func TestFactoryWritesRow(t *testing.T) {
+	store := &factoryStore{rows: make(map[string]Event)}
+	event := Event{ID: "order-1", Payload: "1 item"}
+	if err := Handle(t.Context(), store, event); err != nil || store.rows[event.ID] != event {
+		t.Fatalf("expected the event to be persisted, got rows %v and error %v", store.rows, err)
+	}
+}
+
+func TestFactoryRedelivery(t *testing.T) {
+	store := &factoryStore{rows: make(map[string]Event)}
+	event := Event{ID: "order-2", Payload: "2 items"}
+	for range 2 {
+		if err := Handle(t.Context(), store, event); err != nil {
+			t.Fatalf("redelivery failed: %v", err)
+		}
+	}
+	if len(store.rows) != 1 || store.rows[event.ID] != event {
+		t.Fatalf("redelivery changed the stored rows: %v", store.rows)
+	}
+}
+
+func TestFactoryRecoversOutage(t *testing.T) {
+	store := &factoryStore{rows: make(map[string]Event), outage: true}
+	event := Event{ID: "order-3", Payload: "3 items"}
+	if err := Handle(t.Context(), store, event); err == nil || len(store.rows) != 0 {
+		t.Fatalf("database failure returned rows %v and error %v", store.rows, err)
+	}
+	store.outage = false
+	if err := Handle(t.Context(), store, event); err != nil || store.rows[event.ID] != event {
+		t.Fatalf("retry failed with rows %v and error %v", store.rows, err)
+	}
+}

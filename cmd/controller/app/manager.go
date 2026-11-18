@@ -20,6 +20,7 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/backlog"
 	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/controller"
 	"github.com/tflynn3/slipway/internal/gitlimit"
@@ -189,9 +191,22 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if err := changes.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Change reconciler: %w", err)
 	}
-	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitLimiter: gitLimiter}
+	var verifiers map[string]string
+	if opts.Verifiers != "" {
+		if err := json.Unmarshal([]byte(opts.Verifiers), &verifiers); err != nil {
+			return fmt.Errorf("decode verifier registry: %w", err)
+		}
+	}
+	if err := workflow.ValidateVerifiers(verifiers); err != nil {
+		return err
+	}
+	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitLimiter: gitLimiter, Verifiers: verifiers}
 	if err := workflows.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register WorkflowRun reconciler: %w", err)
+	}
+	backlogs := &backlog.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	if err := backlogs.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register WorkflowBacklog reconciler: %w", err)
 	}
 	if notices != nil {
 		return addNotifications(mgr, opts, notices)
