@@ -296,7 +296,35 @@ func TestDispatchStopsOwnedWorkWaitingForInput(t *testing.T) {
 	b.server.Settle(work.Status.TaskID, a2a.TaskStateInputRequired, "A question")
 	b.phase(work, v1.AssignmentFailed)
 	b.g.Expect(work.Status.Reason).To(Equal("InputRequired"))
+	b.g.Expect(work.Status.Message).To(Equal("The assignment stopped because it needed an answer"))
 	b.g.Expect(b.server.Tasks(b.session)[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+}
+
+func TestDispatchPreservesWaitingDiagnosticAfterCancellationRetry(t *testing.T) {
+	const question = "Which branch should I use? "
+	const narration = "I am checking the branch."
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), true)
+	b.phase(work, v1.AssignmentRunning)
+	status := a2a.TaskStatus{State: a2a.TaskStateInputRequired,
+		Message: a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(question+strings.Repeat("界", 1024)))}
+	b.server.SettleWithStatus(work.Status.TaskID, status, narration)
+	b.phase(work, v1.AssignmentStopping)
+	diagnostic := work.Status.Message
+	b.g.Expect(diagnostic).To(HavePrefix(question))
+	b.g.Expect(len(diagnostic)).To(BeNumerically("<=", 1024))
+	b.g.Expect(utf8.ValidString(diagnostic)).To(BeTrue())
+
+	b.server.FailNext(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.Reason).To(Equal("StopUnconfirmed"))
+	b.g.Expect(work.Status.Message).To(Equal(diagnostic))
+
+	b.phase(work, v1.AssignmentFailed)
+	b.g.Expect(work.Status.Reason).To(Equal("InputRequired"))
+	b.g.Expect(work.Status.Message).To(Equal(diagnostic))
+	b.g.Expect(work.Status.Text).To(Equal(narration))
 }
 
 func TestDispatchRecordsTerminalDiagnostic(t *testing.T) {

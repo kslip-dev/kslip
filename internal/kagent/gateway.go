@@ -202,18 +202,19 @@ func fromA2A(task *a2a.Task) (*Task, error) {
 		result.State = TaskCompleted
 	case a2a.TaskStateFailed:
 		result.State = TaskFailed
-		result.FailureMessage = statusText(task.Status)
 	case a2a.TaskStateCanceled:
 		result.State = TaskCanceled
 	case a2a.TaskStateRejected:
 		result.State = TaskRejected
-		result.FailureMessage = statusText(task.Status)
 	case a2a.TaskStateInputRequired:
 		result.State = TaskInputRequired
 	case a2a.TaskStateAuthRequired:
 		result.State = TaskAuthRequired
 	default:
 		result.State = TaskWorking
+	}
+	if result.State.Settled() {
+		result.StatusMessage = statusText(task.Status)
 	}
 	return result, nil
 }

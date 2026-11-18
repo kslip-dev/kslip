@@ -59,15 +59,16 @@ const (
 	sendTimeout         = 30 * time.Second
 	dispatchReservation = 2 * time.Minute
 	maxResultText       = 32 << 10
-	maxFailureMessage   = 1 << 10
+	maxStatusMessage    = 1 << 10
 	maxEncodedData      = 512 << 10
 	maxJSONResultText   = 256 << 10
 
-	stopRequested       = "Canceled"
-	stopDeadline        = "DeadlineExceeded"
-	stopInputDeadline   = "InputTimedOut"
-	stopWorkflowLost    = "WorkflowLost"
-	stopWorkflowStopped = "WorkflowStopped"
+	stopRequested          = "Canceled"
+	stopDeadline           = "DeadlineExceeded"
+	stopInputDeadline      = "InputTimedOut"
+	stopWorkflowLost       = "WorkflowLost"
+	stopWorkflowStopped    = "WorkflowStopped"
+	stopUnconfirmedMessage = "The seat is waiting for kagent to confirm that the task stopped"
 )
 
 // Reconciler processes each seat's queue with one admitted Assignment at a time.
@@ -217,6 +218,7 @@ func (r *Reconciler) stop(
 	if reason == "" {
 		reason = "SessionLost"
 	}
+	waiting := kagent.TaskState(reason).Waiting()
 	if work.Status.SessionID != "" && work.Status.Phase != slipwayv1alpha1.AssignmentStopping {
 		work.Status.StopReason = reason
 		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentStopping, reason, "")
@@ -224,8 +226,12 @@ func (r *Reconciler) stop(
 	task, stopped, err := r.stopTask(ctx, work, now)
 	if err != nil {
 		if work.Status.Reason != "StopUnconfirmed" {
+			detail := stopUnconfirmedMessage
+			if waiting && work.Status.Message != "" {
+				detail = work.Status.Message
+			}
 			err = errors.Join(err, r.status(ctx, work, slipwayv1alpha1.AssignmentStopping,
-				"StopUnconfirmed", "The seat is waiting for kagent to confirm that the task stopped"))
+				"StopUnconfirmed", detail))
 		}
 		return ctrl.Result{}, err
 	}
@@ -241,6 +247,9 @@ func (r *Reconciler) stop(
 		work.Status.TaskID = task.ID
 	}
 	phase, message := stopOutcome(reason)
+	if waiting && work.Status.Message != "" && work.Status.Message != stopUnconfirmedMessage {
+		message = work.Status.Message
+	}
 	return changed(), r.status(ctx, work, phase, reason, message)
 }
 
@@ -448,7 +457,7 @@ func (r *Reconciler) observe(
 	work.Status.TaskID = task.ID
 	work.Status.Phase = phaseFor(task.State)
 	work.Status.Reason = string(task.State)
-	work.Status.Message = failureMessage(task)
+	work.Status.Message = assignmentMessage(task)
 	setResult(work, task)
 	switch {
 	case !task.State.Waiting():
@@ -498,17 +507,18 @@ func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
 	}
 }
 
-func failureMessage(task *kagent.Task) string {
+func assignmentMessage(task *kagent.Task) string {
 	switch task.State {
-	case kagent.TaskFailed, kagent.TaskRejected:
-		detail := strings.TrimSpace(strings.ToValidUTF8(task.FailureMessage, "�"))
-		if detail == "" {
+	case kagent.TaskFailed, kagent.TaskRejected, kagent.TaskInputRequired, kagent.TaskAuthRequired:
+		detail := strings.TrimSpace(strings.ToValidUTF8(task.StatusMessage, "�"))
+		if detail != "" {
+			return shorten(detail, maxStatusMessage)
+		}
+		if !task.State.Waiting() {
 			return "The kagent task " + strings.ToLower(string(task.State))
 		}
-		return shorten(detail, maxFailureMessage)
-	default:
-		return ""
 	}
+	return ""
 }
 
 func phaseFor(state kagent.TaskState) slipwayv1alpha1.AssignmentPhase {
