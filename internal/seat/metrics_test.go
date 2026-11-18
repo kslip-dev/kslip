@@ -32,10 +32,15 @@ func TestSeatMeasuresDispatchAndTaskReadOutcomes(t *testing.T) {
 	b := newSeatBench(t)
 	b.r.Notices = NewNoticeQueue()
 	work := b.create("instrumented", time.Now(), false)
+	b.update(work, func(work *v1.Assignment) {
+		work.Annotations = map[string]string{WorkflowStepReadyAtAnnotation: time.Now().Add(-time.Second).Format(time.RFC3339Nano)}
+	})
 
 	const dispatchMetric = "slipway_assignment_dispatch_latency_seconds"
+	const workflowMetric = "slipway_workflow_step_dispatch_latency_seconds"
 	const sendMetric = "slipway_assignment_send_duration_seconds"
 	beforeDispatch := histogramSamples(t, dispatchMetric, nil)
+	beforeWorkflow := histogramSamples(t, workflowMetric, nil)
 	openingSuccess := map[string]string{"kind": "opening", outcomeLabel: "success"}
 	beforeSend := histogramSamples(t, sendMetric, openingSuccess)
 	withoutHint := taskReads.WithLabelValues(readAfterWatchOrPoll, readUnchanged)
@@ -46,6 +51,7 @@ func TestSeatMeasuresDispatchAndTaskReadOutcomes(t *testing.T) {
 
 	b.phase(work, v1.AssignmentRunning)
 	b.g.Expect(histogramSamples(t, dispatchMetric, nil)).To(Equal(beforeDispatch + 1))
+	b.g.Expect(histogramSamples(t, workflowMetric, nil)).To(Equal(beforeWorkflow + 1))
 	b.g.Expect(histogramSamples(t, sendMetric, openingSuccess)).To(Equal(beforeSend + 1))
 	b.g.Expect(b.reconcile()).To(Succeed())
 	b.g.Expect(testutil.ToFloat64(withoutHint)).To(Equal(startWithoutHint + 1))
@@ -60,6 +66,7 @@ func TestSeatMeasuresDispatchAndTaskReadOutcomes(t *testing.T) {
 	b.g.Expect(testutil.ToFloat64(usefulHint)).To(Equal(startUsefulHint + 1))
 	b.g.Expect(testutil.ToFloat64(notificationReconciles)).To(Equal(startConsumed + 2))
 	b.g.Expect(histogramSamples(t, dispatchMetric, nil)).To(Equal(beforeDispatch + 1))
+	b.g.Expect(histogramSamples(t, workflowMetric, nil)).To(Equal(beforeWorkflow + 1))
 }
 
 func histogramSamples(t *testing.T, name string, labels map[string]string) uint64 {

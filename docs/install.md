@@ -143,9 +143,11 @@ Standby replicas return a retryable response. Polling covers missed notification
 
 ### Configure Git for changes
 
-The controller runs one Git merge or readback at a time. It requests a
-blobless fetch for commit ancestry. Remotes without Git filtering send a
-full pack. The chart defaults to a `1Gi` controller memory limit and a `2Gi`
+The controller runs one Git merge or readback per repository at a time, with
+a shared limit of two active repositories. Change and WorkflowRun use the
+same limit. Git requests a blobless fetch for commit ancestry. Remotes without
+Git filtering send a full pack. The chart defaults to a `1Gi` controller memory
+limit and a `2Gi`
 disk-backed scratch volume. Set `controller.resources` and
 `controller.gitScratchSizeLimit` to fit the repositories it serves.
 The controller connects to the repository over HTTP or HTTPS. Use an HTTPS
@@ -217,8 +219,8 @@ given one with `--metrics-cert-dir`.
 
 | Git metric | What it measures |
 |---|---|
-| `slipway_git_slot_attempts_total` | Attempts to acquire the shared Git slot, by operation and `acquired` or `busy` result. An operation can make several attempts across reconcile passes. |
-| `slipway_git_slot_hold_duration_seconds` | Distribution of seconds each acquired operation occupies the slot. The hold includes Kubernetes checks and Git work performed while the slot is held. |
+| `slipway_git_slot_attempts_total` | Attempts to acquire a Git slot, by operation and `acquired` or `busy` result. An operation can make several attempts across reconcile passes. |
+| `slipway_git_slot_hold_duration_seconds` | Distribution of seconds each acquired operation occupies a slot. The hold includes Kubernetes checks and Git work performed while the slot is held. |
 
 The operation labels are `change_merge`, `change_readback`, `workflow_land`
 and `workflow_readback`. Measure acquisition wait as elapsed time from work
@@ -228,7 +230,7 @@ histogram show contention and occupancy.
 | Queue metric | What it measures |
 |---|---|
 | `slipway_seat_selection_candidates` | Bound seats supplied to each idle-seat selection. |
-| `slipway_seat_selection_assignment_lists` | Assignment list requests attempted by each selection. |
+| `slipway_seat_selection_assignment_lists` | Live Assignment list requests attempted by each selection. |
 | `slipway_seat_selection_duration_seconds` | Selection time including those list requests. |
 | `slipway_pathlease_group_size` | Live leases in each evaluated repository queue. |
 | `slipway_pathlease_pairs_compared` | Lease pairs compared in each completed queue evaluation. |

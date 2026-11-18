@@ -109,9 +109,9 @@ type Tasks interface {
 	// Get returns a task's state and output without its message history. It
 	// returns ErrNotFound when the Session or the task does not exist.
 	Get(ctx context.Context, sessionID, taskID string) (*Task, error)
-	// Active returns the unfinished task of a Session, or nil when there is
-	// none. It returns ErrNotFound when the Session does not exist.
-	Active(ctx context.Context, sessionID string) (*Task, error)
+	// FindTaskByOpeningMessage reads the task opened by the message in this
+	// Session, including its result, or nil if the message is absent.
+	FindTaskByOpeningMessage(ctx context.Context, sessionID, messageID string) (*Task, error)
 	// Cancel ends a task of a Session and returns it. A task that has ended
 	// is returned as it is. Cancel returns ErrNotFound when the Session or
 	// the task does not exist.

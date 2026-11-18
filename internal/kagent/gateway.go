@@ -125,27 +125,36 @@ func (g *Gateway) Send(ctx context.Context, sessionID string, message Message) (
 	return fromA2A(task)
 }
 
-// Active implements Tasks.
-func (g *Gateway) Active(ctx context.Context, sessionID string) (*Task, error) {
+// FindTaskByOpeningMessage implements Tasks.
+func (g *Gateway) FindTaskByOpeningMessage(ctx context.Context, sessionID, messageID string) (*Task, error) {
 	client, ctx, cancel, err := g.session(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
 
-	// A Session holds one task that has not ended, so each state lists one
-	// task at most.
-	for _, state := range []a2a.TaskState{a2a.TaskStateSubmitted, a2a.TaskStateWorking,
-		a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired} {
-		listed, err := client.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: sessionID, Status: state, PageSize: 1})
+	request := &a2a.ListTasksRequest{ContextID: sessionID, PageSize: 100}
+	for {
+		page, err := client.ListTasks(ctx, request)
 		if err != nil {
 			return nil, classifyTask("list tasks", err)
 		}
-		if len(listed.Tasks) > 0 {
-			return fromA2A(listed.Tasks[0])
+		for _, task := range page.Tasks {
+			if task.ContextID != sessionID || len(task.History) == 0 || task.History[0].ID != messageID {
+				continue
+			}
+			// ListTasks omits artifacts. Fetch only the matching task's result.
+			found, err := client.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID, HistoryLength: new(0)})
+			if err != nil {
+				return nil, classifyTask("get task", err)
+			}
+			return fromA2A(found)
 		}
+		if page.NextPageToken == "" {
+			return nil, nil
+		}
+		request.PageToken = page.NextPageToken
 	}
-	return nil, nil
 }
 
 // Get implements Tasks.

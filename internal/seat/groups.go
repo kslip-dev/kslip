@@ -41,7 +41,7 @@ var (
 	})
 	seatSelectionLists = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "slipway_seat_selection_assignment_lists",
-		Help:    "Number of Assignment list requests attempted by each idle seat selection.",
+		Help:    "Number of live Assignment list requests attempted by each idle seat selection.",
 		Buckets: prometheus.ExponentialBuckets(1, 2, 11),
 	})
 	seatSelectionDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -115,10 +115,30 @@ func (s *GroupSeats) Bound(name string) ([]*v1.AgentClaim, error) {
 	return bound, nil
 }
 
-// SelectIdle chooses the first eligible claim with an empty assignment queue.
-// reserved identifies seats already planned for another step in the run.
-// The Assignment queue serializes admissions if two callers select the same seat.
-func SelectIdle(ctx context.Context, reader client.Reader, claims []*v1.AgentClaim, reserved func(string) bool) (string, error) {
+// AssignmentQueueIndex is the cached index of nonterminal Assignments by seat.
+const AssignmentQueueIndex = "seat.assignmentQueue"
+
+// AssignmentQueueKey indexes the seat a nonterminal Assignment keeps busy.
+func AssignmentQueueKey(object client.Object) []string {
+	work := object.(*v1.Assignment)
+	if work.Status.Phase.Terminal() {
+		return nil
+	}
+	return []string{work.Spec.ClaimName}
+}
+
+// HasQueuedAssignment reports whether the indexed cache sees work for a seat.
+func HasQueuedAssignment(ctx context.Context, cache client.Reader, seat client.ObjectKey) (bool, error) {
+	queue := &v1.AssignmentList{}
+	err := cache.List(ctx, queue, client.InNamespace(seat.Namespace),
+		client.MatchingFields{AssignmentQueueIndex: seat.Name}, client.Limit(1), client.UnsafeDisableDeepCopy)
+	return len(queue.Items) != 0, err
+}
+
+// SelectIdle prefers eligible claims whose cache shows an empty queue and
+// confirms availability live. A stale cache cannot hide the last idle seat.
+// The Assignment controller serializes admission when callers select the same seat.
+func SelectIdle(ctx context.Context, reader, cache client.Reader, claims []*v1.AgentClaim, reserved func(string) bool) (string, error) {
 	start := time.Now()
 	lists := 0
 	defer func() {
@@ -126,19 +146,70 @@ func SelectIdle(ctx context.Context, reader client.Reader, claims []*v1.AgentCla
 		seatSelectionLists.Observe(float64(lists))
 		seatSelectionDuration.Observe(time.Since(start).Seconds())
 	}()
+	checkLive := func(claim *v1.AgentClaim) (bool, error) {
+		queue := &v1.AssignmentList{}
+		lists++
+		err := reader.List(ctx, queue, client.InNamespace(claim.Namespace),
+			client.MatchingFieldsSelector{Selector: queueSelector(claim.Name)}, client.Limit(1))
+		return len(queue.Items) != 0, err
+	}
+	var skipped []*v1.AgentClaim
 	for _, claim := range claims {
 		if claim.Status.ActiveAssignment != nil || claim.Status.Replacing || reserved != nil && reserved(claim.Name) {
 			continue
 		}
-		queue := &v1.AssignmentList{}
-		lists++
-		if err := reader.List(ctx, queue, client.InNamespace(claim.Namespace),
-			client.MatchingFieldsSelector{Selector: queueSelector(claim.Name)}, client.Limit(1)); err != nil {
+		if cache != nil {
+			queued, err := HasQueuedAssignment(ctx, cache, client.ObjectKeyFromObject(claim))
+			if err == nil && queued {
+				skipped = append(skipped, claim)
+				continue
+			}
+		}
+		queued, err := checkLive(claim)
+		if err != nil {
 			return "", err
 		}
-		if len(queue.Items) == 0 {
+		if !queued {
 			return claim.Name, nil
 		}
+	}
+	if len(skipped) == 0 {
+		return "", nil
+	}
+	if len(skipped) == 1 {
+		queued, err := checkLive(skipped[0])
+		if queued || err != nil {
+			return "", err
+		}
+		return skipped[0].Name, nil
+	}
+
+	// Confirm cached-busy candidates together. If unrelated queues fill
+	// the page, check unresolved seats directly to bound API work.
+	queue := &v1.AssignmentList{}
+	lists++
+	if err := reader.List(ctx, queue, client.InNamespace(skipped[0].Namespace),
+		client.MatchingFieldsSelector{Selector: nonterminalAssignments()}, client.Limit(128)); err != nil {
+		return "", err
+	}
+	busy := make(map[string]struct{}, len(queue.Items))
+	for _, work := range queue.Items {
+		busy[work.Spec.ClaimName] = struct{}{}
+	}
+	for _, claim := range skipped {
+		if _, found := busy[claim.Name]; found {
+			continue
+		}
+		if queue.Continue != "" {
+			queued, err := checkLive(claim)
+			if err != nil {
+				return "", err
+			}
+			if queued {
+				continue
+			}
+		}
+		return claim.Name, nil
 	}
 	return "", nil
 }

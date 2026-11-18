@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
 func TestSeatWakeupsMatchWaitingSetAndGroup(t *testing.T) {
@@ -42,7 +43,7 @@ func TestSeatWakeupsMatchWaitingSetAndGroup(t *testing.T) {
 		waitingRun(namespace, "running", "pool", "builders", ""),
 		waitingRun("other", "other-namespace", "pool", "builders", waitingForSeat),
 	}
-	seat := &v1.AgentClaim{
+	claim := &v1.AgentClaim{
 		Namespace: namespace, Name: "seat",
 		Labels: map[string]string{v1.LabelAgentSetName: "pool", v1.LabelClaimGroup: "builders"},
 		OwnerReferences: []metav1.OwnerReference{{
@@ -51,17 +52,17 @@ func TestSeatWakeupsMatchWaitingSetAndGroup(t *testing.T) {
 		Status: v1.AgentClaimStatus{Phase: v1.AgentClaimBound, Session: &v1.BoundSession{ID: "session"}},
 	}
 	queued := &v1.Assignment{
-		Namespace: namespace, Name: "queued", Spec: v1.AssignmentSpec{ClaimName: seat.Name},
+		Namespace: namespace, Name: "queued", Spec: v1.AssignmentSpec{ClaimName: claim.Name},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithIndex(&v1.WorkflowRun{}, seatWaitIndex, waitingSeatKeys).
-		WithIndex(&v1.Assignment{}, queuedAssignmentIndex, queuedAssignmentClaim).
-		WithStatusSubresource(&v1.Assignment{}).WithObjects(seat, queued)
+		WithIndex(&v1.Assignment{}, seat.AssignmentQueueIndex, seat.AssignmentQueueKey).
+		WithStatusSubresource(&v1.Assignment{}).WithObjects(claim, queued)
 	for _, run := range waiters {
 		kube.WithObjects(run)
 	}
 	r := &Reconciler{Client: kube.Build()}
-	if requests := r.enqueueAvailableSeat(t.Context(), seat); len(requests) != 0 {
+	if requests := r.enqueueAvailableSeat(t.Context(), claim); len(requests) != 0 {
 		t.Fatalf("an existing queue blocks wakeups, got %v", requests)
 	}
 	terminal := queued.DeepCopy()
@@ -76,13 +77,13 @@ func TestSeatWakeupsMatchWaitingSetAndGroup(t *testing.T) {
 	if len(requests) != 1 || requests[0].NamespacedName != client.ObjectKeyFromObject(waiters[0]) {
 		t.Fatalf("waiters = %v, want team/waiting", requests)
 	}
-	busy := seat.DeepCopy()
+	busy := claim.DeepCopy()
 	busy.Status.ActiveAssignment = &v1.SeatAssignment{Name: queued.Name}
 	watch := seatAvailablePredicate()
-	if !watch.Update(event.UpdateEvent{ObjectOld: busy, ObjectNew: seat}) {
+	if !watch.Update(event.UpdateEvent{ObjectOld: busy, ObjectNew: claim}) {
 		t.Fatal("releasing a reservation must wake waiting runs")
 	}
-	if watch.Update(event.UpdateEvent{ObjectOld: seat, ObjectNew: seat.DeepCopy()}) {
+	if watch.Update(event.UpdateEvent{ObjectOld: claim, ObjectNew: claim.DeepCopy()}) {
 		t.Fatal("unrelated status churn must leave the run asleep")
 	}
 	set := &v1.AgentSet{}

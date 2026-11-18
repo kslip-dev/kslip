@@ -214,6 +214,9 @@ type WorkflowStepStatus struct {
 	// Message describes the state or outcome.
 	// +optional
 	Message string `json:"message,omitempty"`
+	// ReadyAt is when the controller first observes that an agent step's dependencies are satisfied.
+	// +optional
+	ReadyAt *metav1.MicroTime `json:"readyAt,omitempty"`
 	// ClaimName names the selected seat.
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`

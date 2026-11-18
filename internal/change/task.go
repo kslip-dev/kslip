@@ -124,7 +124,7 @@ func (run changeRun) selectBuilder(ctx context.Context, batch []v1.ChangeTaskSta
 	if err != nil {
 		return "", err
 	}
-	return seat.SelectIdle(ctx, run.reader(), claims, func(name string) bool {
+	return seat.SelectIdle(ctx, run.reader(), run.QueueCache, claims, func(name string) bool {
 		return slices.ContainsFunc(batch, func(task v1.ChangeTaskStatus) bool {
 			return task.Builder == name && task.Phase != v1.ChangeTaskSucceeded
 		})

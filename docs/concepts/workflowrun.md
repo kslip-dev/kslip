@@ -120,6 +120,8 @@ earlier landing in place.
 ## Read or stop a run
 
 `status.steps` records assignments, results, and confirmed landed SHAs.
+An agent step's `readyAt` records when the controller first observes its
+dependencies satisfied, even when the step then waits for a seat.
 The timeout defaults to 45 minutes and accepts a positive Go duration up to
 `2h`. The limit includes time spent waiting for seats or leases.
 

@@ -32,19 +32,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/seat"
 )
 
-const (
-	seatWaitIndex         = "workflow.seatWait"
-	queuedAssignmentIndex = "workflow.queuedAssignment"
-)
+const seatWaitIndex = "workflow.seatWait"
 
 func indexSeatWaiters(indexer client.FieldIndexer) error {
 	ctx := context.Background()
 	if err := indexer.IndexField(ctx, &v1.WorkflowRun{}, seatWaitIndex, waitingSeatKeys); err != nil {
 		return fmt.Errorf("index WorkflowRun seat waiters: %w", err)
 	}
-	if err := indexer.IndexField(ctx, &v1.Assignment{}, queuedAssignmentIndex, queuedAssignmentClaim); err != nil {
+	if err := indexer.IndexField(ctx, &v1.Assignment{}, seat.AssignmentQueueIndex, seat.AssignmentQueueKey); err != nil {
 		return fmt.Errorf("index queued Assignments by claim: %w", err)
 	}
 	return nil
@@ -68,15 +66,7 @@ func waitingSeatKeys(object client.Object) []string {
 	return slices.Collect(maps.Keys(keys))
 }
 
-func queuedAssignmentClaim(object client.Object) []string {
-	work := object.(*v1.Assignment)
-	if work.Status.Phase.Terminal() {
-		return nil
-	}
-	return []string{work.Spec.ClaimName}
-}
-
-func availableClaimGroup(claim *v1.AgentClaim) string {
+func unreservedClaimGroup(claim *v1.AgentClaim) string {
 	if !claim.DeletionTimestamp.IsZero() || claim.Status.Phase != v1.AgentClaimBound || claim.Status.Session == nil ||
 		claim.Status.Replacing || claim.Status.ActiveAssignment != nil {
 		return ""
@@ -98,8 +88,8 @@ func seatAvailablePredicate() predicate.Predicate {
 		UpdateFunc: func(update event.UpdateEvent) bool {
 			before := update.ObjectOld.(*v1.AgentClaim)
 			after := update.ObjectNew.(*v1.AgentClaim)
-			group := availableClaimGroup(after)
-			return group != "" && (before.UID != after.UID || group != availableClaimGroup(before))
+			group := unreservedClaimGroup(after)
+			return group != "" && (before.UID != after.UID || group != unreservedClaimGroup(before))
 		},
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	}
@@ -138,20 +128,18 @@ func (r *Reconciler) enqueueAssignmentRelease(ctx context.Context, object client
 
 func (r *Reconciler) enqueueAvailableSeat(ctx context.Context, object client.Object) []ctrl.Request {
 	claim := object.(*v1.AgentClaim)
-	group := availableClaimGroup(claim)
+	group := unreservedClaimGroup(claim)
 	if group == "" {
 		return nil
 	}
 	// Both the claim reservation and its queue must be clear. Whichever
 	// becomes available last provides a wakeup. Selection still reads live.
-	queue := &v1.AssignmentList{}
-	err := r.List(ctx, queue, client.InNamespace(claim.Namespace),
-		client.MatchingFields{queuedAssignmentIndex: claim.Name}, client.Limit(1))
+	queued, err := seat.HasQueuedAssignment(ctx, r.Client, client.ObjectKeyFromObject(claim))
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Read queue for available seat", "claim", client.ObjectKeyFromObject(claim))
 		return nil
 	}
-	if len(queue.Items) != 0 {
+	if queued {
 		return nil
 	}
 	return r.enqueueSeatWaiters(ctx, claim.Namespace, group)

@@ -182,6 +182,23 @@ func TestDispatchCancelsAnAcceptedSendWithNoRecordedTask(t *testing.T) {
 	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
 }
 
+func TestDispatchPreservesACompletedTaskWhenTheSendResponseWasLost(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("first", time.Now(), false)
+	b.phase(work, v1.AssignmentSending)
+	b.server.LoseNextResponses(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	tasks := b.server.Tasks(b.session)
+	b.g.Expect(tasks).To(HaveLen(1))
+	b.server.Settle(string(tasks[0].ID), a2a.TaskStateCompleted, "finished")
+
+	b.update(work, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(work, v1.AssignmentSucceeded)
+	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
+	b.g.Expect(work.Status.Text).To(Equal("finished"))
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+}
+
 func TestDispatchRequiresTheOwningWorkflow(t *testing.T) {
 	for _, name := range []string{"missing", "replaced", "stopped"} {
 		t.Run(name, func(t *testing.T) {

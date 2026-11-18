@@ -17,24 +17,28 @@ limitations under the License.
 package change
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 func TestGitSlotMetrics(t *testing.T) {
-	const operation GitOperation = "test"
+	const operation gitlimit.Operation = "test"
 	before := readGitSlotMetrics(t, operation)
-	var slot sync.Mutex
-	release := TryAcquireGitSlot(&slot, operation)
+	var limiter gitlimit.Limiter
+	release := limiter.TryAcquire("example.org/repo", operation)
 	if release == nil {
 		t.Fatal("free slot was busy")
 	}
-	if second := TryAcquireGitSlot(&slot, operation); second != nil {
+	if second := limiter.TryAcquire("example.org/repo", operation); second != nil {
 		t.Fatal("held slot was acquired")
 	}
 	release()
@@ -44,12 +48,96 @@ func TestGitSlotMetrics(t *testing.T) {
 	}
 }
 
+func TestGitSlotsIsolateASlowRemote(t *testing.T) {
+	slow := newGitFixture(t)
+	fast := newGitFixture(t)
+	slowCandidate := slow.commit("task", slow.initial)
+	fastCandidate := fast.commit("task", fast.initial)
+	fastInput := fast.input(nil)
+	resume, started := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	signal := sync.OnceFunc(func() { close(started) })
+	slowInput := slow.input(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			signal()
+			select {
+			case <-resume:
+				next.ServeHTTP(w, r)
+			case <-r.Context().Done():
+			}
+		})
+	})
+	slowKey, err := RepositoryKey(slowInput.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastKey, err := RepositoryKey(fastInput.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var limiter gitlimit.Limiter
+	merger := GitMerger{CheckLease: acceptLease}
+	releaseSlow := limiter.TryAcquire(slowKey, gitlimit.WorkflowLand)
+	if releaseSlow == nil {
+		t.Fatal("slow repository could not start")
+	}
+	finished := make(chan error, 1)
+	go func() {
+		defer releaseSlow()
+		result, err := merger.Merge(ctx, slowInput)
+		if err == nil && result.Commit != slowCandidate {
+			err = fmt.Errorf("slow repository landed %q, want %q", result.Commit, slowCandidate)
+		}
+		finished <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("slow remote did not receive a request")
+	}
+
+	alias, err := RepositoryKey(slowInput.Repository + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release := limiter.TryAcquire(alias, gitlimit.ChangeReadback); release != nil {
+		release()
+		t.Fatal("same repository acquired a second slot")
+	}
+	releaseFast := limiter.TryAcquire(fastKey, gitlimit.ChangeMerge)
+	if releaseFast == nil {
+		t.Fatal("slow repository blocked the fast remote")
+	}
+	defer releaseFast()
+	if release := limiter.TryAcquire("example.org/third", gitlimit.WorkflowLand); release != nil {
+		release()
+		t.Fatal("a third repository exceeded the global cap")
+	}
+	result, err := merger.Merge(ctx, fastInput)
+	if err != nil || result.Commit != fastCandidate {
+		t.Fatalf("fast repository result while the slow remote was blocked: %+v, %v", result, err)
+	}
+	unblock()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("slow repository did not finish")
+	}
+}
+
 type gitSlotCounts struct {
 	acquired, busy float64
 	holds          uint64
 }
 
-func readGitSlotMetrics(t *testing.T, operation GitOperation) gitSlotCounts {
+func readGitSlotMetrics(t *testing.T, operation gitlimit.Operation) gitSlotCounts {
 	t.Helper()
 	families, err := metrics.Registry.Gather()
 	if err != nil {
@@ -111,7 +199,7 @@ func BenchmarkGitSlot(b *testing.B) {
 				fixtures[i], inputs[i] = fixture, input
 			}
 
-			var slot sync.Mutex
+			var limiter gitlimit.Limiter
 			var waits []time.Duration
 			var busyAttempts int
 			merger := &GitMerger{CheckLease: acceptLease}
@@ -125,15 +213,19 @@ func BenchmarkGitSlot(b *testing.B) {
 
 				start := time.Now()
 				for i, input := range inputs {
+					key, err := RepositoryKey(input.Repository)
+					if err != nil {
+						b.Fatal(err)
+					}
 					arrival := start.Add(time.Duration(i) * workload.spacing)
 					go func() {
 						time.Sleep(time.Until(arrival))
 						var sample gitSlotSample
-						release := TryAcquireGitSlot(&slot, GitChangeMerge)
+						release := limiter.TryAcquire(key, gitlimit.ChangeMerge)
 						for release == nil {
 							sample.busy++
 							time.Sleep(retryInterval)
-							release = TryAcquireGitSlot(&slot, GitChangeMerge)
+							release = limiter.TryAcquire(key, gitlimit.ChangeMerge)
 						}
 						sample.wait = time.Since(arrival)
 						result, err := merger.Merge(b.Context(), input)

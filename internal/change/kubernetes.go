@@ -80,7 +80,8 @@ const (
 type Kubernetes struct {
 	// Client reads directly from the API server so merge authorization uses
 	// the latest lease state.
-	Client client.Client
+	Client     client.Client
+	QueueCache client.Reader
 }
 
 // ResolveSeats finds an idle planner and the bound seats that set the batch size.
@@ -99,7 +100,7 @@ func (k *Kubernetes) ResolveSeats(ctx context.Context, change *slipwayv1alpha1.C
 	if err != nil {
 		return Seats{}, err
 	}
-	planner, err := seat.SelectIdle(ctx, k.Client, planners, nil)
+	planner, err := seat.SelectIdle(ctx, k.Client, k.QueueCache, planners, nil)
 	if err != nil {
 		return Seats{}, err
 	}

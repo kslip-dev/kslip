@@ -9,8 +9,11 @@ a replacement claim with the same name.
 
 [Change](change.md) and [WorkflowRun](workflowrun.md) select idle seats
 for new work from the requested AgentSet group. Both dispatch through
-claim-targeted Assignments. When another caller queues work for the same
-seat, the Assignment controller handles admission in queue order.
+claim-targeted Assignments. Seat discovery uses an indexed view of nonterminal
+Assignments and confirms queue state against the API server. If the index
+shows no available seat, a live queue check can find a seat the index still
+shows as busy. When another caller queues work for the same seat, the
+Assignment controller handles admission in queue order.
 
 Use the [sample Assignment](../../config/samples/assignment.yaml) to run the checkout tests.
 
@@ -38,7 +41,9 @@ authorization. Zero uses the overall deadline.
 Set `spec.cancel` to `true` to cancel work and keep its outcome on the resource.
 The controller stops admitted work before allowing the seat to take more.
 While kagent cannot confirm a stop, the assignment stays in `Stopping` and
-holds the seat.
+holds the seat. If the opening send's response is lost, cancellation looks up
+the original message in the selected Session. When the task already finished,
+the Assignment records its outcome.
 Set `spec.cancelOnWait` when the caller cannot answer a task that needs input
 or authorization.
 
@@ -49,7 +54,9 @@ hold its assignment results past that period while it is still running.
 
 `slipway_assignment_dispatch_latency_seconds` measures the time from Assignment
 creation to recording its first kagent task ID. It includes queueing and
-recovery. `slipway_assignment_send_duration_seconds` measures each gateway send,
+recovery. `slipway_workflow_step_dispatch_latency_seconds` starts when the
+WorkflowRun controller first sees the step's dependencies satisfied and ends
+at the same recorded task ID. It includes time spent waiting for an idle seat. `slipway_assignment_send_duration_seconds` measures each gateway send,
 with separate series for opening messages and replies and for success and error.
 
 The receiver keeps one pending notification per seat. It counts valid notices
