@@ -136,14 +136,12 @@ func TestWorkflowCancellationPreservesCompletedResultAndWaitsForSeat(t *testing.
 }
 
 func TestWorkflowReportsAssignmentFailure(t *testing.T) {
-	const detail = "Provider returned HTTP 400 Bad Request"
-	for _, diagnostic := range []string{detail, ""} {
-		name := "with diagnostic"
-		want := "Failed: " + diagnostic
-		if diagnostic == "" {
-			name, want = "without diagnostic", "Failed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, reason, diagnostic, want string }{
+		{"with diagnostic", "Failed", "Provider returned HTTP 400 Bad Request", "Failed: Provider returned HTTP 400 Bad Request"},
+		{"without diagnostic", "Failed", "", "Failed"},
+		{"waiting diagnostic", "InputRequired", "Which branch should I use?", "InputRequired: Which branch should I use?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
 			g.Expect(err).NotTo(HaveOccurred())
@@ -155,14 +153,14 @@ func TestWorkflowReportsAssignmentFailure(t *testing.T) {
 			createWorkflowTestObject(t, g, kube, run)
 			advanceWorkflow(t, g, kube, run, 4)
 			work := readWorkflowAssignment(t, g, kube, run, 0)
-			work.Status = v1.AssignmentStatus{Phase: v1.AssignmentFailed, Reason: "Failed", Message: diagnostic}
+			work.Status = v1.AssignmentStatus{Phase: v1.AssignmentFailed, Reason: tc.reason, Message: tc.diagnostic}
 			g.Expect(kube.Status().Update(t.Context(), work)).To(Succeed())
 
 			advanceWorkflow(t, g, kube, run, 2)
 			g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunFailed))
 			g.Expect(run.Status.Reason).To(Equal("AssignmentFailed"))
-			g.Expect(run.Status.Steps[0].Message).To(Equal(want))
-			g.Expect(run.Status.Message).To(Equal("step build: " + want))
+			g.Expect(run.Status.Steps[0].Message).To(Equal(tc.want))
+			g.Expect(run.Status.Message).To(Equal("step build: " + tc.want))
 		})
 	}
 }

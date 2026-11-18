@@ -162,6 +162,8 @@ func TestReadAgentResult(t *testing.T) {
 			json: `{"value":1}`},
 		{name: "uncontracted plain text", status: v1.AssignmentStatus{Text: "Work complete"}, text: "Work complete"},
 		{name: "uncontracted empty text"},
+		{name: "uncontracted incomplete JSON", status: v1.AssignmentStatus{Text: "{example"}, text: "{example"},
+		{name: "uncontracted whole JSON", status: v1.AssignmentStatus{Text: `{"value":1}`}, json: `{"value":1}`},
 		{name: "required result is empty", status: v1.AssignmentStatus{Text: " \n"}, contract: stepContract{needsObject: true},
 			want: "agent returned no result"},
 		{name: "text with code fence", status: v1.AssignmentStatus{Text: "```json\n{}\n```"}, contract: stepContract{needsObject: true},
@@ -171,8 +173,15 @@ func TestReadAgentResult(t *testing.T) {
 		{name: "non-object", status: v1.AssignmentStatus{Data: `null`}, want: "expected a JSON object"},
 		{name: "escaped structured output too large", status: v1.AssignmentStatus{Data: `{"value":"` + strings.Repeat("&", 3000) + `"}`},
 			want: "agent result exceeds"},
-		{name: "escaped plain text output too large", status: v1.AssignmentStatus{Text: strings.Repeat("&", 3000)},
-			want: "agent result exceeds"},
+		{name: "consumed text JSON too large", status: v1.AssignmentStatus{Text: `{"value":"` + strings.Repeat("x", maxResultBytes) + `"}`},
+			contract: stepContract{needsObject: true},
+			want:     "agent result exceeds"},
+		{name: "escaped plain text is shortened", status: v1.AssignmentStatus{Text: strings.Repeat("&", 3000)},
+			text: strings.Repeat("&", (maxResultBytes-2)/6)},
+		{name: "preview retains a whole rune", status: v1.AssignmentStatus{Text: strings.Repeat("x", maxResultBytes-3) + "界"},
+			text: strings.Repeat("x", maxResultBytes-3)},
+		{name: "encoded text exactly at limit", status: v1.AssignmentStatus{Text: strings.Repeat("\n", (maxResultBytes-2)/2)},
+			text: strings.Repeat("\n", (maxResultBytes-2)/2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, text, err := readAgentResult(tc.status, tc.contract)

@@ -63,8 +63,10 @@ of runs that start after the edit. Use `output.schema` with an inline
 Draft-07 schema for a workflow-specific contract. Each step declares at
 most one schema source. `successWhen` evaluates a cost-limited CEL boolean
 expression over `inputs` and `output`. A schema error, a false gate, or a missing required
-handoff field fails the run. Results are limited to 16 KiB per step and the
-rendered instructions and context to 48 KiB per assignment.
+handoff field fails the run. Structured results are limited to 16 KiB per step.
+When a step returns plain text without an output contract or a downstream
+consumer, its status shows a preview limited to 16 KiB of JSON-encoded text.
+The rendered instructions and context are limited to 48 KiB per assignment.
 
 Retrieval is an agent assignment. The sample searches for short excerpts and
 hands their text and source URIs to backend. The retriever's tools determine
@@ -153,6 +155,9 @@ An agent step's `readyAt` records when the controller first observes its
 dependencies satisfied, even when the step then waits for a seat.
 The timeout defaults to 45 minutes and accepts a positive Go duration up to
 `2h`. The limit includes time spent waiting for seats or leases.
+
+The workflow stops an assignment whose task waits for input or authorization.
+The failure message includes the task's waiting diagnostic when available.
 
 Set `spec.cancel` to `true` to stop new work and retain the outcome.
 The seat checks the owning run's identity, state, and absolute deadline before

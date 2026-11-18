@@ -399,10 +399,27 @@ func readAgentResult(status v1.AssignmentStatus, contract stepContract) (*apiext
 			return nil, "", err
 		}
 	}
-	if _, err := boundedResult(status.Text); err != nil {
-		return nil, "", err
+	return nil, resultTextPreview(status.Text), nil
+}
+
+func resultTextPreview(text string) string {
+	text = strings.ToValidUTF8(text, "�")
+	if _, err := boundedResult(text); err == nil {
+		return text
 	}
-	return nil, status.Text, nil
+	// JSON escaping can grow the preview. Search rune boundaries so the
+	// stored prefix fits the encoded budget without splitting a character.
+	runes := []rune(text)
+	low, high := 0, len(runes)
+	for low < high {
+		mid := low + (high-low)/2
+		if _, err := boundedResult(string(runes[:mid+1])); err == nil {
+			low = mid + 1
+		} else {
+			high = mid
+		}
+	}
+	return string(runes[:low])
 }
 
 func boundedResult(value any) ([]byte, error) {
