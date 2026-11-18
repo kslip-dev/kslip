@@ -46,8 +46,60 @@ type WorkflowAgentStep struct {
 	Instructions string `json:"instructions"`
 }
 
+// WorkflowRepositoryLease reserves repository paths before dispatch.
+type WorkflowRepositoryLease struct {
+	// Repository is an HTTP or HTTPS Git remote without embedded credentials.
+	// +kubebuilder:validation:MaxLength=1024
+	Repository string `json:"repository"`
+	// TargetBranch identifies the branch used as the base of the candidate.
+	// +kubebuilder:validation:MaxLength=255
+	TargetBranch string `json:"targetBranch"`
+	// BaseCommit, when set, requires the target to start at this SHA.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	BaseCommit string `json:"baseCommit,omitempty"`
+	// Mode controls whether earlier conflicting leases block work or only landing.
+	// +optional
+	Mode PathLeaseMode `json:"mode,omitempty"`
+	// Reads lists paths the work depends on.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Reads []PathPattern `json:"reads,omitempty"`
+	// Writes lists paths the work may change.
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Writes []PathPattern `json:"writes"`
+}
+
+// WorkflowVerifyStep runs an independent Job against one candidate.
+type WorkflowVerifyStep struct {
+	// Verifier names an image registered by the controller operator.
+	// +kubebuilder:validation:MaxLength=63
+	Verifier string `json:"verifier"`
+	// CandidateBranch selects the branch reported by a dependency.
+	CandidateBranch WorkflowFieldRef `json:"candidateBranch"`
+	// Commit selects the exact candidate SHA reported by a dependency.
+	Commit WorkflowFieldRef `json:"commit"`
+	// InfrastructureRetries is the number of Job retries for infrastructure errors.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3
+	InfrastructureRetries int32 `json:"infrastructureRetries,omitempty"`
+	// TimeoutSeconds bounds one Job attempt. Zero uses 600 seconds.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3600
+	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+}
+
 // WorkflowLandStep fast-forwards a target branch to a verified candidate.
 type WorkflowLandStep struct {
+	// Verification names a successful verify dependency for the candidate and base.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Verification string `json:"verification,omitempty"`
 	// Repository is an HTTP or HTTPS Git remote without embedded credentials.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
@@ -106,6 +158,10 @@ type WorkflowSchemaReference struct {
 
 // WorkflowStep describes one node of a run.
 type WorkflowStep struct {
+	// RecipePath records the groups and leaf name of the originating recipe step.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	RecipePath string `json:"recipePath,omitempty"`
 	// Name identifies the step within the run.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
@@ -126,6 +182,9 @@ type WorkflowStep struct {
 	// Land fast-forwards a Git branch.
 	// +optional
 	Land *WorkflowLandStep `json:"land,omitempty"`
+	// Verify runs an operator-configured Job against the selected candidate.
+	// +optional
+	Verify *WorkflowVerifyStep `json:"verify,omitempty"`
 	// Output validates the agent result.
 	// +optional
 	Output *WorkflowStepOutput `json:"output,omitempty"`
@@ -137,7 +196,17 @@ type WorkflowStep struct {
 
 // WorkflowRunSpec declares the team, graph, and deadline.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancellation cannot be withdrawn"
+// +kubebuilder:validation:XValidation:rule="has(self.repositoryLease) == has(oldSelf.repositoryLease)",message="repositoryLease is fixed"
+// +kubebuilder:validation:XValidation:rule="has(self.finishBy) == has(oldSelf.finishBy)",message="finishBy is fixed"
 type WorkflowRunSpec struct {
+	// RepositoryLease claims paths before any step starts.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repositoryLease is immutable"
+	RepositoryLease *WorkflowRepositoryLease `json:"repositoryLease,omitempty"`
+	// FinishBy sets an absolute upper bound on the run deadline.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="finishBy is immutable"
+	FinishBy *metav1.Time `json:"finishBy,omitempty"`
 	// AgentSet names the team in the run's namespace.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -202,8 +271,39 @@ type WorkflowPushIntent struct {
 	ReadAfter metav1.MicroTime `json:"readAfter"`
 }
 
+// WorkflowVerification records the candidate, base and Job attempts.
+type WorkflowVerification struct {
+	BaseCommit      string `json:"baseCommit"`
+	CandidateBranch string `json:"candidateBranch"`
+	CandidateCommit string `json:"candidateCommit"`
+	Image           string `json:"image"`
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=4
+	Attempts []WorkflowVerificationAttempt `json:"attempts"`
+}
+
+// WorkflowVerificationAttempt names a Job and records its observed outcome.
+type WorkflowVerificationAttempt struct {
+	Job string `json:"job"`
+	// +optional
+	UID types.UID `json:"uid,omitempty"`
+	// +optional
+	Outcome string `json:"outcome,omitempty"`
+	// Diagnostic is the verifier's bounded termination message on rejection.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1027
+	Diagnostic string `json:"diagnostic,omitempty"`
+}
+
 // WorkflowStepStatus reports progress and durable results for a step.
 type WorkflowStepStatus struct {
+	// RecipePath identifies the procedural element in the recipe.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	RecipePath string `json:"recipePath,omitempty"`
+	// Verification records the verifier evidence for this step.
+	// +optional
+	Verification *WorkflowVerification `json:"verification,omitempty"`
 	// Name identifies the step.
 	Name string `json:"name"`
 	// Phase is the state of this step.
@@ -250,6 +350,12 @@ type WorkflowStepStatus struct {
 
 // WorkflowRunStatus records the deadline, step results, and cleanup progress.
 type WorkflowRunStatus struct {
+	// RepositoryLeaseUID identifies the run-wide lease after creation.
+	// +optional
+	RepositoryLeaseUID types.UID `json:"repositoryLeaseUID,omitempty"`
+	// BaseCommit is the target tip observed under the run-wide lease.
+	// +optional
+	BaseCommit string `json:"baseCommit,omitempty"`
 	// Phase is the state of the run.
 	// +optional
 	Phase WorkflowRunPhase `json:"phase,omitempty"`
@@ -288,6 +394,11 @@ type WorkflowRun struct {
 
 	Spec   WorkflowRunSpec   `json:"spec"`
 	Status WorkflowRunStatus `json:"status,omitempty"`
+}
+
+// RepositoryLeaseName is the deterministic name of the run-wide PathLease.
+func (run *WorkflowRun) RepositoryLeaseName() string {
+	return "workflow-" + string(run.UID) + "-lease-repository"
 }
 
 // WorkflowRunList lists WorkflowRuns.

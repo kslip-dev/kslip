@@ -64,6 +64,77 @@ spec:
                 description: Cancel stops new work and starts cleanup while retaining
                   the outcome.
                 type: boolean
+              finishBy:
+                description: FinishBy sets an absolute upper bound on the run deadline.
+                format: date-time
+                type: string
+                x-kubernetes-validations:
+                - message: finishBy is immutable
+                  rule: self == oldSelf
+              repositoryLease:
+                description: RepositoryLease claims paths before any step starts.
+                properties:
+                  baseCommit:
+                    description: BaseCommit, when set, requires the target to start
+                      at this SHA.
+                    maxLength: 64
+                    type: string
+                  mode:
+                    description: Mode controls whether earlier conflicting leases
+                      block work or only landing.
+                    enum:
+                    - Ordered
+                    - Exclusive
+                    type: string
+                  reads:
+                    description: Reads lists paths the work depends on.
+                    items:
+                      description: |-
+                        PathPattern describes a set of paths in a repository, relative to its root.
+                        Segments are separated by slashes. A segment that is exactly ** stands for
+                        any number of segments, including none. In any other segment, * stands for
+                        any run of characters within the segment.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^[^/]+(/[^/]+)*$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  repository:
+                    description: Repository is an HTTP or HTTPS Git remote without
+                      embedded credentials.
+                    maxLength: 1024
+                    type: string
+                  targetBranch:
+                    description: TargetBranch identifies the branch used as the base
+                      of the candidate.
+                    maxLength: 255
+                    type: string
+                  writes:
+                    description: Writes lists paths the work may change.
+                    items:
+                      description: |-
+                        PathPattern describes a set of paths in a repository, relative to its root.
+                        Segments are separated by slashes. A segment that is exactly ** stands for
+                        any number of segments, including none. In any other segment, * stands for
+                        any run of characters within the segment.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^[^/]+(/[^/]+)*$
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - repository
+                - targetBranch
+                - writes
+                type: object
+                x-kubernetes-validations:
+                - message: repositoryLease is immutable
+                  rule: self == oldSelf
               steps:
                 description: Steps are the nodes of the workflow.
                 items:
@@ -201,6 +272,11 @@ spec:
                           maxLength: 255
                           minLength: 1
                           type: string
+                        verification:
+                          description: Verification names a successful verify dependency
+                            for the candidate and base.
+                          maxLength: 63
+                          type: string
                         writes:
                           description: Writes lists the paths the work changes.
                           items:
@@ -279,11 +355,80 @@ spec:
                           must be set
                         rule: (has(self.schema)?1:0)+(has(self.schemaFrom)?1:0) ==
                           1
+                    recipePath:
+                      description: RecipePath records the groups and leaf name of
+                        the originating recipe step.
+                      maxLength: 255
+                      type: string
                     successWhen:
                       description: SuccessWhen is a boolean CEL expression evaluated
                         over inputs and output.
                       maxLength: 4096
                       type: string
+                    verify:
+                      description: Verify runs an operator-configured Job against
+                        the selected candidate.
+                      properties:
+                        candidateBranch:
+                          description: CandidateBranch selects the branch reported
+                            by a dependency.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                        commit:
+                          description: Commit selects the exact candidate SHA reported
+                            by a dependency.
+                          properties:
+                            field:
+                              description: Field is the exact JSON object key.
+                              maxLength: 128
+                              minLength: 1
+                              type: string
+                            step:
+                              description: Step names a direct or transitive dependency.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - field
+                          - step
+                          type: object
+                        infrastructureRetries:
+                          description: InfrastructureRetries is the number of Job
+                            retries for infrastructure errors.
+                          format: int32
+                          maximum: 3
+                          minimum: 0
+                          type: integer
+                        timeoutSeconds:
+                          description: TimeoutSeconds bounds one Job attempt. Zero
+                            uses 600 seconds.
+                          format: int32
+                          maximum: 3600
+                          minimum: 0
+                          type: integer
+                        verifier:
+                          description: Verifier names an image registered by the controller
+                            operator.
+                          maxLength: 63
+                          type: string
+                      required:
+                      - candidateBranch
+                      - commit
+                      - verifier
+                      type: object
                   required:
                   - name
                   type: object
@@ -310,10 +455,18 @@ spec:
             x-kubernetes-validations:
             - message: cancellation cannot be withdrawn
               rule: '!oldSelf.cancel || self.cancel'
+            - message: repositoryLease is fixed
+              rule: has(self.repositoryLease) == has(oldSelf.repositoryLease)
+            - message: finishBy is fixed
+              rule: has(self.finishBy) == has(oldSelf.finishBy)
           status:
             description: WorkflowRunStatus records the deadline, step results, and
               cleanup progress.
             properties:
+              baseCommit:
+                description: BaseCommit is the target tip observed under the run-wide
+                  lease.
+                type: string
               cleanupMessage:
                 description: CleanupMessage describes outstanding stop or push confirmation.
                 type: string
@@ -343,6 +496,10 @@ spec:
                 type: string
               reason:
                 description: Reason identifies the current state or outcome.
+                type: string
+              repositoryLeaseUID:
+                description: RepositoryLeaseUID identifies the run-wide lease after
+                  creation.
                 type: string
               steps:
                 description: Steps holds results in workflow spec order.
@@ -420,9 +577,59 @@ spec:
                     reason:
                       description: Reason identifies the current state or outcome.
                       type: string
+                    recipePath:
+                      description: RecipePath identifies the procedural element in
+                        the recipe.
+                      maxLength: 255
+                      type: string
                     text:
                       description: Text is the bounded plain text returned by an agent.
                       type: string
+                    verification:
+                      description: Verification records the verifier evidence for
+                        this step.
+                      properties:
+                        attempts:
+                          items:
+                            description: WorkflowVerificationAttempt names a Job and
+                              records its observed outcome.
+                            properties:
+                              diagnostic:
+                                description: Diagnostic is the verifier's bounded
+                                  termination message on rejection.
+                                maxLength: 1027
+                                type: string
+                              job:
+                                type: string
+                              outcome:
+                                type: string
+                              uid:
+                                description: |-
+                                  UID is a type that holds unique ID values, including UUIDs.  Because we
+                                  don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                                  intent and helps make sure that UIDs and names do not get conflated.
+                                type: string
+                            required:
+                            - job
+                            type: object
+                          maxItems: 4
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        baseCommit:
+                          type: string
+                        candidateBranch:
+                          type: string
+                        candidateCommit:
+                          type: string
+                        image:
+                          type: string
+                      required:
+                      - attempts
+                      - baseCommit
+                      - candidateBranch
+                      - candidateCommit
+                      - image
+                      type: object
                   required:
                   - name
                   - phase

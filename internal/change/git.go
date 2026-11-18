@@ -48,6 +48,9 @@ const (
 // the commit the caller selected.
 var ErrCandidateChanged = errors.New("task branch changed during a merge attempt")
 
+// ErrCandidateUnchanged reports that the candidate is the recorded base itself.
+var ErrCandidateUnchanged = errors.New("candidate contains no commit ahead of the verified base")
+
 // ErrTargetMissing reports that the requested landing target branch does not exist.
 var ErrTargetMissing = errors.New("target branch does not exist")
 
@@ -114,7 +117,9 @@ type MergeInput struct {
 	Repository string
 	BaseBranch string
 	TaskBranch string
-	Lease      LeaseKey
+	// ExpectedBase is the exact base covered by independent verification.
+	ExpectedBase string
+	Lease        LeaseKey
 	// Commit, when set, is the only task tip this attempt may publish.
 	Commit string
 }
@@ -201,14 +206,22 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 	if in.Commit != "" && taskCommit != in.Commit {
 		return MergeResult{}, ErrCandidateChanged
 	}
-	landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	if landed {
-		// A previous push can land before a retry or lease failure. The lease
-		// authorizes updating the ref, and this path leaves the ref alone.
-		return MergeResult{Commit: taskCommit}, nil
+	if in.ExpectedBase != "" {
+		if baseCommit != in.ExpectedBase {
+			return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+		}
+		if taskCommit == baseCommit {
+			return MergeResult{}, ErrCandidateUnchanged
+		}
+	} else {
+		landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
+		if err != nil {
+			return MergeResult{}, err
+		}
+		if landed {
+			// A previous push can land before a retry or lease failure.
+			return MergeResult{Commit: taskCommit}, nil
+		}
 	}
 	forward, err := repo.ancestor(ctx, baseCommit, taskCommit)
 	if err != nil {
@@ -274,6 +287,29 @@ func (a *GitMerger) push(
 	result, resultErr := repo.checkPush(finishCtx, base, baseCommit, taskCommit, pushErr)
 	result.PushStarted = true
 	return result, resultErr
+}
+
+// ReadBranchTip reads a branch's exact remote revision.
+func ReadBranchTip(ctx context.Context, repository, branch string) (string, error) {
+	if _, err := RepositoryKey(repository); err != nil {
+		return "", err
+	}
+	if err := ValidateBranch(branch); err != nil {
+		return "", err
+	}
+	ref := "refs/heads/" + branch
+	output, err := gitRepository(".").run(ctx, "ls-remote", "--exit-code", "--refs", "--", repository, ref)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
+		return "", ErrTargetMissing
+	}
+	if err != nil {
+		return "", fmt.Errorf("read Git branch tip: %w", err)
+	}
+	commit, gotRef, found := strings.Cut(output, "\t")
+	if !found || gotRef != ref || !ValidCommit(commit) {
+		return "", errors.New("unexpected Git branch tip")
+	}
+	return commit, nil
 }
 
 // Landed tests whether the exact recorded task commit is in the base branch.

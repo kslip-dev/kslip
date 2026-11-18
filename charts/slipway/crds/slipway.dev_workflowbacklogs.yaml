@@ -1,0 +1,241 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workflowbacklogs.slipway.dev
+spec:
+  group: slipway.dev
+  names:
+    categories:
+    - slipway
+    kind: WorkflowBacklog
+    listKind: WorkflowBacklogList
+    plural: workflowbacklogs
+    singular: workflowbacklog
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.targetBranch
+      name: Target
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkflowBacklog runs a finite ordered list of recipes against
+          one target branch.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: WorkflowBacklogSpec declares the work to run on one target
+              branch.
+            properties:
+              agentSet:
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: agentSet is immutable
+                  rule: self == oldSelf
+              cancel:
+                default: false
+                description: Cancel stops the active run and leaves confirmed publication
+                  in the record.
+                type: boolean
+              items:
+                description: Items executes in order. Each item lands one independently
+                  verified candidate.
+                items:
+                  description: WorkflowBacklogItem instantiates one recipe in order.
+                  properties:
+                    inputs:
+                      additionalProperties:
+                        description: WorkflowRecipeInput is a bounded string supplied
+                          to the recipe.
+                        maxLength: 1024
+                        type: string
+                      description: Inputs supplies the named recipe parameters.
+                      maxProperties: 16
+                      type: object
+                    name:
+                      description: Name identifies this item in backlog status.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    recipe:
+                      description: WorkflowRecipeReference selects a recipe document
+                        in an immutable ConfigMap.
+                      properties:
+                        key:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - key
+                      - name
+                      type: object
+                    repairAttempts:
+                      description: RepairAttempts limits new candidates after independent
+                        verification rejects one.
+                      format: int32
+                      maximum: 3
+                      minimum: 0
+                      type: integer
+                  required:
+                  - name
+                  - recipe
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: items are immutable
+                  rule: self == oldSelf
+              repository:
+                maxLength: 1024
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: repository is immutable
+                  rule: self == oldSelf
+              targetBranch:
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: targetBranch is immutable
+                  rule: self == oldSelf
+              timeoutSeconds:
+                description: TimeoutSeconds bounds the whole backlog, including retries
+                  and waits.
+                format: int32
+                maximum: 86400
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: timeoutSeconds is immutable
+                  rule: self == oldSelf
+            required:
+            - agentSet
+            - items
+            - repository
+            - targetBranch
+            - timeoutSeconds
+            type: object
+            x-kubernetes-validations:
+            - message: cancellation cannot be withdrawn
+              rule: '!oldSelf.cancel || self.cancel'
+          status:
+            description: WorkflowBacklogStatus records progress and the confirmed
+              Git checkpoint.
+            properties:
+              baseCommit:
+                description: BaseCommit is the initial target SHA observed by the
+                  first attempt.
+                type: string
+              deadline:
+                format: date-time
+                type: string
+              items:
+                items:
+                  description: WorkflowBacklogItemStatus records recipe provenance
+                    and attempts for an item.
+                  properties:
+                    attempts:
+                      items:
+                        description: WorkflowBacklogAttempt identifies one child WorkflowRun
+                          and its observed outcome.
+                        properties:
+                          candidateCommit:
+                            type: string
+                          landedCommit:
+                            type: string
+                          message:
+                            type: string
+                          phase:
+                            description: WorkflowRunPhase records the lifecycle of
+                              a run.
+                            enum:
+                            - Pending
+                            - Running
+                            - Stopping
+                            - Succeeded
+                            - Failed
+                            - Canceled
+                            type: string
+                          reason:
+                            type: string
+                          runName:
+                            type: string
+                          runUID:
+                            description: |-
+                              UID is a type that holds unique ID values, including UUIDs.  Because we
+                              don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                              intent and helps make sure that UIDs and names do not get conflated.
+                            type: string
+                        required:
+                        - runName
+                        type: object
+                      maxItems: 4
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    name:
+                      type: string
+                    recipeDigest:
+                      description: RecipeDigest identifies the recipe document selected
+                        for all attempts.
+                      type: string
+                  required:
+                  - attempts
+                  - name
+                  - recipeDigest
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
+              lastPublishedCommit:
+                description: LastPublishedCommit is the last confirmed landing by
+                  this backlog.
+                type: string
+              message:
+                type: string
+              phase:
+                type: string
+              reason:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -86,6 +86,9 @@ func validateSpec(spec v1.WorkflowRunSpec, snapshots map[string]string) (*runSpe
 	if len(spec.Steps) == 0 || len(spec.Steps) > maxSteps {
 		return nil, fmt.Errorf("workflow needs between 1 and %d steps", maxSteps)
 	}
+	if err := validateRepositoryLease(spec.RepositoryLease); err != nil {
+		return nil, err
+	}
 	graph := &runSpec{timeout: timeout, steps: make(map[string]int, len(spec.Steps)), contracts: make(map[string]stepContract)}
 	for index, step := range spec.Steps {
 		if problems := validation.IsDNS1123Label(step.Name); len(problems) != 0 {
@@ -96,7 +99,7 @@ func validateSpec(spec v1.WorkflowRunSpec, snapshots map[string]string) (*runSpe
 		}
 		graph.steps[step.Name] = index
 	}
-	if err := graph.validateSteps(spec.Steps, snapshots); err != nil {
+	if err := graph.validateSteps(spec.Steps, snapshots, spec.RepositoryLease); err != nil {
 		return nil, err
 	}
 	return graph, nil
@@ -113,19 +116,26 @@ func parseTimeout(value string) (time.Duration, error) {
 	return timeout, nil
 }
 
-func (graph *runSpec) validateSteps(steps []v1.WorkflowStep, snapshots map[string]string) error {
+func (graph *runSpec) validateSteps(
+	steps []v1.WorkflowStep, snapshots map[string]string, lease *v1.WorkflowRepositoryLease,
+) error {
 	ancestors := make(map[string]map[string]struct{}, len(steps))
 	for _, step := range steps {
 		if err := graph.collectAncestors(steps, step.Name, ancestors); err != nil {
 			return err
 		}
-		contract, err := validateStep(step, snapshots)
+		contract, err := validateStep(step, snapshots, lease)
 		if err != nil {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 		graph.contracts[step.Name] = contract
 	}
 	for _, step := range steps {
+		if land := step.Land; land != nil && land.Verification != "" {
+			if _, ok := ancestors[step.Name][land.Verification]; !ok || steps[graph.steps[land.Verification]].Verify == nil {
+				return fmt.Errorf("step %q: verification must name a verify dependency", step.Name)
+			}
+		}
 		for _, reference := range fieldReferences(step) {
 			if _, ok := ancestors[step.Name][reference.Step]; !ok {
 				return fmt.Errorf("step %q references %q outside its dependencies", step.Name, reference.Step)
@@ -181,6 +191,9 @@ func fieldReferences(step v1.WorkflowStep) []v1.WorkflowFieldRef {
 	for _, ref := range step.InputsFrom {
 		refs = append(refs, ref)
 	}
+	if step.Verify != nil {
+		refs = append(refs, step.Verify.CandidateBranch, step.Verify.Commit)
+	}
 	if land := step.Land; land != nil {
 		refs = append(refs, land.CandidateBranch, land.Commit)
 		for _, ref := range []*v1.WorkflowFieldRef{land.ReadsFrom, land.WritesFrom} {
@@ -192,15 +205,28 @@ func fieldReferences(step v1.WorkflowStep) []v1.WorkflowFieldRef {
 	return refs
 }
 
-func validateStep(step v1.WorkflowStep, snapshots map[string]string) (stepContract, error) {
-	if (step.Agent == nil) == (step.Land == nil) {
-		return stepContract{}, errors.New("exactly one of agent or land is required")
+func validateStep(step v1.WorkflowStep, snapshots map[string]string, lease *v1.WorkflowRepositoryLease) (stepContract, error) {
+	kinds := 0
+	for _, present := range []bool{step.Agent != nil, step.Land != nil, step.Verify != nil} {
+		if present {
+			kinds++
+		}
 	}
-	if step.Land != nil {
+	if kinds != 1 {
+		return stepContract{}, errors.New("exactly one of agent, verify or land is required")
+	}
+	if step.Agent == nil {
 		if step.Output != nil || step.SuccessWhen != "" || len(step.InputsFrom) != 0 {
 			return stepContract{}, errors.New("output, successWhen and inputsFrom apply to agent steps")
 		}
-		return stepContract{}, validateLandSpec(step.Land)
+		if step.Verify != nil {
+			return stepContract{}, validateVerifySpec(step.Verify, lease)
+		}
+		land, err := landingWithLease(step.Land, lease)
+		if err != nil {
+			return stepContract{}, err
+		}
+		return stepContract{}, validateLandSpec(land)
 	}
 	if problems := validation.IsDNS1123Label(step.Agent.Group); len(problems) != 0 {
 		return stepContract{}, fmt.Errorf("group: %s", strings.Join(problems, ", "))

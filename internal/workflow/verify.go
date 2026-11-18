@@ -1,0 +1,302 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
+)
+
+const (
+	verificationPassed              = "Passed"
+	verificationRejected            = "Rejected"
+	verificationInfrastructureError = "InfrastructureError"
+	verifierContainer               = "verify"
+)
+
+var immutableImage = regexp.MustCompile(`^[^@[:space:]]+@sha256:[a-f0-9]{64}$`)
+
+// ValidateVerifiers checks the controller operator's registry of trusted verifier images.
+func ValidateVerifiers(images map[string]string) error {
+	for name, image := range images {
+		if problems := validation.IsDNS1123Label(name); len(problems) != 0 {
+			return fmt.Errorf("verifier name: %s", strings.Join(problems, ", "))
+		}
+		if !immutableImage.MatchString(image) {
+			return fmt.Errorf("verifier %q must use an image pinned by a sha256 digest", name)
+		}
+	}
+	return nil
+}
+
+func validateVerifySpec(step *v1.WorkflowVerifyStep, lease *v1.WorkflowRepositoryLease) error {
+	if lease == nil {
+		return errors.New("verify requires a repositoryLease")
+	}
+	if len(validation.IsDNS1123Label(step.Verifier)) != 0 {
+		return errors.New("verifier must be a DNS label")
+	}
+	if step.InfrastructureRetries < 0 || step.InfrastructureRetries > 3 {
+		return errors.New("infrastructureRetries must be between zero and three")
+	}
+	if step.TimeoutSeconds < 0 || step.TimeoutSeconds > 3600 {
+		return errors.New("verification timeoutSeconds must be between zero and 3600")
+	}
+	return nil
+}
+
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+
+func (s runState) advanceVerification(ctx context.Context, spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus) (bool, error) {
+	if step.Verification == nil {
+		return s.prepareVerification(spec, step), nil
+	}
+	evidence := step.Verification
+	attempt := &evidence.Attempts[len(evidence.Attempts)-1]
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Namespace: s.run.Namespace, Name: attempt.Job}
+	err := s.reader().Get(ctx, key, job)
+	switch {
+	case apierrors.IsNotFound(err) && attempt.UID == "":
+		return s.startVerification(ctx, step, key, attempt, spec.TimeoutSeconds)
+	case apierrors.IsNotFound(err):
+		return s.finishVerification(spec, step, verificationInfrastructureError)
+	case err != nil:
+		return false, err
+	case !metav1.IsControlledBy(job, s.run) || attempt.UID != "" && job.UID != attempt.UID:
+		return s.fail(step, "VerificationLost", errors.New("verifier Job identity changed")), nil
+	}
+	attempt.UID = job.UID
+	switch {
+	case jobCondition(job, batchv1.JobComplete):
+		return s.finishVerification(spec, step, verificationPassed)
+	case jobCondition(job, batchv1.JobFailed):
+		outcome, diagnostic, err := s.failedVerification(ctx, job)
+		if err != nil {
+			return false, err
+		}
+		attempt.Diagnostic = message(diagnostic)
+		return s.finishVerification(spec, step, outcome)
+	default:
+		return false, nil
+	}
+}
+
+func (s runState) prepareVerification(spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus) bool {
+	image, ok := s.Verifiers[spec.Verifier]
+	if !ok {
+		return s.fail(step, "VerifierUnavailable", fmt.Errorf("verifier %q is not registered", spec.Verifier))
+	}
+	branch, err := resolveString(spec.CandidateBranch, s.stored.Steps)
+	if err != nil || change.ValidateBranch(branch) != nil || branch == s.run.Spec.RepositoryLease.TargetBranch {
+		return s.fail(step, "InvalidInputs", errors.New("verifier requires a valid candidate branch distinct from the target"))
+	}
+	commit, err := resolveString(spec.Commit, s.stored.Steps)
+	if err != nil || !change.ValidCommit(commit) {
+		return s.fail(step, "InvalidInputs", errors.New("verifier requires a full candidate SHA"))
+	}
+	step.Verification = &v1.WorkflowVerification{
+		BaseCommit: s.run.Status.BaseCommit, CandidateBranch: branch, CandidateCommit: commit, Image: image,
+	}
+	s.planVerificationAttempt(step)
+	return true
+}
+
+func (s runState) planVerificationAttempt(step *v1.WorkflowStepStatus) {
+	evidence := step.Verification
+	ordinal := len(evidence.Attempts) + 1
+	// Job names must fit the DNS label used for the Job's Pod selector.
+	key := s.childKey("verify", fmt.Sprintf("%d-%d", s.stepIndex(step.Name), ordinal))
+	evidence.Attempts = append(evidence.Attempts, v1.WorkflowVerificationAttempt{Job: key.Name})
+	step.Phase = v1.WorkflowStepRunning
+	step.Reason = "Verifying"
+}
+
+func (s runState) stepIndex(name string) int {
+	return slices.IndexFunc(s.run.Spec.Steps, func(step v1.WorkflowStep) bool { return step.Name == name })
+}
+
+func (s runState) startVerification(
+	ctx context.Context, step *v1.WorkflowStepStatus, key client.ObjectKey, attempt *v1.WorkflowVerificationAttempt, timeout int32,
+) (bool, error) {
+	if err := s.checkActive(ctx); err != nil {
+		return false, err
+	}
+	deadline := time.Until(s.run.Status.Deadline.Time)
+	if deadline < time.Second {
+		return false, errRunStopping
+	}
+	if timeout == 0 {
+		timeout = 600
+	}
+	job := s.verifierJob(step.Verification, key, min(int64(deadline/time.Second), int64(timeout)))
+	err := s.Create(ctx, job)
+	switch {
+	case apierrors.IsAlreadyExists(err):
+		return true, nil
+	case apierrors.IsInvalid(err), apierrors.IsForbidden(err):
+		return s.fail(step, "VerifierUnavailable", errors.New("the API server refused the verifier Job")), nil
+	case err != nil:
+		return false, err
+	default:
+		attempt.UID = job.UID
+		return true, nil
+	}
+}
+
+func (s runState) verifierJob(evidence *v1.WorkflowVerification, key client.ObjectKey, seconds int64) *batchv1.Job {
+	lease := s.run.Spec.RepositoryLease
+	container := corev1.Container{
+		Name: verifierContainer, Image: evidence.Image,
+		Env: []corev1.EnvVar{
+			{Name: "SLIPWAY_REPOSITORY", Value: lease.Repository},
+			{Name: "SLIPWAY_TARGET_BRANCH", Value: strings.ReplaceAll(lease.TargetBranch, "$", "$$")},
+			{Name: "SLIPWAY_BASE_COMMIT", Value: evidence.BaseCommit},
+			{Name: "SLIPWAY_CANDIDATE_BRANCH", Value: strings.ReplaceAll(evidence.CandidateBranch, "$", "$$")},
+			{Name: "SLIPWAY_CANDIDATE_COMMIT", Value: evidence.CandidateCommit},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
+	}
+	return &batchv1.Job{
+		Namespace: key.Namespace, Name: key.Name, OwnerReferences: []metav1.OwnerReference{s.owner()},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: new(int32(0)), ActiveDeadlineSeconds: &seconds,
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				RestartPolicy: corev1.RestartPolicyNever, AutomountServiceAccountToken: new(false),
+				SecurityContext: &corev1.PodSecurityContext{
+					RunAsNonRoot: new(true), RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)),
+					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+				},
+				Containers: []corev1.Container{container},
+			}},
+		},
+	}
+}
+
+func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
+	return slices.ContainsFunc(job.Status.Conditions, func(actual batchv1.JobCondition) bool {
+		return actual.Type == condition && actual.Status == corev1.ConditionTrue
+	})
+}
+
+func (s runState) failedVerification(ctx context.Context, job *batchv1.Job) (string, string, error) {
+	pods := &corev1.PodList{}
+	err := s.reader().List(ctx, pods, client.InNamespace(job.Namespace),
+		client.MatchingLabels{batchv1.ControllerUidLabel: string(job.UID)})
+	if err != nil {
+		return "", "", err
+	}
+	for _, pod := range pods.Items {
+		if !metav1.IsControlledBy(&pod, job) {
+			continue
+		}
+		for _, container := range pod.Status.ContainerStatuses {
+			if ended := container.State.Terminated; container.Name == verifierContainer && ended != nil && ended.ExitCode == 1 {
+				return verificationRejected, ended.Message, nil
+			}
+		}
+	}
+	return verificationInfrastructureError, "", nil
+}
+
+func (s runState) finishVerification(spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus, outcome string) (bool, error) {
+	attempts := step.Verification.Attempts
+	attempts[len(attempts)-1].Outcome = outcome
+	switch outcome {
+	case verificationPassed:
+		step.Phase = v1.WorkflowStepSucceeded
+		step.Reason = "Verified"
+		return true, nil
+	case verificationRejected:
+		attempt := attempts[len(attempts)-1]
+		detail := fmt.Sprintf("verifier Job %s rejected the candidate", attempt.Job)
+		if attempt.Diagnostic != "" {
+			detail += ": " + attempt.Diagnostic
+		}
+		return s.fail(step, "VerificationRejected", errors.New(detail)), nil
+	default:
+		if len(attempts) <= int(spec.InfrastructureRetries) {
+			s.planVerificationAttempt(step)
+			return true, nil
+		}
+		return s.fail(step, "VerificationInfrastructureError", errors.New("verifier Job did not produce a verdict")), nil
+	}
+}
+
+func (s runState) verified(name string, inputs *landInputs) bool {
+	i := s.stepIndex(name)
+	if i < 0 || s.stored.Steps[i].Phase != v1.WorkflowStepSucceeded {
+		return false
+	}
+	evidence := s.stored.Steps[i].Verification
+	return evidence != nil &&
+		evidence.BaseCommit == s.run.Status.BaseCommit &&
+		evidence.CandidateBranch == inputs.candidateBranch && evidence.CandidateCommit == inputs.commit &&
+		len(evidence.Attempts) > 0 && evidence.Attempts[len(evidence.Attempts)-1].Outcome == verificationPassed
+}
+
+func (s runState) stopVerification(ctx context.Context, step *v1.WorkflowStepStatus) (bool, error) {
+	if step.Verification == nil {
+		return false, nil
+	}
+	attempts := step.Verification.Attempts
+	attempt := &attempts[len(attempts)-1]
+	if attempt.Outcome != "" {
+		return false, nil
+	}
+	key := client.ObjectKey{Namespace: s.run.Namespace, Name: attempt.Job}
+	job := &batchv1.Job{}
+	err := s.reader().Get(ctx, key, job)
+	switch {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !metav1.IsControlledBy(job, s.run) || attempt.UID != "" && job.UID != attempt.UID:
+		return false, nil
+	case jobCondition(job, batchv1.JobComplete) || jobCondition(job, batchv1.JobFailed):
+		return false, nil
+	default:
+		step.Message = "waiting for verifier Job to stop"
+		err := s.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground), client.Preconditions{UID: &job.UID})
+		return true, client.IgnoreNotFound(err)
+	}
+}

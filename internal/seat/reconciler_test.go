@@ -224,6 +224,24 @@ func TestDispatchRequiresTheOwningWorkflow(t *testing.T) {
 	}
 }
 
+func TestDispatchDoesNotStartAfterTheWorkflowLosesItsRepositoryLease(t *testing.T) {
+	b := newSeatBench(t)
+	run := newAssignmentWorkflow(b)
+	run.Spec.RepositoryLease = &v1.WorkflowRepositoryLease{
+		Repository: "https://git.example.org/team/repo", TargetBranch: "main", Writes: []v1.PathPattern{"cmd/**"},
+	}
+	run.Status.RepositoryLeaseUID = "lost-lease"
+	b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+
+	work := b.create("first", time.Now(), true)
+	b.update(work, func(work *v1.Assignment) {
+		work.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(run, v1.GroupVersion.WithKind("WorkflowRun"))}
+	})
+	b.phase(work, v1.AssignmentFailed)
+	b.g.Expect(work.Status.Reason).To(Equal(stopWorkflowStopped))
+	b.g.Expect(b.server.Tasks(b.session)).To(BeEmpty())
+}
+
 func TestDispatchRecoversAnAmbiguousSendAfterWorkflowCancellation(t *testing.T) {
 	b := newSeatBench(t)
 	run := newAssignmentWorkflow(b)

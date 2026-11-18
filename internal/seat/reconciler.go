@@ -446,7 +446,32 @@ func (r *Reconciler) workflowCutoff(
 	case run.Status.Phase != slipwayv1alpha1.WorkflowRunRunning || run.Status.Deadline == nil:
 		return time.Time{}, stopWorkflowStopped, nil
 	default:
+		if run.Spec.RepositoryLease != nil {
+			if reason, err := r.checkWorkflowRepositoryLease(ctx, run); err != nil || reason != "" {
+				return time.Time{}, reason, err
+			}
+		}
 		return run.Status.Deadline.Time, "", nil
+	}
+}
+
+func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *slipwayv1alpha1.WorkflowRun) (string, error) {
+	lease := &slipwayv1alpha1.PathLease{}
+	key := client.ObjectKey{Namespace: run.Namespace, Name: run.RepositoryLeaseName()}
+	err := r.reader().Get(ctx, key, lease)
+	switch {
+	case apierrors.IsNotFound(err):
+		return stopWorkflowStopped, nil
+	case err != nil:
+		return "", fmt.Errorf("read workflow repository lease: %w", err)
+	case run.Status.RepositoryLeaseUID == "" || lease.UID != run.Status.RepositoryLeaseUID || lease.Spec.Holder != key.Name:
+		return stopWorkflowStopped, nil
+	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == slipwayv1alpha1.PathLeaseExpired || !time.Now().Before(lease.ExpiresAt()):
+		return stopWorkflowStopped, nil
+	case lease.Status.Phase != slipwayv1alpha1.PathLeaseHeld || lease.Status.ObservedGeneration != lease.Generation:
+		return "", errors.New("waiting for current workflow repository lease decision")
+	default:
+		return "", nil
 	}
 }
 

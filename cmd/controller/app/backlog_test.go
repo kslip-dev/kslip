@@ -1,0 +1,183 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/backlog"
+	"github.com/tflynn3/slipway/internal/testenv"
+)
+
+func TestBacklogRecoversCreatedRunAndUsesThePublishedCheckpoint(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, queue := createBacklog(t, getBacklogSample(t))
+	key := client.ObjectKeyFromObject(queue)
+	lost := errors.New("lost WorkflowRun create response")
+	withLostResponse := interceptor.NewClient(kube, interceptor.Funcs{
+		Create: func(ctx context.Context, underlying client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := underlying.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if _, ok := obj.(*v1.WorkflowRun); ok {
+				return lost
+			}
+			return nil
+		},
+	})
+	advanceBacklog(t, kube, queue, 3)
+	r := &backlog.Reconciler{Client: withLostResponse, APIReader: kube}
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	g.Expect(err).To(MatchError(lost))
+	advanceBacklog(t, kube, queue, 1)
+	first := newestBacklogRun(t, kube, queue)
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(1))
+	g.Expect(queue.Status.Items[0].Attempts[0].RunUID).To(Equal(first.UID))
+	g.Expect(first.Spec.FinishBy).To(Equal(queue.Status.Deadline))
+	g.Expect(first.Spec.Steps[1].RecipePath).To(Equal("verify/delivery-semantics/verify"))
+	g.Expect(first.Spec.Steps[2].Land.Repository).To(Equal(queue.Spec.Repository))
+	base, rejected, published := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+
+	first.Status = v1.WorkflowRunStatus{
+		BaseCommit: base, Phase: v1.WorkflowRunFailed, Reason: "VerificationRejected", Message: "redelivery created two rows",
+		Steps: []v1.WorkflowStepStatus{{
+			Name: "verify", Phase: v1.WorkflowStepFailed,
+			Verification: &v1.WorkflowVerification{CandidateCommit: rejected, BaseCommit: base, CandidateBranch: "candidate",
+				Image: "example.org/verifier", Attempts: []v1.WorkflowVerificationAttempt{{Job: "verify", Outcome: "Rejected"}}},
+		}},
+	}
+	g.Expect(kube.Status().Update(ctx, first)).To(Succeed())
+	advanceBacklog(t, kube, queue, 3)
+	repair := newestBacklogRun(t, kube, queue)
+	g.Expect(repair.UID).NotTo(Equal(first.UID))
+	g.Expect(repair.Spec.RepositoryLease.BaseCommit).To(Equal(base))
+	g.Expect(repair.Spec.Steps[0].Agent.Instructions).To(ContainSubstring("redelivery created two rows"))
+	g.Expect(repair.Spec.Steps[0].Agent.Instructions).To(ContainSubstring(rejected))
+
+	repair.Status = v1.WorkflowRunStatus{
+		BaseCommit: base, Phase: v1.WorkflowRunSucceeded,
+		Steps: []v1.WorkflowStepStatus{{Name: "land", Phase: v1.WorkflowStepSucceeded, LandedCommit: published}},
+	}
+	g.Expect(kube.Status().Update(ctx, repair)).To(Succeed())
+	advanceBacklog(t, kube, queue, 3)
+	next := newestBacklogRun(t, kube, queue)
+	g.Expect(next.Spec.RepositoryLease.BaseCommit).To(Equal(published))
+	g.Expect(queue.Status.LastPublishedCommit).To(Equal(published))
+	g.Expect(queue.Status.Items).To(HaveLen(2))
+	g.Expect(queue.Status.Items[0].RecipeDigest).To(Equal(queue.Status.Items[1].RecipeDigest))
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(2))
+
+	queue.Spec.Cancel = true
+	g.Expect(kube.Update(ctx, queue)).To(Succeed())
+	advanceBacklog(t, kube, queue, 2)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogStopping))
+	g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(next), next)).To(Succeed())
+	g.Expect(next.Spec.Cancel).To(BeTrue())
+	next.Status.Phase = v1.WorkflowRunCanceled
+	g.Expect(kube.Status().Update(ctx, next)).To(Succeed())
+	advanceBacklog(t, kube, queue, 2)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogCanceled))
+	g.Expect(queue.Status.LastPublishedCommit).To(Equal(published))
+}
+
+func TestBacklogPausesWhenVerificationRepairBudgetIsExhausted(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	queue := getBacklogSample(t)
+	queue.Spec.Items[0].RepairAttempts = 0
+	kube, queue := createBacklog(t, queue)
+	advanceBacklog(t, kube, queue, 4)
+	run := newestBacklogRun(t, kube, queue)
+	run.Status.Phase, run.Status.Reason = v1.WorkflowRunFailed, "VerificationRejected"
+	g.Expect(kube.Status().Update(ctx, run)).To(Succeed())
+
+	advanceBacklog(t, kube, queue, 4)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogPaused))
+	g.Expect(queue.Status.Message).To(ContainSubstring("VerificationRejected"))
+	g.Expect(queue.Status.Items).To(HaveLen(1))
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(1))
+	g.Expect(queue.Status.LastPublishedCommit).To(BeEmpty())
+}
+
+func getBacklogSample(t *testing.T) *v1.WorkflowBacklog {
+	t.Helper()
+	g := NewWithT(t)
+	raw, err := os.ReadFile(filepath.Join(testenv.Root(), "config", "samples", "workflowbacklog.yaml"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var queue v1.WorkflowBacklog
+	g.Expect(yaml.UnmarshalStrict(raw, &queue)).To(Succeed())
+	next := queue.Spec.Items[0].DeepCopy()
+	next.Name = "consume-returns"
+	next.Inputs["topic"] = "returns"
+	queue.Spec.Items = append(queue.Spec.Items, *next)
+	return &queue
+}
+
+func createBacklog(t *testing.T, queue *v1.WorkflowBacklog) (client.WithWatch, *v1.WorkflowBacklog) {
+	t.Helper()
+	g := NewWithT(t)
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "backlog-test-"
+	createWorkflowTestObject(t, g, kube, ns)
+	raw, err := os.ReadFile(filepath.Join(testenv.Root(), "config", "samples", "workflow-recipe-pubsub.yaml"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var recipe corev1.ConfigMap
+	g.Expect(yaml.UnmarshalStrict(raw, &recipe)).To(Succeed())
+	recipe.Namespace, queue.Namespace = ns.Name, ns.Name
+	createWorkflowTestObject(t, g, kube, &recipe)
+	createWorkflowTestObject(t, g, kube, queue)
+	return kube, queue
+}
+
+func advanceBacklog(t *testing.T, kube client.Client, queue *v1.WorkflowBacklog, passes int) {
+	t.Helper()
+	g := NewWithT(t)
+	key := client.ObjectKeyFromObject(queue)
+	for range passes {
+		r := &backlog.Reconciler{Client: kube, APIReader: kube}
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		g.Expect(err).NotTo(HaveOccurred())
+	}
+	g.Expect(kube.Get(t.Context(), key, queue)).To(Succeed())
+}
+
+func newestBacklogRun(t *testing.T, kube client.Client, queue *v1.WorkflowBacklog) *v1.WorkflowRun {
+	t.Helper()
+	g := NewWithT(t)
+	items := queue.Status.Items
+	attempts := items[len(items)-1].Attempts
+	key := client.ObjectKey{Namespace: queue.Namespace, Name: attempts[len(attempts)-1].RunName}
+	run := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), key, run)).To(Succeed())
+	return run
+}

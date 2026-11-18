@@ -57,6 +57,7 @@ type LeaseKey struct {
 type LeaseRequest struct {
 	Key         LeaseKey
 	Repository  string
+	Mode        slipwayv1alpha1.PathLeaseMode
 	Reads       []slipwayv1alpha1.PathPattern
 	Writes      []slipwayv1alpha1.PathPattern
 	Annotations map[string]string
@@ -119,6 +120,10 @@ func (k *Kubernetes) ResolveSeats(ctx context.Context, change *slipwayv1alpha1.C
 // same object if its immutable spec matches the request.
 func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 	key := req.Key
+	mode := req.Mode
+	if mode == "" {
+		mode = slipwayv1alpha1.PathLeaseOrdered
+	}
 	lease := &slipwayv1alpha1.PathLease{
 		Namespace:   key.Namespace,
 		Name:        key.Name,
@@ -127,7 +132,7 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 			Repository:           req.Repository,
 			Writes:               req.Writes,
 			Reads:                req.Reads,
-			Mode:                 slipwayv1alpha1.PathLeaseOrdered,
+			Mode:                 mode,
 			Holder:               key.Holder,
 			LeaseDurationSeconds: leaseDurationSeconds,
 			RenewTime:            new(metav1.NewMicroTime(time.Now())),
@@ -140,7 +145,7 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 		if err != nil {
 			return err
 		}
-		if current.Spec.Repository != req.Repository || current.Spec.Mode != slipwayv1alpha1.PathLeaseOrdered ||
+		if current.Spec.Repository != req.Repository || current.Spec.Mode != mode ||
 			!slices.Equal(current.Spec.Writes, req.Writes) || !slices.Equal(current.Spec.Reads, req.Reads) {
 			return leaseError(key, "has a different specification")
 		}

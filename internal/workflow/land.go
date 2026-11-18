@@ -31,6 +31,7 @@ import (
 )
 
 const gitLimit = 2 * time.Minute
+const waitingForLease = "WaitingForLease"
 
 func (s runState) advanceLand(ctx context.Context, spec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
 	if step.Phase == v1.WorkflowStepPending {
@@ -39,8 +40,10 @@ func (s runState) advanceLand(ctx context.Context, spec v1.WorkflowStep, step *v
 	}
 	kube, key := s.lease(step)
 	if step.LandedCommit != "" {
-		if err := kube.ReleaseLease(ctx, key); err != nil {
-			return false, err
+		if s.run.Spec.RepositoryLease == nil {
+			if err := kube.ReleaseLease(ctx, key); err != nil {
+				return false, err
+			}
 		}
 		step.Phase = v1.WorkflowStepSucceeded
 		return true, nil
@@ -48,11 +51,19 @@ func (s runState) advanceLand(ctx context.Context, spec v1.WorkflowStep, step *v
 	if step.Push != nil {
 		return s.recoverPush(ctx, spec, step)
 	}
+	land, err := landingWithLease(spec.Land, s.run.Spec.RepositoryLease)
+	if err != nil {
+		return s.fail(step, "InvalidInputs", err), nil
+	}
+	spec.Land = land
 	inputs, err := resolveLand(spec, s.stored.Steps)
 	if err != nil {
 		return s.fail(step, "InvalidInputs", err), nil
 	}
-	if step.LeaseUID == "" {
+	if land.Verification != "" && !s.verified(land.Verification, inputs) {
+		return s.fail(step, "VerificationMismatch", errors.New("verification does not cover the selected candidate and base")), nil
+	}
+	if s.run.Spec.RepositoryLease == nil && step.LeaseUID == "" {
 		return s.acquireLease(ctx, kube, key, step, inputs)
 	}
 	status, err := kube.RenewLease(ctx, key)
@@ -63,7 +74,7 @@ func (s runState) advanceLand(ctx context.Context, spec v1.WorkflowStep, step *v
 		return false, err
 	}
 	if !status.MergeReady {
-		step.Reason = "WaitingForLease"
+		step.Reason = waitingForLease
 		return false, nil
 	}
 	return s.land(ctx, spec, step, key, inputs)
@@ -93,7 +104,7 @@ func (s runState) acquireLease(
 		return false, err
 	}
 	step.Phase = v1.WorkflowStepRunning
-	step.Reason = "WaitingForLease"
+	step.Reason = waitingForLease
 	return true, nil
 }
 
@@ -126,7 +137,7 @@ func (s runState) land(
 	defer cancel()
 	input := change.MergeInput{
 		Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch, TaskBranch: inputs.candidateBranch,
-		Commit: inputs.commit, Lease: key,
+		Commit: inputs.commit, Lease: key, ExpectedBase: s.run.Status.BaseCommit,
 	}
 	result, err := merger.Land(attempt, input, inputs.writes)
 	if result.PushStarted && result.Moved {
@@ -149,6 +160,8 @@ func (s runState) landingResult(step *v1.WorkflowStepStatus, result change.Merge
 		return s.fail(step, "LeaseLost", err), nil
 	case errors.Is(err, change.ErrCandidateChanged):
 		return s.fail(step, "CandidateChanged", err), nil
+	case errors.Is(err, change.ErrCandidateUnchanged):
+		return s.fail(step, "CandidateUnchanged", err), nil
 	case errors.Is(err, change.ErrTargetMissing):
 		return s.targetMissing(step), nil
 	case errors.Is(err, change.ErrOutsideLease):
@@ -234,9 +247,11 @@ func (s runState) stopLanding(ctx context.Context, spec v1.WorkflowStep, step *v
 		_, err := s.recoverPush(ctx, spec, step)
 		return true, err
 	}
-	kube, key := s.lease(step)
-	if err := kube.ReleaseLease(ctx, key); err != nil {
-		return false, err
+	if s.run.Spec.RepositoryLease == nil {
+		kube, key := s.lease(step)
+		if err := kube.ReleaseLease(ctx, key); err != nil {
+			return false, err
+		}
 	}
 	if step.LandedCommit != "" {
 		step.Phase = v1.WorkflowStepSucceeded
@@ -245,6 +260,9 @@ func (s runState) stopLanding(ctx context.Context, spec v1.WorkflowStep, step *v
 }
 
 func (s runState) lease(step *v1.WorkflowStepStatus) (change.Kubernetes, change.LeaseKey) {
+	if s.run.Spec.RepositoryLease != nil {
+		return s.repositoryLease()
+	}
 	key := s.childKey("lease", step.Name)
 	// The holder includes the run UID. Explicit ownership and cleanup keep
 	// foreground deletion from removing a lease during push readback.

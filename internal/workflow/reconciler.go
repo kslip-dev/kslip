@@ -25,6 +25,8 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -55,7 +57,9 @@ type Reconciler struct {
 	queueCache client.Reader
 	// GitLimiter bounds Git work across both orchestration controllers.
 	GitLimiter *gitlimit.Limiter
-	gitSlots   gitlimit.Limiter
+	// Verifiers maps operator-defined names to immutable verifier images.
+	Verifiers map[string]string
+	gitSlots  gitlimit.Limiter
 }
 
 type runState struct {
@@ -78,6 +82,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if run.Status.Phase.Terminal() {
+		state := runState{Reconciler: r, run: run}
+		if err := state.releaseRepository(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
 		if run.DeletionTimestamp != nil && controllerutil.RemoveFinalizer(run, runFinalizer) {
 			return ctrl.Result{}, r.Update(ctx, run)
 		}
@@ -105,6 +113,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.WorkflowRun{}).
 		Owns(&v1.Assignment{}).
+		Owns(&batchv1.Job{}).
 		Watches(&v1.PathLease{}, handler.EnqueueRequestsFromMapFunc(enqueueLeaseRun)).
 		Watches(&v1.AgentSet{}, handler.EnqueueRequestsFromMapFunc(r.enqueueAgentSetWaiters),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -177,15 +186,38 @@ func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
 		return s.stop("InvalidWorkflow", err.Error()), nil
 	}
 	if s.run.Status.Deadline == nil {
-		s.run.Status.Deadline = new(metav1.NewTime(s.run.CreationTimestamp.Add(plan.timeout)))
+		deadline := s.run.CreationTimestamp.Add(plan.timeout)
+		if limit := s.run.Spec.FinishBy; limit != nil && limit.Time.Before(deadline) {
+			deadline = limit.Time
+		}
+		if !time.Now().Before(deadline) {
+			return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+		}
+		s.run.Status.Deadline = new(metav1.NewTime(deadline))
 		s.run.Status.OutputSchemas = schemas
 		s.run.Status.Phase = v1.WorkflowRunRunning
 		for _, step := range s.run.Spec.Steps {
-			s.run.Status.Steps = append(s.run.Status.Steps, v1.WorkflowStepStatus{Name: step.Name, Phase: v1.WorkflowStepPending})
+			s.run.Status.Steps = append(s.run.Status.Steps, v1.WorkflowStepStatus{
+				Name: step.Name, Phase: v1.WorkflowStepPending, RecipePath: step.RecipePath,
+			})
 		}
 		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 	}
+	if s.run.Spec.RepositoryLease != nil {
+		ready, err := s.reserveRepository(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !ready {
+			return s.wait(), nil
+		}
+	}
 	return s.advanceSteps(ctx, plan)
+}
+
+func (s runState) wait() ctrl.Result {
+	delay := min(waitInterval, time.Until(s.run.Status.Deadline.Time))
+	return ctrl.Result{RequeueAfter: max(reconcileSoon, delay)}
 }
 
 func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result, error) {
@@ -202,9 +234,12 @@ func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result,
 		}
 		var changed bool
 		var err error
-		if spec.Agent != nil {
+		switch {
+		case spec.Agent != nil:
 			changed, err = s.advanceAgent(ctx, &seats, spec, step, plan.contracts[spec.Name])
-		} else {
+		case spec.Verify != nil:
+			changed, err = s.advanceVerification(ctx, spec.Verify, step)
+		default:
 			changed, err = s.advanceLand(ctx, spec, step)
 		}
 		if errors.Is(err, errRunStopping) {
@@ -222,13 +257,15 @@ func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result,
 	case !pending:
 		s.run.Status.Phase = v1.WorkflowRunSucceeded
 		s.run.Status.Reason = "Completed"
+		if s.run.Spec.RepositoryLease != nil {
+			return ctrl.Result{RequeueAfter: reconcileSoon}, nil
+		}
 		return ctrl.Result{}, nil
 	case progressed:
 		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 	default:
 		// A step may spend the rest of the deadline without making progress.
-		delay := min(waitInterval, time.Until(s.run.Status.Deadline.Time))
-		return ctrl.Result{RequeueAfter: max(reconcileSoon, delay)}, nil
+		return s.wait(), nil
 	}
 }
 
@@ -272,6 +309,9 @@ func (s runState) cleanup(ctx context.Context) (ctrl.Result, error) {
 	for i := range s.run.Status.Steps {
 		step := &s.run.Status.Steps[i]
 		wait, err := s.stopAssignment(ctx, step)
+		if s.run.Spec.Steps[i].Verify != nil {
+			wait, err = s.stopVerification(ctx, step)
+		}
 		errs = errors.Join(errs, err)
 		switch {
 		case err != nil:
@@ -294,6 +334,9 @@ func (s runState) cleanup(ctx context.Context) (ctrl.Result, error) {
 	s.run.Status.CleanupMessage = message(strings.Join(unresolved, ". "))
 	if len(unresolved) > 0 {
 		return ctrl.Result{RequeueAfter: waitInterval}, errs
+	}
+	if err := s.releaseRepository(ctx); err != nil {
+		return ctrl.Result{}, err
 	}
 	for i := range s.run.Status.Steps {
 		step := &s.run.Status.Steps[i]

@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: go-pubsub-consumer-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [topic, eventSchema, table, deduplicationKey]
+    timeout: 30m
+    mode: Exclusive
+    reads: [go.mod, go.sum]
+    writes: [internal/consumer/**, cmd/consumer/**, migrations/**, go.mod, go.sum]
+    steps:
+      - name: build
+        recipePath: build/produce-candidate/build
+        agent:
+          group: backend
+          instructions: |
+            Implement a Go service consuming the input topic and writing rows to
+            the input table. Work in the supplied repository on a new branch
+            slipway/<run.uid>, from the exact pinned base commit. Use the supplied
+            event schema and deduplication key. Acknowledge only after storage
+            succeeds or reports a duplicate, and let the broker redeliver on
+            storage errors. Limit changes to the leased paths.
+            In package internal/consumer, expose Event{ID string, Payload string},
+            ErrDuplicate, Store with Insert(context.Context, Event) error, and
+            Handle(context.Context, Store, Event) error. An already persisted
+            event is successful. Other errors must reach the caller.
+            Commit and push only the candidate branch. Output its name as
+            candidateBranch and its full commit SHA as commit.
+        output:
+          schema:
+            type: object
+            properties:
+              candidateBranch: {type: string, minLength: 1}
+              commit: {type: string, pattern: "^[a-f0-9]{40}$"}
+            required: [candidateBranch, commit]
+      - name: verify
+        recipePath: verify/delivery-semantics/verify
+        dependsOn: [build]
+        verify:
+          verifier: go-pubsub
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}
+          infrastructureRetries: 1
+      - name: land
+        recipePath: publish/advance-target/land
+        dependsOn: [verify]
+        land:
+          verification: verify
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}

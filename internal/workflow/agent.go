@@ -204,7 +204,11 @@ func (s runState) checkAssignment(
 func (s runState) assignmentSpec(
 	spec v1.WorkflowStep, step *v1.WorkflowStepStatus, inputs map[string]any,
 ) (v1.AssignmentSpec, error) {
-	prompt, err := agentPrompt(spec.Agent.Instructions, s.run.Name, string(s.run.UID), inputs)
+	instructions := spec.Agent.Instructions
+	if s.run.Status.BaseCommit != "" {
+		instructions += "\n\nBuild on the exact base commit: " + s.run.Status.BaseCommit
+	}
+	prompt, err := agentPrompt(instructions, s.run.Name, string(s.run.UID), inputs)
 	return v1.AssignmentSpec{
 		ClaimName: step.ClaimName, Text: prompt, CancelOnWait: true, DeadlineSeconds: new(step.AssignmentDeadlineSeconds),
 	}, err

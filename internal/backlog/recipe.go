@@ -1,0 +1,238 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package backlog
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+)
+
+const recipeDigestAnnotation = "slipway.dev/recipe-digest"
+const recipeNameAnnotation = "slipway.dev/recipe"
+
+var (
+	errInvalidRecipe = errors.New("invalid workflow recipe")
+	pathParameter    = regexp.MustCompile(`\$\{([a-zA-Z][a-zA-Z0-9_]*)\}`)
+	inputName        = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,62}$`)
+)
+
+type recipe struct {
+	Inputs  []string          `json:"inputs"`
+	Timeout string            `json:"timeout,omitempty"`
+	Mode    v1.PathLeaseMode  `json:"mode,omitempty"`
+	Reads   []v1.PathPattern  `json:"reads,omitempty"`
+	Writes  []v1.PathPattern  `json:"writes"`
+	Steps   []v1.WorkflowStep `json:"steps"`
+}
+
+func (s backlogState) loadRecipe(ctx context.Context, item v1.WorkflowBacklogItem) (recipe, string, error) {
+	var document recipe
+	var config corev1.ConfigMap
+	key := client.ObjectKey{Namespace: s.backlog.Namespace, Name: item.Recipe.Name}
+	err := s.reader().Get(ctx, key, &config)
+	switch {
+	case apierrors.IsNotFound(err):
+		return document, "", fmt.Errorf("%w: ConfigMap %q does not exist", errInvalidRecipe, key.Name)
+	case err != nil:
+		return document, "", err
+	case config.Immutable == nil || !*config.Immutable:
+		return document, "", fmt.Errorf("%w: ConfigMap %q must be immutable", errInvalidRecipe, key.Name)
+	}
+	raw := config.Data[item.Recipe.Key]
+	if len(raw) == 0 || len(raw) > 128<<10 {
+		return document, "", fmt.Errorf("%w: recipe document must contain between 1 byte and 128 KiB", errInvalidRecipe)
+	}
+	if err := yaml.UnmarshalStrict([]byte(raw), &document); err != nil {
+		return document, "", fmt.Errorf("%w: decode ConfigMap %s key %q: %w", errInvalidRecipe, key.Name, item.Recipe.Key, err)
+	}
+	return document, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw))), nil
+}
+
+func renderRecipe(
+	r recipe, backlog *v1.WorkflowBacklog, item v1.WorkflowBacklogItem, prior *v1.WorkflowBacklogAttempt,
+) (v1.WorkflowRunSpec, error) {
+	if err := checkInputs(r.Inputs, item.Inputs); err != nil {
+		return v1.WorkflowRunSpec{}, err
+	}
+	reads, err := renderPaths(r.Reads, item.Inputs)
+	if err != nil {
+		return v1.WorkflowRunSpec{}, err
+	}
+	writes, err := renderPaths(r.Writes, item.Inputs)
+	if err != nil {
+		return v1.WorkflowRunSpec{}, err
+	}
+	base := backlog.Status.LastPublishedCommit
+	if base == "" {
+		base = backlog.Status.BaseCommit
+	}
+	spec := v1.WorkflowRunSpec{
+		AgentSet: backlog.Spec.AgentSet, Timeout: r.Timeout, FinishBy: backlog.Status.Deadline.DeepCopy(),
+		RepositoryLease: &v1.WorkflowRepositoryLease{
+			Repository: backlog.Spec.Repository, TargetBranch: backlog.Spec.TargetBranch,
+			BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
+		},
+		Steps: make([]v1.WorkflowStep, len(r.Steps)),
+	}
+	if err := renderSteps(r, item, prior, &spec); err != nil {
+		return v1.WorkflowRunSpec{}, err
+	}
+	return spec, nil
+}
+
+func checkInputs(names []string, values map[string]v1.WorkflowRecipeInput) error {
+	if len(names) != len(values) || len(names) > 16 {
+		return fmt.Errorf("%w: supply exactly the declared inputs (up to 16)", errInvalidRecipe)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		value, found := values[name]
+		if !inputName.MatchString(name) || seen[name] || !found || len(value) > 1024 {
+			return fmt.Errorf("%w: invalid, missing or repeated input %q", errInvalidRecipe, name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func renderPaths(patterns []v1.PathPattern, inputs map[string]v1.WorkflowRecipeInput) ([]v1.PathPattern, error) {
+	paths := make([]v1.PathPattern, 0, len(patterns))
+	for _, pattern := range patterns {
+		var missing string
+		rendered := pathParameter.ReplaceAllStringFunc(string(pattern), func(token string) string {
+			name := token[2 : len(token)-1]
+			value, exists := inputs[name]
+			if !exists {
+				missing = name
+			}
+			return string(value)
+		})
+		if missing != "" || strings.Contains(rendered, "${") {
+			return nil, fmt.Errorf("%w: unresolved path parameter in %q", errInvalidRecipe, pattern)
+		}
+		paths = append(paths, v1.PathPattern(rendered))
+	}
+	return paths, nil
+}
+
+type instructionContext struct {
+	Repository      string                            `json:"repository"`
+	TargetBranch    string                            `json:"targetBranch"`
+	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs"`
+	PriorCandidate  string                            `json:"priorCandidate,omitempty"`
+	PriorDiagnostic string                            `json:"priorDiagnostic,omitempty"`
+}
+
+func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior *v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec) error {
+	envelope := instructionContext{
+		Repository: spec.RepositoryLease.Repository, TargetBranch: spec.RepositoryLease.TargetBranch, Inputs: item.Inputs,
+	}
+	if prior != nil {
+		envelope.PriorCandidate, envelope.PriorDiagnostic = prior.CandidateCommit, prior.Message
+	}
+	payload, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	if len(r.Steps) == 0 || len(r.Steps) > 32 {
+		return fmt.Errorf("%w: recipe must contain one to 32 steps", errInvalidRecipe)
+	}
+	for i := range r.Steps {
+		r.Steps[i].DeepCopyInto(&spec.Steps[i])
+		step := &spec.Steps[i]
+		if err := renderStep(step, spec.RepositoryLease, payload); err != nil {
+			return fmt.Errorf("step %q: %w", step.Name, err)
+		}
+	}
+	return checkRecipeLanding(spec.Steps)
+}
+
+func renderStep(step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, payload []byte) error {
+	if step.RecipePath == "" {
+		step.RecipePath = step.Name
+	}
+	parts := strings.Split(step.RecipePath, "/")
+	if len(parts) > 4 || len(step.RecipePath) > 255 || parts[len(parts)-1] != step.Name {
+		return fmt.Errorf("%w: recipePath must have one to four components ending in the step name", errInvalidRecipe)
+	}
+	for _, part := range parts {
+		if len(validation.IsDNS1123Label(part)) != 0 {
+			return fmt.Errorf("%w: each recipePath component must be a DNS label", errInvalidRecipe)
+		}
+	}
+	if step.Output != nil && step.Output.SchemaFrom != nil {
+		return fmt.Errorf("%w: recipe output schemas must be inline", errInvalidRecipe)
+	}
+	if step.Agent != nil {
+		step.Agent.Instructions += "\n\nRecipe inputs (JSON):\n" + string(payload)
+		if utf8.RuneCountInString(step.Agent.Instructions) > 8192 {
+			return fmt.Errorf("%w: rendered instructions exceed 8192 characters", errInvalidRecipe)
+		}
+	}
+	if step.Land != nil {
+		if step.Land.Repository != "" || step.Land.TargetBranch != "" {
+			return fmt.Errorf("%w: the backlog supplies the repository and target branch", errInvalidRecipe)
+		}
+		step.Land.Repository, step.Land.TargetBranch = lease.Repository, lease.TargetBranch
+	}
+	return nil
+}
+
+func checkRecipeLanding(steps []v1.WorkflowStep) error {
+	last := steps[len(steps)-1]
+	if last.Land == nil || last.Land.Verification == "" ||
+		slices.ContainsFunc(steps[:len(steps)-1], func(step v1.WorkflowStep) bool { return step.Land != nil }) {
+		return fmt.Errorf("%w: recipe must end with exactly one verified landing", errInvalidRecipe)
+	}
+	// All preceding work must finish before publication. The WorkflowRun
+	// controller also validates the ordinary dependency graph.
+	seen := map[string]bool{last.Name: true}
+	var addDependencies func([]string)
+	addDependencies = func(dependencies []string) {
+		for _, name := range dependencies {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if i := slices.IndexFunc(steps, func(step v1.WorkflowStep) bool { return step.Name == name }); i >= 0 {
+				addDependencies(steps[i].DependsOn)
+			}
+		}
+	}
+	addDependencies(last.DependsOn)
+	for _, step := range steps {
+		if !seen[step.Name] {
+			return fmt.Errorf("%w: landing must depend on step %q", errInvalidRecipe, step.Name)
+		}
+	}
+	return nil
+}
