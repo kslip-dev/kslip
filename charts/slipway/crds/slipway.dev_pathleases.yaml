@@ -234,7 +234,7 @@ spec:
               mergeAfter:
                 description: |-
                   MergeAfter names the earlier leases whose work merges before this
-                  lease's, in the order they were created.
+                  lease's, in queue order.
                 items:
                   type: string
                 type: array
@@ -253,10 +253,18 @@ spec:
                 - Held
                 - Expired
                 type: string
+              queuePosition:
+                description: |-
+                  QueuePosition is the lease's fixed place in its repository queue.
+                  Smaller positions precede larger ones. An unset position means the
+                  controller has not assigned one.
+                format: int64
+                minimum: 1
+                type: integer
               waitingFor:
                 description: |-
-                  WaitingFor names the earlier leases this lease waits for, in the order
-                  they were created. The lease is Pending while there are any.
+                  WaitingFor names the earlier leases this lease waits for, in queue
+                  order. The lease is Pending while there are any.
                 items:
                   type: string
                 type: array
@@ -265,6 +273,8 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .spec.repository
     served: true
     storage: true
     subresources:

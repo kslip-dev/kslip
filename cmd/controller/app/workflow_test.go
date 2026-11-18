@@ -18,14 +18,22 @@ package app
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/kagent"
+	"github.com/tflynn3/slipway/internal/kagent/fake"
+	"github.com/tflynn3/slipway/internal/seat"
 	"github.com/tflynn3/slipway/internal/workflow"
 )
 
@@ -151,6 +159,139 @@ func TestWorkflowReportsAssignmentFailure(t *testing.T) {
 			g.Expect(run.Status.Message).To(Equal("step build: " + want))
 		})
 	}
+}
+
+func TestWorkflowCutoffPreventsQueuedAssignmentSend(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		phase  v1.AssignmentPhase
+		reason string
+	}{
+		{name: "cancel", phase: v1.AssignmentCanceled, reason: "Canceled"},
+		{name: "expire", phase: v1.AssignmentFailed, reason: "DeadlineExceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+			g.Expect(err).NotTo(HaveOccurred())
+			set := createWorkflowTeam(t, g, kube)
+			claimKey := client.ObjectKey{Namespace: set.Namespace, Name: set.Name + "-0"}
+			fakeGateway, err := fake.Start()
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(fakeGateway.Stop)
+			agentKey := client.ObjectKey{Namespace: set.Namespace, Name: "workflow-agent"}
+			fakeGateway.SetAgent(agentKey, "agent-uid", "agent-revision")
+			apiConfig := kagent.Config{APIURL: fakeGateway.URL()}
+			sessions, err := kagent.NewClient(apiConfig)
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(func() { g.Expect(sessions.Close()).To(Succeed()) })
+			session, err := sessions.Create(ctx, agentKey, "binding-1", claimKey.Name)
+			g.Expect(err).NotTo(HaveOccurred())
+			tasks, err := kagent.NewGateway(apiConfig)
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(func() { g.Expect(tasks.Close()).To(Succeed()) })
+			claim := &v1.AgentClaim{}
+			g.Expect(kube.Get(ctx, claimKey, claim)).To(Succeed())
+			claim.Status.Session.ID = session.ID
+			g.Expect(kube.Status().Update(ctx, claim)).To(Succeed())
+
+			run := &v1.WorkflowRun{Spec: v1.WorkflowRunSpec{AgentSet: set.Name, Steps: []v1.WorkflowStep{workflowAgentStep("build")}}}
+			run.Namespace, run.GenerateName = "default", "workflow-run-"
+			createWorkflowTestObject(t, g, kube, run)
+			advanceWorkflow(t, g, kube, run, 4)
+			work := readWorkflowAssignment(t, g, kube, run, 0)
+			g.Expect(work.Status.TaskID).To(BeEmpty())
+			g.Expect(work.Spec.Cancel).To(BeFalse())
+			g.Expect(metav1.IsControlledBy(work, run)).To(BeTrue())
+
+			if tc.name == "cancel" {
+				run.Spec.Cancel = true
+				g.Expect(kube.Update(ctx, run)).To(Succeed())
+			} else {
+				// Simulate the clock passing the absolute parent deadline while the child deadline still has time.
+				run.Status.Deadline = new(metav1.NewTime(time.Now().Add(-time.Second)))
+				g.Expect(kube.Status().Update(ctx, run)).To(Succeed())
+			}
+			// Observe the cutoff using the real WorkflowRun controller. It needs another turn to propagate the child Cancel.
+			advanceWorkflow(t, g, kube, run, 1)
+			g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunStopping))
+			g.Expect(readWorkflowAssignment(t, g, kube, run, 0).Spec.Cancel).To(BeFalse())
+
+			dispatcher := &seat.Reconciler{Client: kube, APIReader: kube, Tasks: tasks}
+			for range 8 {
+				_, err := dispatcher.Reconcile(ctx, ctrl.Request{NamespacedName: claimKey})
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			work = readWorkflowAssignment(t, g, kube, run, 0)
+			g.Expect(work.Status.Phase).To(Equal(tc.phase))
+			g.Expect(work.Status.Reason).To(Equal(tc.reason))
+			g.Expect(fakeGateway.Tasks(session.ID)).To(BeEmpty())
+		})
+	}
+}
+
+func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	set := createWorkflowTeam(t, g, kube)
+	var blocker *v1.Assignment
+	for _, index := range []string{"2", "1", "0"} {
+		blocker = &v1.Assignment{Spec: v1.AssignmentSpec{ClaimName: set.Name + "-" + index, Text: "Already queued"}}
+		blocker.Namespace, blocker.GenerateName = set.Namespace, "wake-work-"
+		createWorkflowTestObject(t, g, kube, blocker)
+	}
+	run := &v1.WorkflowRun{Spec: v1.WorkflowRunSpec{AgentSet: set.Name, Steps: []v1.WorkflowStep{workflowAgentStep("build")}}}
+	run.Namespace, run.GenerateName = set.Namespace, "wake-run-"
+	createWorkflowTestObject(t, g, kube, run)
+	runKey := client.ObjectKeyFromObject(run)
+	manager, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: NewScheme(), Metrics: metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	// The run searches all three queues when it first waits and again on
+	// the status update. Observe both reads before releasing a seat.
+	var scans atomic.Int32
+	reader := interceptor.NewClient(kube, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			err := c.List(ctx, list, opts...)
+			listOptions := (&client.ListOptions{}).ApplyOptions(opts)
+			if _, ok := list.(*v1.AssignmentList); ok && err == nil && listOptions.FieldSelector != nil {
+				claim, matched := listOptions.FieldSelector.RequiresExactMatch("spec.claimName")
+				if matched && claim == set.Name+"-2" {
+					scans.Add(1)
+				}
+			}
+			return err
+		},
+	})
+	reconciler := &workflow.Reconciler{Client: manager.GetClient(), APIReader: reader}
+	g.Expect(reconciler.SetupWithManager(manager)).To(Succeed())
+	managerCtx, cancel := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- manager.Start(managerCtx) }()
+	t.Cleanup(func() {
+		cancel()
+		g.Eventually(stopped).WithTimeout(10 * time.Second).Should(Receive(Succeed()))
+	})
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, runKey, run)).To(Succeed())
+		g.Expect(run.Status.Steps).To(HaveLen(1))
+		g.Expect(run.Status.Steps[0].Reason).To(Equal("WaitingForSeat"))
+	}).WithTimeout(15 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+
+	g.Eventually(scans.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 2))
+
+	// No claim status changes when work leaves an unreserved seat's queue.
+	blocker.Status.Phase = v1.AssignmentCanceled
+	g.Expect(kube.Status().Update(ctx, blocker)).To(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, runKey, run)).To(Succeed())
+		g.Expect(run.Status.Steps[0].ClaimName).To(Equal(blocker.Spec.ClaimName))
+	}).WithTimeout(2 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 }
 
 func workflowAgentStep(name string) v1.WorkflowStep {

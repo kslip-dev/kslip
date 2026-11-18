@@ -215,6 +215,28 @@ kubectl create clusterrolebinding prometheus-slipway-metrics \
 The endpoint presents a self-signed certificate unless the controller manager is
 given one with `--metrics-cert-dir`.
 
+| Git metric | What it measures |
+|---|---|
+| `slipway_git_slot_attempts_total` | Attempts to acquire the shared Git slot, by operation and `acquired` or `busy` result. An operation can make several attempts across reconcile passes. |
+| `slipway_git_slot_hold_duration_seconds` | Distribution of seconds each acquired operation occupies the slot. The hold includes Kubernetes checks and Git work performed while the slot is held. |
+
+The operation labels are `change_merge`, `change_readback`, `workflow_land`
+and `workflow_readback`. Measure acquisition wait as elapsed time from work
+becoming eligible to acquiring the slot. The attempt counter and hold
+histogram show contention and occupancy.
+
+| Queue metric | What it measures |
+|---|---|
+| `slipway_seat_selection_candidates` | Bound seats supplied to each idle-seat selection. |
+| `slipway_seat_selection_assignment_lists` | Assignment list requests attempted by each selection. |
+| `slipway_seat_selection_duration_seconds` | Selection time including those list requests. |
+| `slipway_pathlease_group_size` | Live leases in each evaluated repository queue. |
+| `slipway_pathlease_pairs_compared` | Lease pairs compared in each completed queue evaluation. |
+
+Read queue sizes and comparisons alongside the PathLease reconcile duration
+and throughput. Use the seat selection time with the Assignment list count
+to distinguish selection cost from the time spent waiting for an agent.
+
 Set `controller.metrics.enabled=false` to turn the endpoint off.
 
 ## Uninstall

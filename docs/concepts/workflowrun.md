@@ -48,8 +48,9 @@ candidate branch.
 
 An agent step targets a group. The controller selects a bound seat with no
 active or queued assignment and leaves the step waiting when all eligible
-seats are busy. If concurrent runs choose the same seat, the
-[Assignment queue](dispatch.md) serializes their work.
+seats are busy. A seat becoming available wakes waiting runs for its group.
+If concurrent runs choose the same seat, the [Assignment queue](dispatch.md)
+serializes their work.
 
 When a step supplies data to another step or has an output contract, have
 the agent return a strict JSON object. Slipway reads structured assignment
@@ -123,6 +124,8 @@ The timeout defaults to 45 minutes and accepts a positive Go duration up to
 `2h`. The limit includes time spent waiting for seats or leases.
 
 Set `spec.cancel` to `true` to stop new work and retain the outcome.
-Cancellation, timeout, failure, and deletion stop unfinished assignments.
-The run reports `Stopping` while it confirms those stops or reads back an
-uncertain Git push. A confirmed push stays on the target branch.
+The seat checks the owning run's identity, state, and absolute deadline before
+sending an assignment to kagent. Cancellation, timeout, failure, and deletion
+stop unfinished assignments. The run reports `Stopping` while it confirms
+those stops or reads back an uncertain Git push. A confirmed push stays on the
+target branch.

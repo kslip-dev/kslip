@@ -21,7 +21,7 @@ import (
 	"testing"
 )
 
-func mustParse(t *testing.T, pattern string) Pattern {
+func mustParse(t testing.TB, pattern string) Pattern {
 	t.Helper()
 	parsed, err := Parse(pattern)
 	if err != nil {
@@ -78,6 +78,14 @@ func TestMatches(t *testing.T) {
 		{"a*c", "ac", true},
 		{"a*c", "abd", false},
 		{"a***c", "abbc", true},
+		{"a*a", "a", false},
+		{"a/**/b/**/c", "a/b/b/c", true},
+		{"a/**/**", "a", true},
+		{"***", "one/two", false},
+		{"a?[*]\\.go", "a?[x]\\.go", true},
+		{"a?[*]\\.go", "ab[x]\\.go", false},
+		{"a*\xff", "ab\xff", true},
+		{"a*\xff", "ab\xfe", false},
 		{"a", "", false},
 		{"a", "a/", false},
 		{"**", "/a", false},
@@ -86,6 +94,49 @@ func TestMatches(t *testing.T) {
 		if got := mustParse(t, tc.pattern).Matches(tc.path); got != tc.want {
 			t.Errorf("%q matches %q = %t, want %t", tc.pattern, tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestMatchesWithManyWildcards(t *testing.T) {
+	cases := []struct {
+		name    string
+		pattern string
+		path    string
+	}{
+		{"inside a segment", strings.Repeat("*a", 40) + "*b*c", strings.Repeat("a", 79) + "c"},
+		{"across segments", strings.Repeat("**/a/", 40) + "**/b/**/c", strings.Repeat("a/", 79) + "c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pattern := mustParse(t, tc.pattern)
+			if pattern.Matches(tc.path) {
+				t.Errorf("%q unexpectedly matched %q", tc.pattern, tc.path)
+			}
+		})
+	}
+}
+
+func BenchmarkMatches(b *testing.B) {
+	cases := []struct {
+		name    string
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"literal", "internal/cart/cart.go", "internal/cart/cart.go", true},
+		{"segment wildcard mismatch", strings.Repeat("*a", 12) + "*b*c", strings.Repeat("a", 23) + "c", false},
+		{"path wildcard mismatch", strings.Repeat("**/a/", 12) + "**/b/**/c", strings.Repeat("a/", 23) + "c", false},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			pattern := mustParse(b, tc.pattern)
+			b.ReportAllocs()
+			for b.Loop() {
+				if pattern.Matches(tc.path) != tc.want {
+					b.Fatal("unexpected match result")
+				}
+			}
+		})
 	}
 }
 

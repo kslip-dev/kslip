@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -40,8 +42,22 @@ import (
 	"github.com/tflynn3/slipway/internal/pathset"
 )
 
-// repositoryIndex indexes PathLeases by the repository they name.
-const repositoryIndex = "spec.repository"
+var (
+	pathLeaseGroupSize = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "slipway_pathlease_group_size",
+		Help:    "Number of live PathLeases in each repository group evaluated.",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 12),
+	})
+	pathLeasePairsCompared = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "slipway_pathlease_pairs_compared",
+		Help:    "Number of lease pairs compared in each completed repository group evaluation.",
+		Buckets: prometheus.ExponentialBuckets(1, 4, 12),
+	})
+)
+
+func init() {
+	metrics.Registry.MustRegister(pathLeaseGroupSize, pathLeasePairsCompared)
+}
 
 // PathLeaseReconciler decides where each PathLease stands among the leases
 // of its repository: held, waiting for earlier leases, or expired.
@@ -51,6 +67,8 @@ const repositoryIndex = "spec.repository"
 // the namespace of the leases, and its name is their repository.
 type PathLeaseReconciler struct {
 	client.Client
+	// apiReader reads the queue assignments persisted on the API server.
+	apiReader client.Reader
 	// Recorder publishes events about leases.
 	Recorder events.EventRecorder
 	// Now returns the present time. Nil selects time.Now.
@@ -62,21 +80,18 @@ type PathLeaseReconciler struct {
 
 // Reconcile decides the leases of one repository in one namespace.
 func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.Client
+	}
 	list := &slipwayv1alpha1.PathLeaseList{}
-	err := r.List(ctx, list, client.InNamespace(req.Namespace), client.MatchingFields{repositoryIndex: req.Name})
+	err := reader.List(ctx, list, client.InNamespace(req.Namespace), client.MatchingFields{"spec.repository": req.Name})
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Earlier leases come first. Leases created in the same second are
-	// ordered by name, so the order is the same on every pass.
 	leases := list.Items
-	slices.SortFunc(leases, func(a, b slipwayv1alpha1.PathLease) int {
-		if order := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(leases, compareLeaseQueue)
 
 	now := time.Now()
 	if r.Now != nil {
@@ -87,6 +102,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// renewed afterwards: leases admitted since may conflict with it.
 	live := make([]*claimedPaths, 0, len(leases))
 	var nextExpiry time.Time
+	var lastPosition int64
 	for i := range leases {
 		lease := &leases[i]
 		if !lease.DeletionTimestamp.IsZero() {
@@ -108,7 +124,9 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, fmt.Errorf("lease %s: %w", lease.Name, err)
 		}
 		live = append(live, claimed)
+		lastPosition = max(lastPosition, lease.Status.QueuePosition)
 	}
+	pathLeaseGroupSize.Observe(float64(len(live)))
 
 	for i, later := range live {
 		var waitingFor, mergeAfter []string
@@ -125,16 +143,44 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				mergeAfter = append(mergeAfter, earlier.lease.Name)
 			}
 		}
-		if err := r.report(ctx, later.lease, liveStatus(later.lease, waitingFor, mergeAfter)); err != nil {
+		status := liveStatus(later.lease, waitingFor, mergeAfter)
+		if status.QueuePosition == 0 {
+			lastPosition++
+			status.QueuePosition = lastPosition
+		}
+		// Persist the position and decision together. If a write fails, the
+		// next reconciliation starts from the positions that took effect.
+		if err := r.report(ctx, later.lease, status); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
+	pathLeasePairsCompared.Observe(float64(len(live)) * float64(len(live)-1) / 2)
 
 	if nextExpiry.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	// Decide again when the next lease expires, which may let others through.
 	return ctrl.Result{RequeueAfter: max(nextExpiry.Sub(now), time.Millisecond)}, nil
+}
+
+func compareLeaseQueue(a, b slipwayv1alpha1.PathLease) int {
+	switch {
+	case a.Status.QueuePosition != 0 && b.Status.QueuePosition != 0:
+		return cmp.Compare(a.Status.QueuePosition, b.Status.QueuePosition)
+	case a.Status.QueuePosition != 0:
+		return -1
+	case b.Status.QueuePosition != 0:
+		return 1
+	// Keep decisions written without a position ahead of new requests.
+	case a.Status.Phase != "" && b.Status.Phase == "":
+		return -1
+	case a.Status.Phase == "" && b.Status.Phase != "":
+		return 1
+	}
+	if order := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Name, b.Name)
 }
 
 // claimedPaths is a lease with its patterns parsed.
@@ -178,6 +224,7 @@ func (c *claimedPaths) conflictsWith(other *claimedPaths) bool {
 func expiredStatus(lease *slipwayv1alpha1.PathLease) slipwayv1alpha1.PathLeaseStatus {
 	status := slipwayv1alpha1.PathLeaseStatus{
 		ObservedGeneration: lease.Generation,
+		QueuePosition:      lease.Status.QueuePosition,
 		Phase:              slipwayv1alpha1.PathLeaseExpired,
 		Conditions:         slices.Clone(lease.Status.Conditions),
 	}
@@ -192,6 +239,7 @@ func expiredStatus(lease *slipwayv1alpha1.PathLease) slipwayv1alpha1.PathLeaseSt
 func liveStatus(lease *slipwayv1alpha1.PathLease, waitingFor, mergeAfter []string) slipwayv1alpha1.PathLeaseStatus {
 	status := slipwayv1alpha1.PathLeaseStatus{
 		ObservedGeneration: lease.Generation,
+		QueuePosition:      lease.Status.QueuePosition,
 		Phase:              slipwayv1alpha1.PathLeaseHeld,
 		WaitingFor:         waitingFor,
 		MergeAfter:         mergeAfter,
@@ -251,13 +299,9 @@ func (r *PathLeaseReconciler) report(
 
 // SetupWithManager registers the reconciler with the manager.
 func (r *PathLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &slipwayv1alpha1.PathLease{}, repositoryIndex,
-		func(object client.Object) []string {
-			return []string{object.(*slipwayv1alpha1.PathLease).Spec.Repository}
-		})
-	if err != nil {
-		return fmt.Errorf("index PathLeases by repository: %w", err)
-	}
+	// A subsequent pass must see earlier grants even if the informer has not
+	// caught up with their status writes.
+	r.apiReader = mgr.GetAPIReader()
 
 	// Every lease event concerns the lease's whole group. A lease's own
 	// status writes say nothing the reconciler acts on.
@@ -267,7 +311,8 @@ func (r *PathLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	specChanges := predicate.Funcs{
 		UpdateFunc: func(update event.UpdateEvent) bool {
-			return update.ObjectOld.GetGeneration() != update.ObjectNew.GetGeneration()
+			return update.ObjectOld.GetGeneration() != update.ObjectNew.GetGeneration() ||
+				update.ObjectOld.GetDeletionTimestamp().IsZero() != update.ObjectNew.GetDeletionTimestamp().IsZero()
 		},
 	}
 	return ctrl.NewControllerManagedBy(mgr).

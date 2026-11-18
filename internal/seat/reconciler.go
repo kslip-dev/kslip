@@ -33,12 +33,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -63,9 +63,11 @@ const (
 	maxEncodedData      = 512 << 10
 	maxJSONResultText   = 256 << 10
 
-	stopRequested     = "Canceled"
-	stopDeadline      = "DeadlineExceeded"
-	stopInputDeadline = "InputTimedOut"
+	stopRequested       = "Canceled"
+	stopDeadline        = "DeadlineExceeded"
+	stopInputDeadline   = "InputTimedOut"
+	stopWorkflowLost    = "WorkflowLost"
+	stopWorkflowStopped = "WorkflowStopped"
 )
 
 // Reconciler processes each seat's queue with one admitted Assignment at a time.
@@ -75,7 +77,7 @@ type Reconciler struct {
 	APIReader       client.Reader
 	Tasks           kagent.Tasks
 	CallbackBaseURL string
-	Notices         <-chan event.GenericEvent
+	Notices         *NoticeQueue
 }
 
 // +kubebuilder:rbac:groups=slipway.dev,resources=assignments,verbs=get;list;watch;update;patch;delete
@@ -85,6 +87,11 @@ type Reconciler struct {
 // Reconcile reads the queue for one AgentClaim. The claim's status serializes
 // admission with Session replacement and identifies the reserved binding.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	readSource := readAfterWatchOrPoll
+	if r.Notices.take(request.NamespacedName) {
+		notificationReconciles.Inc()
+		readSource = readAfterNotification
+	}
 	reader := r.reader()
 	queue := &slipwayv1alpha1.AssignmentList{}
 	if err := reader.List(ctx, queue, client.InNamespace(request.Namespace),
@@ -128,7 +135,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	}
 
 	if active != nil {
-		return r.advance(ctx, claim, active, now)
+		return r.advance(ctx, claim, active, now, readSource)
 	}
 	if claim != nil && claim.Status.ActiveAssignment != nil {
 		// Admission can commit after the queue list. Read the reservation's
@@ -225,7 +232,7 @@ func (r *Reconciler) stop(
 	work.Status.SendUntil, work.Status.SendingReply = nil, nil
 	if task != nil && task.State != kagent.TaskCanceled {
 		// Preserve the agent's outcome if it settled before the stop.
-		return r.observe(ctx, work, task)
+		return r.observe(ctx, work, task, "")
 	}
 	if task != nil {
 		work.Status.TaskID = task.ID
@@ -276,6 +283,10 @@ func stopOutcome(reason string) (slipwayv1alpha1.AssignmentPhase, string) {
 		return slipwayv1alpha1.AssignmentFailed, "The assignment reached its deadline"
 	case stopInputDeadline:
 		return slipwayv1alpha1.AssignmentFailed, "The assignment did not receive input or authorization in time"
+	case stopWorkflowLost:
+		return slipwayv1alpha1.AssignmentFailed, "The owning WorkflowRun is no longer available"
+	case stopWorkflowStopped:
+		return slipwayv1alpha1.AssignmentFailed, "The owning WorkflowRun does not allow dispatch"
 	case string(kagent.TaskInputRequired), string(kagent.TaskAuthRequired):
 		return slipwayv1alpha1.AssignmentFailed, "The assignment stopped because it needed an answer"
 	case "ReplyRejected":
@@ -303,7 +314,7 @@ func (r *Reconciler) admit(ctx context.Context, claim *slipwayv1alpha1.AgentClai
 }
 
 func (r *Reconciler) advance(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time,
+	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time, readSource string,
 ) (ctrl.Result, error) {
 	if reason := stopReason(claim, work, now); reason != "" {
 		return r.stop(ctx, work, now, reason)
@@ -325,12 +336,15 @@ func (r *Reconciler) advance(
 	}
 	task, err := r.Tasks.Get(ctx, work.Status.SessionID, work.Status.TaskID)
 	if errors.Is(err, kagent.ErrNotFound) {
-		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The task is no longer available")
+		err := r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The task is no longer available")
+		recordTaskRead(readSource, readLost, err)
+		return changed(), err
 	}
 	if err != nil {
+		recordTaskRead(readSource, "", err)
 		return ctrl.Result{}, err
 	}
-	return r.observe(ctx, work, task)
+	return r.observe(ctx, work, task, readSource)
 }
 
 // send records an attempt before opening the task. A failed or interrupted
@@ -340,9 +354,19 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 	if until := work.Status.SendUntil; until != nil && now.Before(until.Time) {
 		return ctrl.Result{RequeueAfter: min(pollInterval, until.Sub(now))}, nil
 	}
+	previousSend := work.Status.SendUntil
 	work.Status.SendUntil = new(metav1.NewTime(now.Add(sendTimeout)))
 	if err := r.Status().Update(ctx, work); err != nil {
 		return ctrl.Result{}, err
+	}
+	workflowDeadline, reason, err := r.workflowCutoff(ctx, work)
+	if err != nil || reason != "" {
+		// This attempt did not call kagent. Keep any earlier attempt for recovery.
+		work.Status.SendUntil = previousSend
+		if err != nil {
+			return ctrl.Result{}, errors.Join(err, r.Status().Update(ctx, work))
+		}
+		return r.stop(ctx, work, time.Now(), reason)
 	}
 	message := kagent.Message{
 		ID: string(work.UID), Text: work.Spec.Text, CallbackURL: r.callbackURL(work),
@@ -351,9 +375,15 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 		message.ID += "-" + reply.ID
 		message.Text, message.TaskID = reply.Text, work.Status.TaskID
 	}
-	sendCtx, cancel := context.WithDeadline(ctx, work.Status.SendUntil.Time)
+	deadline := work.Status.SendUntil.Time
+	if !workflowDeadline.IsZero() && workflowDeadline.Before(deadline) {
+		deadline = workflowDeadline
+	}
+	sendCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	started := time.Now()
 	task, err := r.Tasks.Send(sendCtx, work.Status.SessionID, message)
+	recordSend(started, message.TaskID != "", err)
 	switch {
 	case errors.Is(err, kagent.ErrNotFound):
 		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The selected Session or task is no longer available")
@@ -373,10 +403,42 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 		work.Status.LastReplyID = reply.ID
 		work.Status.SendingReply = nil
 	}
-	return r.observe(ctx, work, task)
+	return r.observe(ctx, work, task, "")
 }
 
-func (r *Reconciler) observe(ctx context.Context, work *slipwayv1alpha1.Assignment, task *kagent.Task) (ctrl.Result, error) {
+// workflowCutoff checks the live owner before a queued Assignment sends work.
+func (r *Reconciler) workflowCutoff(
+	ctx context.Context, work *slipwayv1alpha1.Assignment,
+) (time.Time, string, error) {
+	owner := metav1.GetControllerOfNoCopy(work)
+	if owner == nil || owner.Kind != "WorkflowRun" ||
+		schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).Group != slipwayv1alpha1.GroupVersion.Group {
+		return time.Time{}, "", nil
+	}
+	run := &slipwayv1alpha1.WorkflowRun{}
+	key := client.ObjectKey{Namespace: work.Namespace, Name: owner.Name}
+	err := r.reader().Get(ctx, key, run)
+	switch {
+	case apierrors.IsNotFound(err):
+		return time.Time{}, stopWorkflowLost, nil
+	case err != nil:
+		return time.Time{}, "", fmt.Errorf("read owning WorkflowRun %s: %w", key, err)
+	case run.UID != owner.UID:
+		return time.Time{}, stopWorkflowLost, nil
+	case run.Spec.Cancel || !run.DeletionTimestamp.IsZero() || run.Status.Phase == slipwayv1alpha1.WorkflowRunCanceled:
+		return time.Time{}, stopRequested, nil
+	case run.Status.Deadline != nil && !time.Now().Before(run.Status.Deadline.Time):
+		return time.Time{}, stopDeadline, nil
+	case run.Status.Phase != slipwayv1alpha1.WorkflowRunRunning || run.Status.Deadline == nil:
+		return time.Time{}, stopWorkflowStopped, nil
+	default:
+		return run.Status.Deadline.Time, "", nil
+	}
+}
+
+func (r *Reconciler) observe(
+	ctx context.Context, work *slipwayv1alpha1.Assignment, task *kagent.Task, readSource string,
+) (ctrl.Result, error) {
 	previous := work.Status.DeepCopy()
 	work.Status.TaskID = task.ID
 	work.Status.Phase = phaseFor(task.State)
@@ -397,9 +459,15 @@ func (r *Reconciler) observe(ctx context.Context, work *slipwayv1alpha1.Assignme
 		finishAssignment(work)
 	}
 	if equality.Semantic.DeepEqual(previous, &work.Status) {
+		recordTaskRead(readSource, readUnchanged, nil)
 		return poll(), nil
 	}
-	return changed(), r.Status().Update(ctx, work)
+	err := r.Status().Update(ctx, work)
+	recordTaskRead(readSource, readChanged, err)
+	if err == nil && previous.TaskID == "" && task.ID != "" && !work.CreationTimestamp.IsZero() {
+		dispatchLatency.Observe(max(0, time.Since(work.CreationTimestamp.Time).Seconds()))
+	}
+	return changed(), err
 }
 
 func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
@@ -512,7 +580,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RateLimiter:             workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, time.Minute),
 		})
 	if r.Notices != nil {
-		queue.WatchesRawSource(source.Channel(r.Notices, &handler.EnqueueRequestForObject{}))
+		queue.WatchesRawSource(source.Channel(r.Notices.events, &handler.EnqueueRequestForObject{}))
 	}
 	if err := queue.Complete(r); err != nil {
 		return err

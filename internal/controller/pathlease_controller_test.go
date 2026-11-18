@@ -25,10 +25,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/controller"
 )
 
 const repository = "github.com/acme/checkout"
@@ -54,8 +59,8 @@ func newLedger(t *testing.T) *ledger {
 	return &ledger{t: t, g: g, namespace: namespace.Name}
 }
 
-// work describes a lease to create. Leases created in the same second are
-// ordered by name, so tests name them in the order they create them.
+// work describes a lease to create. Tests name leases in creation order so
+// the order holds whether the controller first observes them together or apart.
 type work struct {
 	name       string
 	repository string
@@ -224,6 +229,92 @@ func TestWaitingLeaseStillOrdersLaterWork(t *testing.T) {
 
 	// b waits for a. c does not touch a's paths, proceeds, and merges after b.
 	l.stands(map[string]standing{"a": held(), "b": waitingFor("a"), "c": heldAfter("b")})
+}
+
+func TestPathLeaseSameSecondArrivalKeepsExistingOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   slipwayv1alpha1.PathLeaseMode
+		legacy bool
+		later  standing
+	}{
+		{name: "exclusive", mode: slipwayv1alpha1.PathLeaseExclusive, later: waitingFor("z-first")},
+		{name: "ordered", mode: slipwayv1alpha1.PathLeaseOrdered, later: heldAfter("z-first")},
+		{name: "existing grant without a queue position", mode: slipwayv1alpha1.PathLeaseExclusive, legacy: true, later: waitingFor("z-first")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			scheme := runtime.NewScheme()
+			g.Expect(slipwayv1alpha1.AddToScheme(scheme)).To(Succeed())
+			created := metav1.NewTime(time.Now().Truncate(time.Second))
+			newLease := func(name string) *slipwayv1alpha1.PathLease {
+				lease := &slipwayv1alpha1.PathLease{
+					Spec: slipwayv1alpha1.PathLeaseSpec{
+						Repository: repository, Holder: name, Mode: tc.mode, Writes: patterns("go.mod"), LeaseDurationSeconds: 3600,
+					},
+				}
+				lease.Name, lease.Namespace = name, "leases"
+				lease.CreationTimestamp, lease.Generation = created, 1
+				return lease
+			}
+			first := newLease("z-first")
+			if tc.legacy {
+				first.Status.Phase = slipwayv1alpha1.PathLeaseHeld
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).
+				WithStatusSubresource(&slipwayv1alpha1.PathLease{}).
+				WithIndex(&slipwayv1alpha1.PathLease{}, "spec.repository", func(object client.Object) []string {
+					return []string{object.(*slipwayv1alpha1.PathLease).Spec.Repository}
+				}).Build()
+			reconcile := func() {
+				// A new reconciler has only the decisions persisted on the leases.
+				r := &controller.PathLeaseReconciler{Client: kube, Recorder: events.NewFakeRecorder(8)}
+				key := client.ObjectKey{Namespace: first.Namespace, Name: repository}
+				_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			check := func(lease *slipwayv1alpha1.PathLease, want standing) {
+				g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
+				g.Expect(lease.Status.Phase).To(Equal(want.phase), lease.Name)
+				g.Expect(lease.Status.WaitingFor).To(Equal(want.waitingFor), lease.Name)
+				g.Expect(lease.Status.MergeAfter).To(Equal(want.mergeAfter), lease.Name)
+				g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).
+					To(Equal(want.mergeReady), lease.Name)
+			}
+			if !tc.legacy {
+				reconcile()
+				check(first, held())
+			}
+			later := newLease("a-second")
+			g.Expect(kube.Create(ctx, later)).To(Succeed())
+			g.Expect(later.CreationTimestamp).To(Equal(created))
+			reconcile()
+			check(first, held())
+			check(later, tc.later)
+			g.Expect(first.Status.QueuePosition).To(BeNumerically(">", 0))
+			g.Expect(later.Status.QueuePosition).To(BeNumerically(">", first.Status.QueuePosition))
+			position := later.Status.QueuePosition
+			g.Expect(kube.Delete(ctx, first)).To(Succeed())
+			reconcile()
+			check(later, held())
+			g.Expect(later.Status.QueuePosition).To(Equal(position))
+		})
+	}
+}
+
+func TestDeletingLeaseReleasesQueueBeforeFinalization(t *testing.T) {
+	l := newLedger(t)
+	l.lease(work{name: "a", writes: patterns("go.mod"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "b", writes: patterns("go.mod")})
+	l.stands(map[string]standing{"a": held(), "b": waitingFor("a")})
+
+	first := l.read(l.g, "a")
+	first.Finalizers = []string{"example.test/cleanup"}
+	l.g.Expect(kube.Update(ctx, first)).To(Succeed())
+	l.release("a")
+	l.stands(map[string]standing{"b": held()})
+	l.g.Expect(l.read(l.g, "a").DeletionTimestamp.IsZero()).To(BeFalse())
 }
 
 func TestReadsConflictWithWrites(t *testing.T) {

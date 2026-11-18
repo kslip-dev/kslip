@@ -29,6 +29,8 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
@@ -52,13 +54,13 @@ const settled = `{"statusUpdate":{"taskId":"task-1","contextId":"session-1","sta
 
 func TestReceiverWakesTheSeatsReconciler(t *testing.T) {
 	g := NewWithT(t)
-	notices := make(chan event.GenericEvent, 1)
+	notices := NewNoticeQueue()
 	receiver := &Receiver{Notices: notices}
 
 	g.Expect(notify(receiver, http.MethodPost, "/a2a/callbacks/team-a/checkout-builder-0", settled, "")).
 		To(Equal(http.StatusNoContent))
 	var queued event.GenericEvent
-	g.Expect(notices).To(Receive(&queued))
+	g.Expect(notices.events).To(Receive(&queued))
 	g.Expect(queued.Object.GetNamespace()).To(Equal("team-a"))
 	g.Expect(queued.Object.GetName()).To(Equal("checkout-builder-0"))
 }
@@ -79,23 +81,42 @@ func TestReceiverRejectsWhatIsNotANotice(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
-			notices := make(chan event.GenericEvent, 1)
+			notices := NewNoticeQueue()
 			receiver := &Receiver{Notices: notices}
 			g.Expect(notify(receiver, tc.method, tc.path, tc.body, "")).To(Equal(tc.want))
-			g.Expect(notices).To(HaveLen(0))
+			g.Expect(notices.events).To(HaveLen(0))
 		})
 	}
 }
 
-func TestReceiverDropsRedundantNoticesWhenFull(t *testing.T) {
+func TestReceiverCoalescesPendingNoticesAndBoundsDistinctSeats(t *testing.T) {
 	g := NewWithT(t)
+	key := types.NamespacedName{Namespace: "team-a", Name: "checkout-builder-0"}
 	path := "/a2a/callbacks/team-a/checkout-builder-0"
-	notices := make(chan event.GenericEvent, 1)
+	otherPath := "/a2a/callbacks/team-a/other"
+	notices := NewNoticeQueue()
+	notices.events = make(chan event.GenericEvent, 1)
 	receiver := &Receiver{Notices: notices}
+	enqueued := notifications.WithLabelValues(noticeEnqueued)
+	coalesced := notifications.WithLabelValues(noticeCoalesced)
+	dropped := notifications.WithLabelValues(noticeDropped)
+	startEnqueued, startCoalesced, startDropped := testutil.ToFloat64(enqueued), testutil.ToFloat64(coalesced), testutil.ToFloat64(dropped)
 
 	g.Expect(notify(receiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
+	g.Expect(notices.events).To(Receive())
+	// Receipt remains pending after it enters the work queue.
 	g.Expect(notify(receiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
-	g.Expect(notices).To(HaveLen(1))
+	g.Expect(notify(receiver, http.MethodPost, otherPath, settled, "")).To(Equal(http.StatusNoContent))
+	g.Expect(notices.events).To(HaveLen(0))
+	g.Expect(testutil.ToFloat64(enqueued)).To(Equal(startEnqueued + 1))
+	g.Expect(testutil.ToFloat64(coalesced)).To(Equal(startCoalesced + 1))
+	g.Expect(testutil.ToFloat64(dropped)).To(Equal(startDropped + 1))
+
+	g.Expect(notices.take(key)).To(BeTrue())
+	g.Expect(notices.take(key)).To(BeFalse())
+	g.Expect(notify(receiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
+	g.Expect(notices.events).To(Receive())
+	g.Expect(testutil.ToFloat64(enqueued)).To(Equal(startEnqueued + 2))
 }
 
 // signer plays kagent's part: it publishes a signing key and signs notices.
@@ -249,7 +270,7 @@ func TestReceiverChecksSignedNotices(t *testing.T) {
 	g := NewWithT(t)
 	now := time.Unix(1_700_000_000, 0)
 	kagent := newSigner(t)
-	notices := make(chan event.GenericEvent, 1)
+	notices := NewNoticeQueue()
 	receiver := &Receiver{
 		Notices:  notices,
 		BaseURL:  controllerURL + "/",
@@ -263,11 +284,11 @@ func TestReceiverChecksSignedNotices(t *testing.T) {
 		To(Equal(http.StatusUnauthorized), "a token for another seat's URL")
 	other := `{"statusUpdate":{"taskId":"task-2"}}`
 	g.Expect(notify(receiver, http.MethodPost, path, other, token)).To(Equal(http.StatusUnauthorized), "a token for another task")
-	g.Expect(notices).To(HaveLen(0))
+	g.Expect(notices.events).To(HaveLen(0))
 
 	g.Expect(notify(receiver, http.MethodPost, path, settled, token)).To(Equal(http.StatusNoContent))
 	var queued event.GenericEvent
-	g.Expect(notices).To(Receive(&queued))
+	g.Expect(notices.events).To(Receive(&queued))
 	g.Expect(queued.Object.GetNamespace()).To(Equal("team-a"))
 	g.Expect(queued.Object.GetName()).To(Equal("checkout-builder-0"))
 }

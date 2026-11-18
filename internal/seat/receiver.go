@@ -33,9 +33,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
 const (
@@ -55,8 +52,8 @@ const (
 // own identity before it acts, so a forged notice costs one read and changes
 // nothing.
 type Receiver struct {
-	// Notices queues seat reconciliations. A full channel drops redundant hints.
-	Notices chan<- event.GenericEvent
+	// Notices queues seat reconciliations and coalesces pending seat wake-ups.
+	Notices *NoticeQueue
 	// Verifier checks that a notice was signed by kagent. Nil accepts every
 	// notice.
 	Verifier *Verifier
@@ -107,10 +104,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 
-	select {
-	case r.Notices <- event.GenericEvent{Object: &slipwayv1alpha1.AgentClaim{Namespace: seat.Namespace, Name: seat.Name}}:
-	default:
-	}
+	notifications.WithLabelValues(r.Notices.offer(seat)).Inc()
 	w.WriteHeader(http.StatusNoContent)
 }
 

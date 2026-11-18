@@ -33,7 +33,6 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -174,9 +173,9 @@ func (m *controllerManager) Start(ctx context.Context) error {
 }
 
 func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway) error {
-	var notices chan event.GenericEvent
+	var notices *seat.NoticeQueue
 	if opts.CallbackURL != "" {
-		notices = make(chan event.GenericEvent, 256)
+		notices = seat.NewNoticeQueue()
 	}
 	assignments := &seat.Reconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway,
@@ -200,7 +199,7 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	return nil
 }
 
-func addNotifications(mgr ctrl.Manager, opts Options, notices chan<- event.GenericEvent) error {
+func addNotifications(mgr ctrl.Manager, opts Options, notices *seat.NoticeQueue) error {
 	receiver := &seat.Receiver{BaseURL: opts.CallbackURL, Notices: notices}
 	if opts.CallbackKeysURL != "" {
 		receiver.Verifier = &seat.Verifier{

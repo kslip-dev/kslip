@@ -81,7 +81,7 @@ func newSeatBench(t *testing.T) *seatBench {
 		},
 	}
 	kube := fakekube.NewClientBuilder().WithScheme(scheme).WithObjects(claim).
-		WithStatusSubresource(&v1.AgentClaim{}, &v1.Assignment{}, &v1.Change{}).
+		WithStatusSubresource(&v1.AgentClaim{}, &v1.Assignment{}, &v1.Change{}, &v1.WorkflowRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{List: listSeatBench}).
 		Build()
 	return &seatBench{t: t, g: g, server: server, key: key, session: session.ID, r: &Reconciler{Client: kube, Tasks: gateway}}
@@ -180,6 +180,67 @@ func TestDispatchCancelsAnAcceptedSendWithNoRecordedTask(t *testing.T) {
 	b.g.Expect(tasks).To(HaveLen(1))
 	b.g.Expect(tasks[0].Status.State).To(Equal(a2a.TaskStateCanceled))
 	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
+}
+
+func TestDispatchRequiresTheOwningWorkflow(t *testing.T) {
+	for _, name := range []string{"missing", "replaced", "stopped"} {
+		t.Run(name, func(t *testing.T) {
+			b := newSeatBench(t)
+			run := newAssignmentWorkflow(b)
+			ref := *metav1.NewControllerRef(run, v1.GroupVersion.WithKind("WorkflowRun"))
+			want := stopWorkflowLost
+			switch name {
+			case "replaced":
+				run.UID = "replacement"
+				b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+			case "stopped":
+				run.Status.Phase = v1.WorkflowRunFailed
+				b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+				want = stopWorkflowStopped
+			}
+			work := b.create("first", time.Now(), true)
+			b.update(work, func(work *v1.Assignment) { work.OwnerReferences = []metav1.OwnerReference{ref} })
+			b.phase(work, v1.AssignmentFailed)
+			b.g.Expect(work.Status.Reason).To(Equal(want))
+			b.g.Expect(b.server.Tasks(b.session)).To(BeEmpty())
+		})
+	}
+}
+
+func TestDispatchRecoversAnAmbiguousSendAfterWorkflowCancellation(t *testing.T) {
+	b := newSeatBench(t)
+	run := newAssignmentWorkflow(b)
+	b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+	work := b.create("first", time.Now(), true)
+	b.update(work, func(work *v1.Assignment) {
+		work.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(run, v1.GroupVersion.WithKind("WorkflowRun"))}
+	})
+	b.phase(work, v1.AssignmentSending)
+	b.server.LoseNextResponses(codes.Unavailable)
+	b.g.Expect(b.reconcile()).NotTo(Succeed())
+	b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+
+	run.Spec.Cancel = true
+	b.g.Expect(b.r.Update(t.Context(), run)).To(Succeed())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.TaskID).To(BeEmpty())
+	b.g.Expect(work.Status.SendUntil).NotTo(BeNil())
+	work.Status.SendUntil = new(metav1.NewTime(time.Now().Add(-time.Second)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+
+	b.phase(work, v1.AssignmentCanceled)
+	tasks := b.server.Tasks(b.session)
+	b.g.Expect(tasks).To(HaveLen(1))
+	b.g.Expect(tasks[0].Status.State).To(Equal(a2a.TaskStateCanceled))
+	b.g.Expect(work.Status.TaskID).To(Equal(string(tasks[0].ID)))
+}
+
+func newAssignmentWorkflow(b *seatBench) *v1.WorkflowRun {
+	run := &v1.WorkflowRun{Status: v1.WorkflowRunStatus{
+		Phase: v1.WorkflowRunRunning, Deadline: new(metav1.NewTime(time.Now().Add(time.Minute))),
+	}}
+	run.Namespace, run.Name, run.UID = b.key.Namespace, "workflow", "workflow-uid"
+	return run
 }
 
 func TestDispatchQueuesWorkAndResumesTheWaitingTask(t *testing.T) {
