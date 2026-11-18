@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -37,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 const (
@@ -51,10 +51,11 @@ const (
 type Reconciler struct {
 	client.Client
 	// APIReader reads live ownership, cancellation, and scheduling state.
-	APIReader client.Reader
-	// GitSlot limits Git subprocesses shared with the Change controller.
-	GitSlot *sync.Mutex
-	gitSlot sync.Mutex
+	APIReader  client.Reader
+	queueCache client.Reader
+	// GitLimiter bounds Git work across both orchestration controllers.
+	GitLimiter *gitlimit.Limiter
+	gitSlots   gitlimit.Limiter
 }
 
 type runState struct {
@@ -100,6 +101,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexSeatWaiters(mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
+	r.queueCache = mgr.GetCache()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.WorkflowRun{}).
 		Owns(&v1.Assignment{}).
@@ -130,11 +132,11 @@ func (r *Reconciler) reader() client.Reader {
 	return r.Client
 }
 
-func (r *Reconciler) lock() *sync.Mutex {
-	if r.GitSlot != nil {
-		return r.GitSlot
+func (r *Reconciler) gitLimiter() *gitlimit.Limiter {
+	if r.GitLimiter != nil {
+		return r.GitLimiter
 	}
-	return &r.gitSlot
+	return &r.gitSlots
 }
 
 func (s runState) save(ctx context.Context) error {

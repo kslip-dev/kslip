@@ -17,6 +17,7 @@ limitations under the License.
 package controller_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -26,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 	"github.com/tflynn3/slipway/internal/controller"
@@ -42,23 +44,43 @@ func BenchmarkSeatQueueScans(b *testing.B) {
 			g.Expect(kube.Create(ctx, namespace)).To(Succeed())
 
 			claims := make([]*v1.AgentClaim, size)
+			assignments := make([]client.Object, 0, size)
 			for i := range claims {
 				name := fmt.Sprintf("seat-%02d", i)
 				key := metav1.ObjectMeta{Name: name, Namespace: namespace.Name}
 				claims[i] = &v1.AgentClaim{ObjectMeta: key}
 				work := &v1.Assignment{ObjectMeta: key, Spec: v1.AssignmentSpec{ClaimName: name, Text: "queued"}}
 				g.Expect(kube.Create(ctx, work)).To(Succeed())
+				assignments = append(assignments, work)
 			}
-
-			for b.Loop() {
-				name, err := seatdispatch.SelectIdle(ctx, kube, claims, nil)
-				if err != nil || name != "" {
-					b.Fatalf("all %d seats have queued work, got %q, %v", size, name, err)
-				}
-			}
-			b.ReportMetric(float64(size), "lists/op")
+			index := fake.NewClientBuilder().WithScheme(kube.Scheme()).
+				WithIndex(&v1.Assignment{}, seatdispatch.AssignmentQueueIndex, seatdispatch.AssignmentQueueKey).
+				WithObjects(assignments...).Build()
+			b.Run("live", func(b *testing.B) { benchmarkSeatSelection(b, claims, nil) })
+			b.Run("indexed", func(b *testing.B) { benchmarkSeatSelection(b, claims, index) })
 		})
 	}
+}
+
+func benchmarkSeatSelection(b *testing.B, claims []*v1.AgentClaim, cache client.Reader) {
+	reader := &countingQueueReader{Reader: kube}
+	for b.Loop() {
+		name, err := seatdispatch.SelectIdle(b.Context(), reader, cache, claims, nil)
+		if err != nil || name != "" {
+			b.Fatalf("all %d seats have queued work, got %q, %v", len(claims), name, err)
+		}
+	}
+	b.ReportMetric(float64(reader.lists)/float64(b.N), "live_lists/op")
+}
+
+type countingQueueReader struct {
+	client.Reader
+	lists int
+}
+
+func (r *countingQueueReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	r.lists++
+	return r.Reader.List(ctx, list, opts...)
 }
 
 func BenchmarkPathLeaseQueueScans(b *testing.B) {

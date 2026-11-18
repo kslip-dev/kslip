@@ -21,6 +21,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
 const (
@@ -36,6 +38,9 @@ const (
 	noticeCoalesced = "coalesced"
 	noticeDropped   = "dropped"
 )
+
+// WorkflowStepReadyAtAnnotation carries readiness from a WorkflowRun to its Assignment.
+const WorkflowStepReadyAtAnnotation = "slipway.dev/workflow-step-ready-at"
 
 var (
 	notifications = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -55,6 +60,11 @@ var (
 		Help:    "Time from Assignment creation to the first observed kagent task recorded on the Assignment.",
 		Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200},
 	})
+	workflowDispatchLatency = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "slipway_workflow_step_dispatch_latency_seconds",
+		Help:    "Time from an agent workflow step becoming runnable to its first kagent task ID being recorded.",
+		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200},
+	})
 	sendDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "slipway_assignment_send_duration_seconds",
 		Help:    "Time spent sending an opening message or reply through the kagent gateway.",
@@ -63,7 +73,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(notifications, notificationReconciles, taskReads, dispatchLatency, sendDuration)
+	metrics.Registry.MustRegister(notifications, notificationReconciles, taskReads, dispatchLatency, workflowDispatchLatency, sendDuration)
 }
 
 func recordTaskRead(source, outcome string, err error) {
@@ -85,4 +95,14 @@ func recordSend(started time.Time, reply bool, err error) {
 		outcome = outcomeError
 	}
 	sendDuration.WithLabelValues(kind, outcome).Observe(time.Since(started).Seconds())
+}
+
+func recordDispatch(work *v1.Assignment) {
+	now := time.Now()
+	if !work.CreationTimestamp.IsZero() {
+		dispatchLatency.Observe(max(0, now.Sub(work.CreationTimestamp.Time).Seconds()))
+	}
+	if readyAt, err := time.Parse(time.RFC3339Nano, work.Annotations[WorkflowStepReadyAtAnnotation]); err == nil {
+		workflowDispatchLatency.Observe(max(0, now.Sub(readyAt).Seconds()))
+	}
 }

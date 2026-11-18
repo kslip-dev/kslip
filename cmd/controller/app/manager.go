@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
@@ -41,6 +40,7 @@ import (
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
 	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/controller"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 	"github.com/tflynn3/slipway/internal/kagent"
 	"github.com/tflynn3/slipway/internal/seat"
 	"github.com/tflynn3/slipway/internal/workflow"
@@ -184,12 +184,12 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if err := assignments.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Assignment reconciler: %w", err)
 	}
-	gitSlot := &sync.Mutex{}
-	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitSlot: gitSlot}
+	gitLimiter := &gitlimit.Limiter{}
+	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), QueueCache: mgr.GetCache(), GitLimiter: gitLimiter}
 	if err := changes.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Change reconciler: %w", err)
 	}
-	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitSlot: gitSlot}
+	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitLimiter: gitLimiter}
 	if err := workflows.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register WorkflowRun reconciler: %w", err)
 	}

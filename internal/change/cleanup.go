@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 // cleanUp stops active assignments, resolves attempted pushes and only then
@@ -76,7 +77,11 @@ func (run changeRun) cleanUpTask(ctx context.Context, task *v1.ChangeTaskStatus,
 		if *verifiedMerge || task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 			return true, run.renewDuringCleanup(ctx, task)
 		}
-		release := TryAcquireGitSlot(run.gitLock(), GitChangeReadback)
+		repository, err := RepositoryKey(run.change.Spec.Repository)
+		if err != nil {
+			return true, err
+		}
+		release := run.gitLimiter().TryAcquire(repository, gitlimit.ChangeReadback)
 		if release == nil {
 			return true, run.renewDuringCleanup(ctx, task)
 		}

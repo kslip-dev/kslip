@@ -412,6 +412,11 @@ spec:
                       - readAfter
                       - target
                       type: object
+                    readyAt:
+                      description: ReadyAt is when the controller first observes that
+                        an agent step's dependencies are satisfied.
+                      format: date-time
+                      type: string
                     reason:
                       description: Reason identifies the current state or outcome.
                       type: string

@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 const twoTaskPlan = `{"tasks":[{"instructions":"edit checkout","writes":["docs/**"]},{"instructions":"edit cart","writes":["docs/**"]}]}`
@@ -410,8 +411,11 @@ func TestChangeRenewsLeasesWhileGitSlotIsBusy(t *testing.T) {
 	secondLease.Spec.RenewTime = new(metav1.NewMicroTime(oldRenewal))
 	g.Expect(r.Update(t.Context(), secondLease)).To(Succeed())
 
-	r.gitSlot.Lock()
-	defer r.gitSlot.Unlock()
+	repository, err := RepositoryKey(change.Spec.Repository)
+	g.Expect(err).NotTo(HaveOccurred())
+	release := r.gitLimiter().TryAcquire(repository, gitlimit.WorkflowLand)
+	g.Expect(release).NotTo(BeNil())
+	defer release()
 	result, err := r.Reconcile(t.Context(), ctrl.Request{Namespace: change.Namespace, Name: change.Name})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(retryAfterGitBusy))

@@ -18,14 +18,17 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -56,6 +59,8 @@ func TestWorkflowSchedulesIdleSeatsAndPreservesIntents(t *testing.T) {
 	g.Expect(run.Status.Steps[0].ClaimName).To(Equal(set.Name + "-1"))
 	g.Expect(run.Status.Steps[1].ClaimName).To(Equal(set.Name + "-2"))
 	g.Expect(run.Status.Steps[2].Reason).To(Equal("WaitingForSeat"))
+	g.Expect(run.Status.Steps[2].ReadyAt).NotTo(BeNil())
+	thirdReadyAt := run.Status.Steps[2].ReadyAt.DeepCopy()
 	g.Expect(run.Status.Steps[0].Phase).To(Equal(v1.WorkflowStepDispatching))
 
 	advanceWorkflow(t, g, kube, run, 1)
@@ -80,6 +85,7 @@ func TestWorkflowSchedulesIdleSeatsAndPreservesIntents(t *testing.T) {
 	advanceWorkflow(t, g, kube, run, 2)
 	third := readWorkflowAssignment(t, g, kube, run, 2)
 	g.Expect(third.Spec.ClaimName).To(Equal(set.Name + "-0"))
+	g.Expect(third.Annotations[seat.WorkflowStepReadyAtAnnotation]).To(Equal(thirdReadyAt.UTC().Format(time.RFC3339Nano)))
 }
 
 func TestWorkflowCancellationPreservesCompletedResultAndWaitsForSeat(t *testing.T) {
@@ -252,8 +258,7 @@ func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	g.Expect(err).NotTo(HaveOccurred())
-	// The run searches all three queues when it first waits and again on
-	// the status update. Observe both reads before releasing a seat.
+	// Observe a live queue check before releasing a seat.
 	var scans atomic.Int32
 	reader := interceptor.NewClient(kube, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -261,7 +266,7 @@ func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
 			listOptions := (&client.ListOptions{}).ApplyOptions(opts)
 			if _, ok := list.(*v1.AssignmentList); ok && err == nil && listOptions.FieldSelector != nil {
 				claim, matched := listOptions.FieldSelector.RequiresExactMatch("spec.claimName")
-				if matched && claim == set.Name+"-2" {
+				if !matched || claim == set.Name+"-2" {
 					scans.Add(1)
 				}
 			}
@@ -283,7 +288,7 @@ func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
 		g.Expect(run.Status.Steps[0].Reason).To(Equal("WaitingForSeat"))
 	}).WithTimeout(15 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
-	g.Eventually(scans.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 2))
+	g.Eventually(scans.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 1))
 
 	// No claim status changes when work leaves an unreserved seat's queue.
 	blocker.Status.Phase = v1.AssignmentCanceled
@@ -292,6 +297,55 @@ func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
 		g.Expect(kube.Get(ctx, runKey, run)).To(Succeed())
 		g.Expect(run.Status.Steps[0].ClaimName).To(Equal(blocker.Spec.ClaimName))
 	}).WithTimeout(2 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+}
+
+func TestSeatSelectionChecksLiveWhenQueueHintsAreStale(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	namespace := &corev1.Namespace{}
+	namespace.GenerateName = "seat-selection-"
+	createWorkflowTestObject(t, g, kube, namespace)
+	claims := make([]*v1.AgentClaim, 2)
+	queued := make([]*v1.Assignment, 0, len(claims))
+	for i := range claims {
+		claims[i] = &v1.AgentClaim{Namespace: namespace.Name, Name: fmt.Sprintf("worker-%d", i)}
+		work := &v1.Assignment{Spec: v1.AssignmentSpec{ClaimName: claims[i].Name, Text: "Existing work"}}
+		work.Namespace, work.GenerateName = namespace.Name, "queued-"
+		createWorkflowTestObject(t, g, kube, work)
+		queued = append(queued, work)
+	}
+	hints := fakeclient.NewClientBuilder().WithScheme(NewScheme()).
+		WithIndex(&v1.Assignment{}, seat.AssignmentQueueIndex, seat.AssignmentQueueKey).
+		WithObjects(queued[0].DeepCopy(), queued[1].DeepCopy()).Build()
+
+	lists := 0
+	live := interceptor.NewClient(kube, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			lists++
+			return c.List(ctx, list, opts...)
+		},
+	})
+	name, err := seat.SelectIdle(ctx, live, hints, claims, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(name).To(BeEmpty())
+	g.Expect(lists).To(Equal(1), "busy candidates share one live list")
+
+	queued[1].Status.Phase = v1.AssignmentSucceeded
+	g.Expect(kube.Status().Update(ctx, queued[1])).To(Succeed())
+	lists = 0
+	name, err = seat.SelectIdle(ctx, live, hints, claims, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(name).To(Equal(claims[1].Name), "a stale busy hint cannot hide the only idle seat")
+	g.Expect(lists).To(Equal(1))
+
+	g.Expect(hints.Delete(ctx, queued[0])).To(Succeed())
+	lists = 0
+	name, err = seat.SelectIdle(ctx, live, hints, claims, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(name).To(Equal(claims[1].Name), "a stale empty hint cannot select a busy seat")
+	g.Expect(lists).To(Equal(2))
 }
 
 func workflowAgentStep(name string) v1.WorkflowStep {
@@ -319,7 +373,7 @@ func createWorkflowTeam(t *testing.T, g Gomega, kube client.Client) *v1.AgentSet
 	return set
 }
 
-func createWorkflowTestObject(t *testing.T, g Gomega, kube client.Client, object client.Object) {
+func createWorkflowTestObject(t testing.TB, g Gomega, kube client.Client, object client.Object) {
 	t.Helper()
 	g.Expect(kube.Create(t.Context(), object)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), object) })

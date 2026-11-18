@@ -48,6 +48,9 @@ func (s runState) advanceAgent(
 	ctx context.Context, seats *seatSelection, spec v1.WorkflowStep, step *v1.WorkflowStepStatus, contract stepContract,
 ) (bool, error) {
 	if step.AssignmentName == "" {
+		if step.ReadyAt == nil {
+			step.ReadyAt = new(metav1.NewMicroTime(time.Now()))
+		}
 		return s.selectSeat(ctx, seats, spec, step)
 	}
 	inputs, err := resolveInputs(spec, s.stored.Steps)
@@ -111,7 +114,7 @@ func (s runState) selectSeat(
 	if err != nil {
 		return false, err
 	}
-	claim, err := seat.SelectIdle(ctx, s.reader(), claims, s.seatReserved)
+	claim, err := seat.SelectIdle(ctx, s.reader(), s.queueCache, claims, s.seatReserved)
 	if err != nil {
 		return false, err
 	}
@@ -167,6 +170,9 @@ func (s runState) createAssignment(
 	work.Namespace = s.run.Namespace
 	work.Name = step.AssignmentName
 	work.OwnerReferences = []metav1.OwnerReference{s.owner()}
+	if step.ReadyAt != nil {
+		work.Annotations = map[string]string{seat.WorkflowStepReadyAtAnnotation: step.ReadyAt.UTC().Format(time.RFC3339Nano)}
+	}
 	err = s.Create(ctx, work)
 	if apierrors.IsAlreadyExists(err) {
 		return true, nil

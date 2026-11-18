@@ -70,7 +70,7 @@ func TestMain(m *testing.M) {
 }
 
 // freeAddress returns a loopback address no listener holds.
-func freeAddress(t *testing.T) string {
+func freeAddress(t testing.TB) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,9 +95,14 @@ func testOptions() Options {
 
 // start runs a manager built from opts and returns a function that stops it
 // and reports the error it exited with.
-func start(t *testing.T, opts Options) (stop func() error) {
+func start(t testing.TB, opts Options) (stop func() error) {
 	t.Helper()
-	mgr, err := NewManager(cfg, opts)
+	return startWithConfig(t, cfg, opts)
+}
+
+func startWithConfig(t testing.TB, config *rest.Config, opts Options) (stop func() error) {
+	t.Helper()
+	mgr, err := NewManager(config, opts)
 	if err != nil {
 		t.Fatalf("create manager: %v", err)
 	}

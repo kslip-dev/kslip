@@ -18,6 +18,7 @@ package kagent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -265,35 +266,29 @@ func TestSendWhileATaskWaitsForAnAnswer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 }
 
-func TestActiveReturnsTheUnfinishedTask(t *testing.T) {
-	for _, state := range []a2a.TaskState{a2a.TaskStateInputRequired, a2a.TaskStateAuthRequired} {
-		t.Run(string(state), func(t *testing.T) {
-			g := NewWithT(t)
-			ctx := context.Background()
-			server, gateway, session := seat(t, nil)
-
-			none, err := gateway.Active(ctx, session)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(none).To(BeNil())
-
-			done, err := gateway.Send(ctx, session, Message{ID: "message-1", Text: "Add a total to the cart."})
-			g.Expect(err).NotTo(HaveOccurred())
-			working, err := gateway.Active(ctx, session)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(working).NotTo(BeNil())
-			g.Expect(working.ID).To(Equal(done.ID))
-			server.Settle(done.ID, a2a.TaskStateCompleted, "The cart shows a total.")
-
-			asked, err := gateway.Send(ctx, session, Message{ID: "message-2", Text: "Rename the package."})
-			g.Expect(err).NotTo(HaveOccurred())
-			server.Settle(asked.ID, state, "Rename it to what?")
-			waiting, err := gateway.Active(ctx, session)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(waiting).NotTo(BeNil())
-			g.Expect(waiting.ID).To(Equal(asked.ID))
-			g.Expect(waiting.State.Waiting()).To(BeTrue())
-		})
+func TestFindTaskByOpeningMessageReadsPastOlderTasks(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	server, gateway, session := seat(t, nil)
+	for i := range 100 {
+		old, err := gateway.Send(ctx, session, Message{ID: fmt.Sprintf("older-%d", i), Text: "Older work"})
+		g.Expect(err).NotTo(HaveOccurred())
+		server.Settle(old.ID, a2a.TaskStateCompleted, "Old result")
 	}
+	sent, err := gateway.Send(ctx, session, Message{ID: "opening", Text: "Do the work"})
+	g.Expect(err).NotTo(HaveOccurred())
+	server.Settle(sent.ID, a2a.TaskStateCompleted, "New result")
+
+	found, err := gateway.FindTaskByOpeningMessage(ctx, session, "opening")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).NotTo(BeNil())
+	g.Expect(found.ID).To(Equal(sent.ID))
+	g.Expect(found.State).To(Equal(TaskCompleted))
+	g.Expect(found.Text).To(Equal("New result"))
+
+	missing, err := gateway.FindTaskByOpeningMessage(ctx, session, "missing")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(missing).To(BeNil())
 }
 
 func TestCancelEndsATask(t *testing.T) {
@@ -370,7 +365,7 @@ func TestTasksOfAMissingSession(t *testing.T) {
 	g.Expect(err).To(MatchError(ErrNotFound))
 	_, err = gateway.Cancel(ctx, session, sent.ID)
 	g.Expect(err).To(MatchError(ErrNotFound))
-	_, err = gateway.Active(ctx, session)
+	_, err = gateway.FindTaskByOpeningMessage(ctx, session, "message-1")
 	g.Expect(err).To(MatchError(ErrNotFound))
 }
 

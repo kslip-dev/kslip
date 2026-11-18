@@ -112,7 +112,9 @@ make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run TestClaimBindsToAS
 
 The queue benchmarks use envtest to measure seat selection with queued work on
 every candidate and PathLease reconciliation with disjoint claims on one
-repository. They report Assignment lists and lease pairs per operation.
+repository. The seat benchmark compares live-only reads with indexed
+discovery backed by a populated test index. They report live Assignment
+lists and lease pairs per operation.
 
 ```sh
 make test TEST_PACKAGES=./internal/controller TEST_ARGS='-run NoTests -bench QueueScans -benchtime=10x'
@@ -132,6 +134,18 @@ makes all four eligible together. Each waiting benchmark worker polls every
 10 ms. The benchmark reports the 95th percentile acquisition wait and busy
 attempts per merge. Controller requeues have their own cadence, and real Git
 remotes add network and repository work.
+
+The WorkflowRun dispatch benchmark starts the controller manager against
+envtest and a fake kagent gateway. It submits batches to four seats at
+16, 64, and 128 runs per second, with paced arrivals and waves of four at
+each rate. It reports the 95th percentile time from step readiness to
+seeing a recorded task ID, the controller's API requests per submitted run,
+and dispatch throughput. The benchmark settles each task as soon as it
+observes the task ID and excludes model execution.
+
+```sh
+make test TEST_PACKAGES=./cmd/controller/app TEST_ARGS='-run NoTests -bench BenchmarkWorkflowDispatch -benchtime=3x'
+```
 
 ## End-to-end tests
 

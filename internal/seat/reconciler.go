@@ -157,8 +157,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 }
 
 func queueSelector(claim string) fields.Selector {
+	return fields.AndSelectors(fields.OneTermEqualSelector(claimField, claim), nonterminalAssignments())
+}
+
+func nonterminalAssignments() fields.Selector {
 	return fields.AndSelectors(
-		fields.OneTermEqualSelector(claimField, claim),
 		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentSucceeded)),
 		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentFailed)),
 		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentCanceled)),
@@ -247,20 +250,22 @@ func (r *Reconciler) stopTask(ctx context.Context, work *slipwayv1alpha1.Assignm
 		if work.Status.SendUntil == nil {
 			return nil, true, nil
 		}
-		task, err := r.Tasks.Active(ctx, session)
+		task, err := r.Tasks.FindTaskByOpeningMessage(ctx, session, string(work.UID))
 		if errors.Is(err, kagent.ErrNotFound) {
 			return nil, true, nil
 		}
 		if err != nil {
 			return nil, false, err
 		}
-		if task != nil && slices.Contains(task.Messages, string(work.UID)) {
-			id = task.ID
-		} else {
+		if task == nil {
 			// A canceled activity's response can precede a late kagent save.
 			// Only the server's dispatch expiry excludes a late acceptance.
 			return nil, !now.Before(work.Status.SendUntil.Add(dispatchReservation)), nil
 		}
+		if task.State.Settled() && !task.State.Waiting() {
+			return task, true, nil
+		}
+		id = task.ID
 	}
 	task, err := r.Tasks.Cancel(ctx, session, id)
 	if errors.Is(err, kagent.ErrNotFound) {
@@ -464,8 +469,8 @@ func (r *Reconciler) observe(
 	}
 	err := r.Status().Update(ctx, work)
 	recordTaskRead(readSource, readChanged, err)
-	if err == nil && previous.TaskID == "" && task.ID != "" && !work.CreationTimestamp.IsZero() {
-		dispatchLatency.Observe(max(0, time.Since(work.CreationTimestamp.Time).Seconds()))
+	if err == nil && previous.TaskID == "" && task.ID != "" {
+		recordDispatch(work)
 	}
 	return changed(), err
 }

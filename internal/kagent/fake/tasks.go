@@ -263,6 +263,7 @@ func (g gateway) ListTasks(ctx context.Context, request *a2a.ListTasksRequest) (
 		return nil, a2a.ErrTaskNotFound
 	}
 	response := &a2a.ListTasksResponse{}
+	afterCursor := request.PageToken == ""
 	for _, held := range s.tasks {
 		if held.api.ContextID != request.ContextID {
 			continue
@@ -271,9 +272,19 @@ func (g gateway) ListTasks(ctx context.Context, request *a2a.ListTasksRequest) (
 			continue
 		}
 		response.TotalSize++
-		if request.PageSize == 0 || len(response.Tasks) < request.PageSize {
-			response.Tasks = append(response.Tasks, cloneTask(held.api))
+		if !afterCursor {
+			afterCursor = string(held.api.ID) == request.PageToken
+			continue
 		}
+		if request.PageSize != 0 && len(response.Tasks) == request.PageSize {
+			response.NextPageToken = string(response.Tasks[len(response.Tasks)-1].ID)
+			continue
+		}
+		task := cloneTask(held.api)
+		if !request.IncludeArtifacts {
+			task.Artifacts = nil
+		}
+		response.Tasks = append(response.Tasks, task)
 	}
 	return response, nil
 }

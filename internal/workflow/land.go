@@ -27,6 +27,7 @@ import (
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 	"github.com/tflynn3/slipway/internal/change"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 const gitLimit = 2 * time.Minute
@@ -99,7 +100,7 @@ func (s runState) acquireLease(
 func (s runState) land(
 	ctx context.Context, spec v1.WorkflowStep, step *v1.WorkflowStepStatus, key change.LeaseKey, inputs *landInputs,
 ) (bool, error) {
-	release := change.TryAcquireGitSlot(s.lock(), change.GitWorkflowLand)
+	release := s.gitLimiter().TryAcquire(inputs.repositoryKey, gitlimit.WorkflowLand)
 	if release == nil {
 		return false, nil
 	}
@@ -186,7 +187,11 @@ func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v
 	if time.Now().Before(step.Push.ReadAfter.Time) {
 		return false, nil
 	}
-	release := change.TryAcquireGitSlot(s.lock(), change.GitWorkflowReadback)
+	repository, err := change.RepositoryKey(spec.Land.Repository)
+	if err != nil {
+		return false, err
+	}
+	release := s.gitLimiter().TryAcquire(repository, gitlimit.WorkflowReadback)
 	if release == nil {
 		return false, nil
 	}

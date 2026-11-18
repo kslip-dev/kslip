@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 )
 
 var errGitBusy = errors.New("another operation is using Git")
@@ -43,11 +44,11 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 	if task.MergeUntil != nil && run.now.Before(task.MergeUntil.Time) {
 		return false, nil
 	}
-	operation := GitChangeMerge
+	operation := gitlimit.ChangeMerge
 	if task.MergeCommit != "" {
-		operation = GitChangeReadback
+		operation = gitlimit.ChangeReadback
 	}
-	release := TryAcquireGitSlot(run.gitLock(), operation)
+	release := run.gitLimiter().TryAcquire(run.repository, operation)
 	if release == nil {
 		return false, errGitBusy
 	}

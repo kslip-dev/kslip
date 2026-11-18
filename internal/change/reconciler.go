@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -36,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/gitlimit"
 	"github.com/tflynn3/slipway/internal/seat"
 )
 
@@ -56,17 +56,18 @@ const (
 type Reconciler struct {
 	client.Client
 	// APIReader reads the latest state before beginning external operations.
-	APIReader client.Reader
-	// GitSlot can be shared with other reconcilers to serialize Git operations.
-	GitSlot *sync.Mutex
-	gitSlot sync.Mutex
+	APIReader  client.Reader
+	QueueCache client.Reader
+	// GitLimiter bounds Git work across both orchestration controllers.
+	GitLimiter *gitlimit.Limiter
+	gitSlots   gitlimit.Limiter
 }
 
-func (r *Reconciler) gitLock() *sync.Mutex {
-	if r.GitSlot != nil {
-		return r.GitSlot
+func (r *Reconciler) gitLimiter() *gitlimit.Limiter {
+	if r.GitLimiter != nil {
+		return r.GitLimiter
 	}
-	return &r.gitSlot
+	return &r.gitSlots
 }
 
 type changeRun struct {
@@ -107,7 +108,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	run := changeRun{
 		Reconciler: r, change: change, stored: change.Status.DeepCopy(), now: time.Now(),
-		kube: Kubernetes{Client: &ReadClient{Client: r.Client, Reader: r.reader()}},
+		kube: Kubernetes{Client: &ReadClient{Client: r.Client, Reader: r.reader()}, QueueCache: r.QueueCache},
 	}
 	result, err := run.advance(ctx)
 	if !equality.Semantic.DeepEqual(run.stored, &change.Status) {
