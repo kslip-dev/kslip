@@ -8,6 +8,8 @@ metadata:
 spec:
   group: slipway.dev
   names:
+    categories:
+    - slipway
     kind: Change
     listKind: ChangeList
     plural: changes

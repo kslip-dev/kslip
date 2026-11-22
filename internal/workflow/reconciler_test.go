@@ -82,3 +82,61 @@ func TestWorkflowRequeuesWhenDeadlinePassesDuringReconcile(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkflowCapsAssignmentDeadlineToCRDLimit(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	set := &v1.AgentSet{
+		Namespace: "team", Name: "team", UID: "set-uid",
+		Spec: v1.AgentSetSpec{Claims: []v1.ClaimGroup{{
+			Name: "builders", Replicas: new(int32(1)),
+			Template: v1.AgentClaimTemplate{Spec: v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "builder"}}},
+		}}},
+	}
+	claim := &v1.AgentClaim{
+		Namespace: "team", Name: "team-builders-0",
+		Labels: map[string]string{
+			v1.LabelAgentSetName: set.Name, v1.LabelClaimGroup: "builders", v1.LabelClaimIndex: "0",
+		},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, v1.GroupVersion.WithKind("AgentSet"))},
+		Spec:            v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "builder"}},
+		Status:          v1.AgentClaimStatus{Phase: v1.AgentClaimBound, Session: &v1.BoundSession{ID: "session-0"}},
+	}
+	run := &v1.WorkflowRun{
+		Namespace: "team", Name: "run", UID: "run-uid", Finalizers: []string{runFinalizer},
+		Spec: v1.WorkflowRunSpec{
+			AgentSet: set.Name, Timeout: "2h",
+			Steps: []v1.WorkflowStep{{Name: "build", Agent: &v1.WorkflowAgentStep{Group: "builders", Instructions: "Build"}}},
+		},
+		Status: v1.WorkflowRunStatus{
+			Phase: v1.WorkflowRunRunning,
+			// Simulate API server clock ahead of the controller clock.
+			Deadline: new(metav1.NewTime(time.Now().Add(maxTimeout + 30*time.Second))),
+			Steps:    []v1.WorkflowStepStatus{{Name: "build", Phase: v1.WorkflowStepPending}},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(set, claim, run).
+		WithStatusSubresource(run).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*v1.AssignmentList); ok {
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+	reconciler := &Reconciler{Client: kube, APIReader: kube}
+	key := client.ObjectKeyFromObject(run)
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(t.Context(), key, run); err != nil {
+		t.Fatal(err)
+	}
+	want := int32(maxTimeout / time.Second)
+	if got := run.Status.Steps[0].AssignmentDeadlineSeconds; got != want {
+		t.Fatalf("AssignmentDeadlineSeconds = %d, want %d", got, want)
+	}
+}

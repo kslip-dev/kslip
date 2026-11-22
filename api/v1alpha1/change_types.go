@@ -203,6 +203,7 @@ type ChangeStatus struct {
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:categories=slipway
 // +kubebuilder:printcolumn:name="Repository",type=string,JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Base",type=string,JSONPath=".spec.baseBranch"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"

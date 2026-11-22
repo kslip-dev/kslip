@@ -266,6 +266,66 @@ func TestVerifierFetchesKeysWhenAnUnknownOneAppears(t *testing.T) {
 	g.Expect(kagent.served).To(Equal(2))
 }
 
+func TestVerifierCacheHitDoesNotBlockOnKeyRefresh(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 2 {
+			close(started)
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]string{{
+				"kty": "OKP", "crv": "Ed25519", "kid": "key-1",
+				"x": base64.RawURLEncoding.EncodeToString(public),
+			}},
+		})
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+
+	verifier := &Verifier{KeysURL: server.URL, Now: func() time.Time { return now }}
+	sign := func(kid string) string {
+		h, _ := json.Marshal(map[string]any{"alg": "EdDSA", "kid": kid})
+		p, _ := json.Marshal(valid(now))
+		body := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p)
+		return body + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, []byte(body)))
+	}
+
+	g.Expect(verifier.Verify(context.Background(), sign("key-1"), noticeURL, "task-1")).To(Succeed())
+	now = now.Add(2 * time.Minute)
+
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- verifier.Verify(context.Background(), sign("unknown-kid"), noticeURL, "task-1")
+	}()
+	<-started
+
+	// A token signed by the cached key must succeed immediately while the
+	// refresh for the unknown key is blocked on network I/O.
+	hitDone := make(chan error, 1)
+	go func() {
+		hitDone <- verifier.Verify(context.Background(), sign("key-1"), noticeURL, "task-1")
+	}()
+	select {
+	case err := <-hitDone:
+		g.Expect(err).NotTo(HaveOccurred())
+	case <-time.After(2 * time.Second):
+		t.Fatal("cached key verification blocked on in-flight JWKS refresh")
+	}
+	release <- struct{}{}
+	g.Expect(<-refreshDone).To(MatchError(ContainSubstring("does not publish")))
+}
+
 func TestReceiverChecksSignedNotices(t *testing.T) {
 	g := NewWithT(t)
 	now := time.Unix(1_700_000_000, 0)

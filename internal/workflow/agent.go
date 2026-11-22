@@ -129,7 +129,7 @@ func (s runState) selectSeat(
 	}
 	step.ClaimName = claim
 	step.AssignmentName = key.Name
-	step.AssignmentDeadlineSeconds = max(1, int32(deadline/time.Second))
+	step.AssignmentDeadlineSeconds = min(int32(maxTimeout/time.Second), max(1, int32(deadline/time.Second)))
 	step.Phase = v1.WorkflowStepDispatching
 	step.Reason = ""
 	return true, nil

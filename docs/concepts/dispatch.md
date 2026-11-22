@@ -49,8 +49,9 @@ Set `spec.cancelOnWait` when the caller cannot answer a task that needs input
 or authorization. The assignment preserves the task's waiting diagnostic when
 it stops.
 
-The controller expires finished assignments after 24 hours. A Change can
-hold its assignment results past that period while it is still running.
+The controller expires finished assignments after 24 hours. A Change or
+WorkflowRun can hold its assignment results past that period while it is still
+running.
 
 ## Dispatch metrics
 

@@ -355,6 +355,28 @@ func TestSetLeavesAClaimItDoesNotOwn(t *testing.T) {
 	tm.g.Expect(tm.claims(tm.g)).To(HaveKey("crew-builder-1"), "the set's other claims are created")
 }
 
+func TestSetSkipsApplyOnClaimReservationStatusChurn(t *testing.T) {
+	tm := newTeam(t)
+	tm.addAgent("builder", "rev-1")
+	tm.declare(group("builder", 1, "builder"))
+	claims := tm.settled("crew-builder-0")
+	claim := claims["crew-builder-0"]
+	generationBefore := claim.Generation
+
+	claim.Status.ActiveAssignment = &slipwayv1alpha1.SeatAssignment{
+		Name: "work-1", UID: "work-1-uid", SessionID: claim.Status.Session.ID,
+	}
+	tm.g.Expect(kube.Status().Update(ctx, &claim)).To(Succeed())
+	rvAfterStatus := claim.ResourceVersion
+
+	tm.g.Consistently(func(g Gomega) {
+		current := &slipwayv1alpha1.AgentClaim{}
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(&claim), current)).To(Succeed())
+		g.Expect(current.Generation).To(Equal(generationBefore))
+		g.Expect(current.ResourceVersion).To(Equal(rvAfterStatus))
+	}).Should(Succeed())
+}
+
 func TestSetValidation(t *testing.T) {
 	tm := newTeam(t)
 	valid := func() *slipwayv1alpha1.AgentSet {

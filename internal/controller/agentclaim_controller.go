@@ -356,15 +356,15 @@ func (r *AgentClaimReconciler) request(
 	case errors.Is(err, kagent.ErrPrecondition), errors.Is(err, kagent.ErrRequestConflict), errors.Is(err, kagent.ErrNotFound):
 		// The Agent has a revision to run, so the request itself is spent: its
 		// Session was deleted, or its number names another Session. The next
-		// number starts clean.
+		// number starts clean. Return the error so repeated failures back off.
 		claim.Status.Session = nil
 		claim.Status.Bindings++
 		unbound(slipwayv1alpha1.ReasonSessionLost, fmt.Sprintf("Request %d cannot produce a Session: %v", claim.Status.Bindings-1, err))
 		claim.Status.Phase = slipwayv1alpha1.AgentClaimPending
-		if err := r.store(ctx, claim, stored); err != nil {
-			return ctrl.Result{}, err
+		if storeErr := r.store(ctx, claim, stored); storeErr != nil {
+			return ctrl.Result{}, storeErr
 		}
-		return ctrl.Result{RequeueAfter: r.RetryInterval}, nil
+		return ctrl.Result{}, err
 	case errors.Is(err, kagent.ErrBusy):
 		unbound(slipwayv1alpha1.ReasonSessionCreating, "kagent is creating the Session")
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, nil

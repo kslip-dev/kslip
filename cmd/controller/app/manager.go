@@ -51,6 +51,11 @@ import (
 // LeaderElectionID names the Lease replicas compete for.
 const LeaderElectionID = "controller.slipway.dev"
 
+const (
+	defaultClientQPS   = 50
+	defaultClientBurst = 100
+)
+
 // NewScheme returns a scheme holding every type the manager reads or writes.
 func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
@@ -108,7 +113,15 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 		metricsOpts.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	clientCfg := rest.CopyConfig(cfg)
+	if clientCfg.QPS == 0 {
+		clientCfg.QPS = defaultClientQPS
+		if clientCfg.Burst == 0 {
+			clientCfg.Burst = defaultClientBurst
+		}
+	}
+
+	mgr, err := ctrl.NewManager(clientCfg, ctrl.Options{
 		Scheme:                  NewScheme(),
 		Metrics:                 metricsOpts,
 		HealthProbeBindAddress:  opts.HealthProbeBindAddress,

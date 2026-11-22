@@ -122,6 +122,9 @@ type MergeInput struct {
 	Lease        LeaseKey
 	// Commit, when set, is the only task tip this attempt may publish.
 	Commit string
+	// Writes, when non-empty, restricts the net tree difference to paths
+	// matching at least one pattern.
+	Writes []v1.PathPattern
 }
 
 // MergeResult reports the task commit merged into the base, or the current
@@ -146,9 +149,10 @@ type GitMerger struct {
 }
 
 // Merge updates the base only when it still points to the commit checked for
-// fast-forward ancestry. Repeating a successful merge leaves the ref alone.
+// fast-forward ancestry. When in.Writes is set, the net tree difference must
+// stay within those patterns. Repeating a successful merge leaves the ref alone.
 func (a *GitMerger) Merge(ctx context.Context, in MergeInput) (MergeResult, error) {
-	return a.merge(ctx, in, nil)
+	return a.merge(ctx, in, in.Writes)
 }
 
 // Land fast-forwards the live base to the exact selected commit after checking

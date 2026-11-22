@@ -521,6 +521,39 @@ func TestRetentionProtectsResultsNeededByAnActiveChange(t *testing.T) {
 	b.g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 
+func TestRetentionKeepsAssignmentsNeededByActiveWorkflowRun(t *testing.T) {
+	b := newSeatBench(t)
+	run := &v1.WorkflowRun{
+		Namespace: b.key.Namespace, Name: "flow", UID: "flow-uid",
+		Spec: v1.WorkflowRunSpec{
+			AgentSet: "team",
+			Steps:    []v1.WorkflowStep{{Name: "build", Agent: &v1.WorkflowAgentStep{Group: "builder", Instructions: "Build"}}},
+		},
+		Status: v1.WorkflowRunStatus{Phase: v1.WorkflowRunRunning},
+	}
+	b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+
+	work := b.create("flow-step", time.Now(), true)
+	work.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(run, v1.GroupVersion.WithKind("WorkflowRun"))}
+	b.g.Expect(b.r.Update(t.Context(), work)).To(Succeed())
+	work.Status.Phase = v1.AssignmentSucceeded
+	work.Status.FinishedAt = new(metav1.NewTime(time.Now().Add(-assignmentRetention - time.Hour)))
+	b.g.Expect(b.r.Status().Update(t.Context(), work)).To(Succeed())
+
+	next, err := b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	b.g.Expect(next.RequeueAfter).To(BeNumerically(">", 0))
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+
+	run.Status.Phase = v1.WorkflowRunSucceeded
+	b.g.Expect(b.r.Status().Update(t.Context(), run)).To(Succeed())
+
+	_, err = b.retain(work)
+	b.g.Expect(err).NotTo(HaveOccurred())
+	err = b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)
+	b.g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+}
+
 func TestDispatchCancelsQueuedWorkWithoutStartingATask(t *testing.T) {
 	b := newSeatBench(t)
 	now := time.Now()
