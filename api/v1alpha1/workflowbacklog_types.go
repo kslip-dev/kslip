@@ -55,6 +55,7 @@ type WorkflowBacklogItem struct {
 
 // WorkflowBacklogSpec declares the work to run on one target branch.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancellation cannot be withdrawn"
+// +kubebuilder:validation:XValidation:rule="has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)",message="immutable"
 type WorkflowBacklogSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -64,6 +65,11 @@ type WorkflowBacklogSpec struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repository is immutable"
 	Repository string `json:"repository"`
+	// GitCredentialsSecretRef names a Secret in the backlog's namespace holding
+	// an HTTP Authorization header for this repository.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="gitCredentialsSecretRef is immutable"
+	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="targetBranch is immutable"

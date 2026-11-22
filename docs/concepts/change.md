@@ -51,8 +51,9 @@ array that can be empty. Use the path patterns described in
 Give builders a harness that can run Git commands and an EgressPolicy for
 the Git remote. Builder credentials need write access to the task branches.
 The controller connects directly to the remote and needs read access to task
-branches and write access to the base branch. Configure its Git credentials
-[in the chart](../install.md#configure-git-for-changes).
+branches and write access to the base branch. Set `spec.gitCredentialsSecretRef`
+to a Secret in the Change's namespace holding the HTTP Authorization header, or
+configure default credentials [in the chart](../install.md#configure-git-for-changes).
 
 ## Submit a change
 

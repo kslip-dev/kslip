@@ -247,7 +247,7 @@ func TestGitMergeFetchesWithoutHistoricalBlobs(t *testing.T) {
 	blob := f.git(f.work, "rev-parse", "HEAD:result.txt")
 	merger := GitMerger{CheckLease: acceptLease}
 
-	scratch := gitRepository(t.TempDir())
+	scratch := gitRepository{dir: t.TempDir(), repository: in.Repository}
 	g.Expect(scratch.initialize(t.Context(), in.Repository)).To(Succeed())
 	g.Expect(scratch.fetch(t.Context(), "+refs/heads/task:"+taskRef)).To(Succeed())
 	objects, err := scratch.run(t.Context(), "rev-list", "--objects", "--missing=print", taskRef)

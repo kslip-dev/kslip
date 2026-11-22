@@ -492,6 +492,9 @@ func validateLandSpec(land *v1.WorkflowLandStep) error {
 	if err := change.ValidateBranch(land.TargetBranch); err != nil {
 		return fmt.Errorf("targetBranch: %w", err)
 	}
+	if err := change.ValidateGitCredentialsRef(land.GitCredentialsSecretRef); err != nil {
+		return err
+	}
 	if land.Reads != nil && land.ReadsFrom != nil {
 		return errors.New("specify at most one of reads and readsFrom")
 	}

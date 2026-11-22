@@ -125,6 +125,9 @@ type MergeInput struct {
 	// Writes, when non-empty, restricts the net tree difference to paths
 	// matching at least one pattern.
 	Writes []v1.PathPattern
+	// AuthHeader, when non-empty, supplies an HTTP extraHeader for this
+	// repository and isolates the subprocess from process-wide Git config.
+	AuthHeader string
 }
 
 // MergeResult reports the task commit merged into the base, or the current
@@ -181,7 +184,7 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 		return MergeResult{}, fmt.Errorf("create Git scratch directory: %w", err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(dir)) }()
-	repo := gitRepository(dir)
+	repo := gitRepository{dir: dir, repository: in.Repository, authHeader: in.AuthHeader}
 	if err := repo.initialize(ctx, in.Repository); err != nil {
 		return MergeResult{}, err
 	}
@@ -295,6 +298,12 @@ func (a *GitMerger) push(
 
 // ReadBranchTip reads a branch's exact remote revision.
 func ReadBranchTip(ctx context.Context, repository, branch string) (string, error) {
+	return ReadBranchTipWithAuth(ctx, repository, branch, "")
+}
+
+// ReadBranchTipWithAuth reads a branch's exact remote revision using an
+// optional HTTP Authorization header.
+func ReadBranchTipWithAuth(ctx context.Context, repository, branch, authHeader string) (string, error) {
 	if _, err := RepositoryKey(repository); err != nil {
 		return "", err
 	}
@@ -302,7 +311,8 @@ func ReadBranchTip(ctx context.Context, repository, branch string) (string, erro
 		return "", err
 	}
 	ref := "refs/heads/" + branch
-	output, err := gitRepository(".").run(ctx, "ls-remote", "--exit-code", "--refs", "--", repository, ref)
+	repo := gitRepository{dir: ".", repository: repository, authHeader: authHeader}
+	output, err := repo.run(ctx, "ls-remote", "--exit-code", "--refs", "--", repository, ref)
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
 		return "", ErrTargetMissing
 	}
@@ -340,7 +350,7 @@ func (a *GitMerger) readLanding(ctx context.Context, in MergeInput, allowMissing
 		return "", false, fmt.Errorf("create Git scratch directory: %w", err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(dir)) }()
-	repo := gitRepository(dir)
+	repo := gitRepository{dir: dir, repository: in.Repository, authHeader: in.AuthHeader}
 	if err := repo.initialize(ctx, in.Repository); err != nil {
 		return "", false, err
 	}
@@ -390,7 +400,11 @@ func validateMergeInput(in MergeInput) error {
 	return nil
 }
 
-type gitRepository string
+type gitRepository struct {
+	dir        string
+	repository string
+	authHeader string
+}
 
 func (repo gitRepository) initialize(ctx context.Context, repository string) error {
 	if _, err := repo.run(ctx, "init", "--bare", "--template="); err != nil {
@@ -420,12 +434,12 @@ func (repo gitRepository) command(ctx context.Context, args ...string) *exec.Cmd
 	// Bound Git's pack caches and parallelism, including on remotes that
 	// cannot filter a fetch. These settings apply to child Git processes too.
 	commandArgs := slices.Concat([]string{
-		"-C", string(repo), "-c", "http.followRedirects=false", "-c", "pack.threads=1",
+		"-C", repo.dir, "-c", "http.followRedirects=false", "-c", "pack.threads=1",
 		"-c", "core.deltaBaseCacheLimit=8m", "-c", "core.packedGitWindowSize=16m", "-c", "core.packedGitLimit=64m",
 		"-c", "pack.windowMemory=16m", "-c", "pack.deltaCacheSize=8m",
 	}, args)
 	cmd := exec.CommandContext(ctx, "git", commandArgs...)
-	cmd.Env = gitEnvironment()
+	cmd.Env = gitEnvironment(repo.repository, repo.authHeader)
 	// Git starts a transport helper as a child. Stop the helper as well when
 	// an operation is canceled or a push reaches its deadline.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -440,9 +454,11 @@ func (repo gitRepository) command(ctx context.Context, args ...string) *exec.Cmd
 	return cmd
 }
 
-func gitEnvironment() []string {
+func gitEnvironment(repository, authHeader string) []string {
 	// Keep Git configuration and credentials while isolating Git's repository
-	// state from the environment in which the controller was started.
+	// state from the environment in which the controller was started. When a
+	// per-resource credential header is supplied, strip process-wide
+	// GIT_CONFIG_* variables so the subprocess uses only that credential.
 	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		key, _, _ := strings.Cut(variable, "=")
 		switch key {
@@ -451,9 +467,22 @@ func gitEnvironment() []string {
 			"GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE":
 			return true
 		}
+		if authHeader != "" && (key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(key, "GIT_CONFIG_VALUE_") || key == "GIT_CONFIG_PARAMETERS" ||
+			key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM") {
+			return true
+		}
 		return false
 	})
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https", "GIT_NO_REPLACE_OBJECTS=1")
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https", "GIT_NO_REPLACE_OBJECTS=1")
+	if authHeader != "" {
+		env = append(env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http."+repository+".extraHeader",
+			"GIT_CONFIG_VALUE_0="+authHeader,
+		)
+	}
+	return env
 }
 
 func (repo gitRepository) fetch(ctx context.Context, refspecs ...string) error {

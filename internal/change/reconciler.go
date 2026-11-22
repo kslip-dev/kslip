@@ -84,6 +84,7 @@ type changeRun struct {
 // +kubebuilder:rbac:groups=slipway.dev,resources=changes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=slipway.dev,resources=assignments,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=slipway.dev,resources=pathleases,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 
 // Reconcile advances one Change. Each external operation can be rediscovered
 // from an intent written before the operation starts.

@@ -87,6 +87,32 @@ spec:
                 description: Cancel stops new work and starts cleanup while retaining
                   the outcome.
                 type: boolean
+              gitCredentialsSecretRef:
+                description: |-
+                  GitCredentialsSecretRef names a Secret in the Change's namespace holding
+                  an HTTP Authorization header for this repository. When set, the
+                  controller uses only that Secret for Git requests instead of process-wide
+                  Git configuration.
+                properties:
+                  key:
+                    default: authorization-header
+                    description: |-
+                      Key selects the Secret data entry holding the complete HTTP
+                      Authorization header. Defaults to authorization-header.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name of the Secret.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: gitCredentialsSecretRef is immutable
+                  rule: self == oldSelf
               keepSeatWork:
                 default: false
                 description: KeepSeatWork lets the seat keep assignments when the
@@ -141,6 +167,8 @@ spec:
             x-kubernetes-validations:
             - message: cancel cannot be withdrawn
               rule: '!oldSelf.cancel || self.cancel'
+            - message: immutable
+              rule: has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)
           status:
             description: ChangeStatus records progress and confirmed outcomes of a
               Change.

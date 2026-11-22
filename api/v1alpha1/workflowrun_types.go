@@ -51,6 +51,10 @@ type WorkflowRepositoryLease struct {
 	// Repository is an HTTP or HTTPS Git remote without embedded credentials.
 	// +kubebuilder:validation:MaxLength=1024
 	Repository string `json:"repository"`
+	// GitCredentialsSecretRef names a Secret in the run's namespace holding an
+	// HTTP Authorization header for this repository.
+	// +optional
+	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
 	// TargetBranch identifies the branch used as the base of the candidate.
 	// +kubebuilder:validation:MaxLength=255
 	TargetBranch string `json:"targetBranch"`
@@ -104,6 +108,10 @@ type WorkflowLandStep struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Repository string `json:"repository"`
+	// GitCredentialsSecretRef names a Secret in the run's namespace holding an
+	// HTTP Authorization header for this repository.
+	// +optional
+	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
 	// TargetBranch names the branch to advance.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255

@@ -64,6 +64,9 @@ func validateSpec(spec v1.ChangeSpec) (string, time.Duration, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	if err := ValidateGitCredentialsRef(spec.GitCredentialsSecretRef); err != nil {
+		return "", 0, err
+	}
 	if spec.Timeout == "" {
 		return repository, defaultTimeout, nil
 	}

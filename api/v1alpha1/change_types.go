@@ -40,8 +40,26 @@ func (p ChangePhase) Terminal() bool {
 	return p == ChangeSucceeded || p == ChangeFailed || p == ChangeCanceled
 }
 
+// GitCredentialsReference names a Secret in the resource's namespace that
+// supplies an HTTP Authorization header for Git requests.
+type GitCredentialsReference struct {
+	// Name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+	// Key selects the Secret data entry holding the complete HTTP
+	// Authorization header. Defaults to authorization-header.
+	// +kubebuilder:default=authorization-header
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
 // ChangeSpec identifies a repository, a team, and the work to do.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancel cannot be withdrawn"
+// +kubebuilder:validation:XValidation:rule="has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)",message="immutable"
 type ChangeSpec struct {
 	// AgentSet is the name of the team in the Change's namespace.
 	// +kubebuilder:validation:MinLength=1
@@ -66,6 +84,14 @@ type ChangeSpec struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repository is immutable"
 	Repository string `json:"repository"`
+
+	// GitCredentialsSecretRef names a Secret in the Change's namespace holding
+	// an HTTP Authorization header for this repository. When set, the
+	// controller uses only that Secret for Git requests instead of process-wide
+	// Git configuration.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="gitCredentialsSecretRef is immutable"
+	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
 
 	// BaseBranch is the branch the controller advances.
 	// +kubebuilder:validation:MinLength=1

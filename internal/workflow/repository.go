@@ -42,6 +42,9 @@ func validateRepositoryLease(lease *v1.WorkflowRepositoryLease) error {
 	if lease.BaseCommit != "" && !change.ValidCommit(lease.BaseCommit) {
 		return errors.New("repositoryLease baseCommit must be a full SHA")
 	}
+	if err := change.ValidateGitCredentialsRef(lease.GitCredentialsSecretRef); err != nil {
+		return fmt.Errorf("repositoryLease: %w", err)
+	}
 	return change.ValidateLeasePaths(lease.Reads, lease.Writes)
 }
 
@@ -58,8 +61,12 @@ func landingWithLease(land *v1.WorkflowLandStep, lease *v1.WorkflowRepositoryLea
 	if land.Reads != nil || land.Writes != nil || land.ReadsFrom != nil || land.WritesFrom != nil {
 		return nil, errors.New("declare paths on repositoryLease when it is set")
 	}
+	if land.GitCredentialsSecretRef != nil {
+		return nil, errors.New("declare gitCredentialsSecretRef on repositoryLease when it is set")
+	}
 	effective := *land
 	effective.Reads, effective.Writes = lease.Reads, lease.Writes
+	effective.GitCredentialsSecretRef = lease.GitCredentialsSecretRef
 	return &effective, nil
 }
 
@@ -107,9 +114,17 @@ func (s runState) captureBase(ctx context.Context, repository string, lease *v1.
 		return false, nil
 	}
 	defer release()
+	authHeader, err := change.ResolveGitCredentials(ctx, s.reader(), s.run.Namespace, lease.GitCredentialsSecretRef)
+	if errors.Is(err, change.ErrInvalidCredentials) {
+		s.stop("InvalidCredentials", err.Error())
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, gitLimit)
 	defer cancel()
-	base, err := change.ReadBranchTip(ctx, lease.Repository, lease.TargetBranch)
+	base, err := change.ReadBranchTipWithAuth(ctx, lease.Repository, lease.TargetBranch, authHeader)
 	if errors.Is(err, change.ErrTargetMissing) {
 		s.stop("TargetMissing", err.Error())
 		return false, nil

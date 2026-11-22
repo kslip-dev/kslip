@@ -79,6 +79,27 @@ spec:
                       at this SHA.
                     maxLength: 64
                     type: string
+                  gitCredentialsSecretRef:
+                    description: |-
+                      GitCredentialsSecretRef names a Secret in the run's namespace holding an
+                      HTTP Authorization header for this repository.
+                    properties:
+                      key:
+                        default: authorization-header
+                        description: |-
+                          Key selects the Secret data entry holding the complete HTTP
+                          Authorization header. Defaults to authorization-header.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
                   mode:
                     description: Mode controls whether earlier conflicting leases
                       block work or only landing.
@@ -227,6 +248,27 @@ spec:
                           required:
                           - field
                           - step
+                          type: object
+                        gitCredentialsSecretRef:
+                          description: |-
+                            GitCredentialsSecretRef names a Secret in the run's namespace holding an
+                            HTTP Authorization header for this repository.
+                          properties:
+                            key:
+                              default: authorization-header
+                              description: |-
+                                Key selects the Secret data entry holding the complete HTTP
+                                Authorization header. Defaults to authorization-header.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
                           type: object
                         reads:
                           description: Reads lists the paths the work depends on.
