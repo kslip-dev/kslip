@@ -37,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
@@ -214,8 +215,10 @@ func (r *AgentSetReconciler) ensureClaim(
 		return claimPending, nil
 	}
 
-	if err := r.Apply(ctx, desiredClaim(set, group, index, name), agentSetFieldOwner, client.ForceOwnership); err != nil {
-		return claimPending, fmt.Errorf("apply AgentClaim %s: %w", name, err)
+	if current == nil || !claimMatchesDesired(current, set, group, index) {
+		if err := r.Apply(ctx, desiredClaim(set, group, index, name), agentSetFieldOwner, client.ForceOwnership); err != nil {
+			return claimPending, fmt.Errorf("apply AgentClaim %s: %w", name, err)
+		}
 	}
 	if current == nil {
 		r.Recorder.Eventf(set, nil, corev1.EventTypeNormal, "ClaimCreated", "CreateClaim", "Created AgentClaim %s", name)
@@ -225,6 +228,38 @@ func (r *AgentSetReconciler) ensureClaim(
 		return claimBound, nil
 	}
 	return claimPending, nil
+}
+
+func claimMatchesDesired(
+	current *slipwayv1alpha1.AgentClaim, set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32,
+) bool {
+	if current.Spec.AgentRef != group.Template.Spec.AgentRef ||
+		effectiveRebindPolicy(current.Spec.RebindPolicy) != effectiveRebindPolicy(group.Template.Spec.RebindPolicy) {
+		return false
+	}
+	if !maps.Equal(current.Labels, desiredLabels(set, group, index)) {
+		return false
+	}
+	return maps.Equal(current.Annotations, group.Template.Metadata.Annotations)
+}
+
+func effectiveRebindPolicy(policy slipwayv1alpha1.RebindPolicy) slipwayv1alpha1.RebindPolicy {
+	if policy == "" {
+		return slipwayv1alpha1.RebindAlways
+	}
+	return policy
+}
+
+func desiredLabels(set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32) map[string]string {
+	// The set's own labels win over the template's.
+	labels := maps.Clone(group.Template.Metadata.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[slipwayv1alpha1.LabelAgentSetName] = set.Name
+	labels[slipwayv1alpha1.LabelClaimGroup] = group.Name
+	labels[slipwayv1alpha1.LabelClaimIndex] = strconv.Itoa(int(index))
+	return labels
 }
 
 // claimName names the claim at an index of a group.
@@ -243,15 +278,7 @@ func desiredClaim(
 	claim.SetNamespace(set.Namespace)
 	claim.SetName(name)
 
-	// The set's own labels win over the template's.
-	labels := maps.Clone(group.Template.Metadata.Labels)
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[slipwayv1alpha1.LabelAgentSetName] = set.Name
-	labels[slipwayv1alpha1.LabelClaimGroup] = group.Name
-	labels[slipwayv1alpha1.LabelClaimIndex] = strconv.Itoa(int(index))
-	claim.SetLabels(labels)
+	claim.SetLabels(desiredLabels(set, group, index))
 	if len(group.Template.Metadata.Annotations) > 0 {
 		claim.SetAnnotations(group.Template.Metadata.Annotations)
 	}
@@ -284,12 +311,26 @@ func setCondition(
 
 // SetupWithManager registers the reconciler with the manager.
 func (r *AgentSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Reconcile when an owned claim's spec, metadata, deletion state or bound
+	// phase changes, ignoring assignment reservation churn on status.
+	ownedClaimChanges := predicate.Funcs{
+		UpdateFunc: func(update event.UpdateEvent) bool {
+			before := update.ObjectOld.(*slipwayv1alpha1.AgentClaim)
+			after := update.ObjectNew.(*slipwayv1alpha1.AgentClaim)
+			return before.Generation != after.Generation ||
+				before.Status.Phase != after.Status.Phase ||
+				before.DeletionTimestamp.IsZero() != after.DeletionTimestamp.IsZero() ||
+				!maps.Equal(before.Labels, after.Labels) ||
+				!maps.Equal(before.Annotations, after.Annotations) ||
+				!equality.Semantic.DeepEqual(before.OwnerReferences, after.OwnerReferences)
+		},
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("agentset").
 		// The set's own status writes say nothing the reconciler acts on.
 		For(&slipwayv1alpha1.AgentSet{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A claim that binds, unbinds or is deleted changes what the set
 		// reports and may need to be created again.
-		Owns(&slipwayv1alpha1.AgentClaim{}).
+		Owns(&slipwayv1alpha1.AgentClaim{}, builder.WithPredicates(ownedClaimChanges)).
 		Complete(r)
 }

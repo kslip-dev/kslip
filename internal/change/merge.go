@@ -34,6 +34,7 @@ func (run changeRun) mergeInput(task *v1.ChangeTaskStatus) MergeInput {
 	return MergeInput{
 		Repository: run.change.Spec.Repository, BaseBranch: run.change.Spec.BaseBranch,
 		TaskBranch: task.Branch, Lease: run.leaseKey(task), Commit: task.MergeCommit,
+		Writes: task.Plan.Writes,
 	}
 }
 
@@ -135,6 +136,10 @@ func (run changeRun) checkMergeLease(ctx context.Context, key LeaseKey) error {
 func (run changeRun) retryMerge(task *v1.ChangeTaskStatus, err error) (bool, error) {
 	if errors.Is(err, errChangeStopped) || errors.Is(err, ErrLeaseUnavailable) {
 		return false, err
+	}
+	if errors.Is(err, ErrOutsideLease) {
+		run.stop("OutsideLease", fmt.Sprintf("merge %s: %v", task.Branch, err))
+		return true, nil
 	}
 	task.RetryAfter = new(metav1.NewTime(time.Now().Add(5 * time.Second)))
 	run.change.Status.Message = fmt.Sprintf("merge %s: %v", task.Branch, err)

@@ -325,6 +325,7 @@ func compileGate(expression string) (cel.Program, error) {
 	object := cel.MapType(cel.StringType, cel.DynType)
 	env, err := cel.NewEnv(
 		cel.Variable("inputs", object), cel.Variable("output", object),
+		cel.CrossTypeNumericComparisons(true),
 		cel.ParserExpressionSizeLimit(maxGateLength),
 	)
 	if err != nil {

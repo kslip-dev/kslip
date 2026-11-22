@@ -133,7 +133,8 @@ type Verifier struct {
 	// Now returns the present time. Nil selects time.Now.
 	Now func() time.Time
 
-	mu      sync.Mutex
+	mu      sync.RWMutex
+	fetchMu sync.Mutex
 	keys    map[string]ed25519.PublicKey
 	fetched time.Time
 }
@@ -227,26 +228,41 @@ func decodeSegment(segment string, into any) error {
 
 // key returns the signing key with the given ID. Keys are fetched when an
 // unknown ID turns up, which is how a rotated key is picked up, and never
-// more often than keyRefreshInterval.
+// more often than keyRefreshInterval. Cache hits do not block on refreshes.
 func (v *Verifier) key(ctx context.Context, id string) (ed25519.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if key, known := v.keys[id]; known {
+	v.mu.RLock()
+	key, known := v.keys[id]
+	v.mu.RUnlock()
+	if known {
 		return key, nil
 	}
+
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+
 	now := time.Now()
 	if v.Now != nil {
 		now = v.Now()
 	}
-	if !v.fetched.IsZero() && now.Sub(v.fetched) < keyRefreshInterval {
+	v.mu.RLock()
+	key, known = v.keys[id]
+	recentlyFetched := !v.fetched.IsZero() && now.Sub(v.fetched) < keyRefreshInterval
+	v.mu.RUnlock()
+	if known {
+		return key, nil
+	}
+	if recentlyFetched {
 		return nil, fmt.Errorf("the token is signed with key %q, which kagent does not publish", id)
 	}
 	keys, err := v.fetch(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("fetch kagent's signing keys: %w", err)
 	}
+	v.mu.Lock()
 	v.keys, v.fetched = keys, now
-	if key, known := v.keys[id]; known {
+	key, known = v.keys[id]
+	v.mu.Unlock()
+	if known {
 		return key, nil
 	}
 	return nil, fmt.Errorf("the token is signed with key %q, which kagent does not publish", id)

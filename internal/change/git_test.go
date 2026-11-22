@@ -31,6 +31,8 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 )
 
 func TestRepositoryKey(t *testing.T) {
@@ -96,6 +98,25 @@ func TestGitMergeFastForwardsAndCanBeRetried(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(MergeResult{Commit: head}))
 	g.Expect(f.base()).To(Equal(later))
+}
+
+func TestGitMergeRejectsPathsOutsideDeclaredWrites(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	f.git(f.work, "switch", "--create", "task", f.initial)
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "internal", "billing"), 0o755)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "internal", "billing", "invoice.go"), []byte("package billing\n"), 0o600)).To(Succeed())
+	f.git(f.work, "add", "internal/billing/invoice.go")
+	f.git(f.work, "commit", "-m", "outside lease")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/task")
+
+	in := f.input(nil)
+	in.Writes = []v1.PathPattern{"internal/cart/**"}
+	a := GitMerger{CheckLease: acceptLease}
+
+	_, err := a.Merge(t.Context(), in)
+	g.Expect(err).To(MatchError(ErrOutsideLease))
+	g.Expect(f.base()).To(Equal(f.initial))
 }
 
 func TestGitMergeRequestsRebaseForDivergedBranches(t *testing.T) {

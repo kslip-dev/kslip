@@ -147,6 +147,31 @@ func TestSuccessWhenEnforcesCostLimit(t *testing.T) {
 	}
 }
 
+func TestSuccessWhenCrossTypeNumericComparisons(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		expression string
+		output     string
+		wantErr    error
+	}{
+		{"float output vs int literal pass", "output.coverage >= 80", `{"coverage":85.5}`, nil},
+		{"float output vs int literal fail", "output.coverage >= 80", `{"coverage":79.5}`, errGateRejected},
+		{"int output vs float literal pass", "output.score >= 80.0", `{"score":85}`, nil},
+		{"int output vs float literal equal", "output.score == 80.0", `{"score":80}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate, err := compileGate(tc.expression)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = (stepContract{gate: gate}).evaluate(nil, jsonValue(tc.output))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("evaluate() error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestReadAgentResult(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

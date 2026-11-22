@@ -22,6 +22,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +77,7 @@ func (r *assignmentRetentionReconciler) Reconcile(ctx context.Context, request c
 	if remaining := time.Until(work.Status.FinishedAt.Add(assignmentRetention)); remaining > 0 {
 		return ctrl.Result{RequeueAfter: remaining}, nil
 	}
-	needed, err := r.changeNeedsAssignment(ctx, work)
+	needed, err := r.ownerNeedsAssignment(ctx, work)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -85,6 +86,13 @@ func (r *assignmentRetentionReconciler) Reconcile(ctx context.Context, request c
 	}
 	err = r.Delete(ctx, work, client.Preconditions{UID: &work.UID, ResourceVersion: &work.ResourceVersion})
 	return ctrl.Result{}, client.IgnoreNotFound(err)
+}
+
+func (r *assignmentRetentionReconciler) ownerNeedsAssignment(ctx context.Context, work *v1.Assignment) (bool, error) {
+	if needed, err := r.changeNeedsAssignment(ctx, work); needed || err != nil {
+		return needed, err
+	}
+	return r.workflowNeedsAssignment(ctx, work)
 }
 
 func (r *assignmentRetentionReconciler) changeNeedsAssignment(ctx context.Context, work *v1.Assignment) (bool, error) {
@@ -98,4 +106,18 @@ func (r *assignmentRetentionReconciler) changeNeedsAssignment(ctx context.Contex
 		return false, nil
 	}
 	return err == nil && string(change.UID) == uid && !change.Status.Phase.Terminal(), err
+}
+
+func (r *assignmentRetentionReconciler) workflowNeedsAssignment(ctx context.Context, work *v1.Assignment) (bool, error) {
+	owner := metav1.GetControllerOfNoCopy(work)
+	if owner == nil || owner.Kind != "WorkflowRun" ||
+		schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).Group != v1.GroupVersion.Group {
+		return false, nil
+	}
+	run := &v1.WorkflowRun{}
+	err := r.reader().Get(ctx, client.ObjectKey{Namespace: work.Namespace, Name: owner.Name}, run)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil && run.UID == owner.UID && !run.Status.Phase.Terminal(), err
 }
