@@ -234,7 +234,8 @@ func claimMatchesDesired(
 	current *slipwayv1alpha1.AgentClaim, set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32,
 ) bool {
 	if current.Spec.AgentRef != group.Template.Spec.AgentRef ||
-		effectiveRebindPolicy(current.Spec.RebindPolicy) != effectiveRebindPolicy(group.Template.Spec.RebindPolicy) {
+		effectiveRebindPolicy(current.Spec.RebindPolicy) != effectiveRebindPolicy(group.Template.Spec.RebindPolicy) ||
+		effectiveResetPolicy(current.Spec.ResetPolicy) != effectiveResetPolicy(group.Template.Spec.ResetPolicy) {
 		return false
 	}
 	if !maps.Equal(current.Labels, desiredLabels(set, group, index)) {
@@ -246,6 +247,13 @@ func claimMatchesDesired(
 func effectiveRebindPolicy(policy slipwayv1alpha1.RebindPolicy) slipwayv1alpha1.RebindPolicy {
 	if policy == "" {
 		return slipwayv1alpha1.RebindAlways
+	}
+	return policy
+}
+
+func effectiveResetPolicy(policy slipwayv1alpha1.ResetPolicy) slipwayv1alpha1.ResetPolicy {
+	if policy == "" {
+		return slipwayv1alpha1.ResetNever
 	}
 	return policy
 }
@@ -291,6 +299,9 @@ func desiredClaim(
 	}
 	if group.Template.Spec.RebindPolicy != "" {
 		spec["rebindPolicy"] = string(group.Template.Spec.RebindPolicy)
+	}
+	if group.Template.Spec.ResetPolicy != "" {
+		spec["resetPolicy"] = string(group.Template.Spec.ResetPolicy)
 	}
 	claim.Object["spec"] = spec
 	return client.ApplyConfigurationFromUnstructured(claim)

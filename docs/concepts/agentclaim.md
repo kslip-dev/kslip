@@ -36,6 +36,7 @@ builder   builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
 |---|---|
 | `agentRef.name` | The kagent Agent, in the claim's namespace, that fills the seat. Immutable: a seat for another Agent is another claim. |
 | `rebindPolicy` | When the claim replaces its Session. `Always`, the default, replaces it when it is lost and when the Agent compiles another revision. `OnLoss` replaces it only when it is lost. |
+| `resetPolicy` | When the claim replaces its Session after an Assignment completes. `Never`, the default, keeps the Session across Assignments. `OnFailure` replaces the Session after a failed or canceled Assignment. `AfterAssignment` replaces the Session after every completed Assignment. |
 
 ## Status
 
@@ -44,6 +45,7 @@ builder   builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
 | `phase` | `Bound` while the claim has a Session that accepts work, `Pending` otherwise. |
 | `session.id` | The bound Session. It is also the A2A context ID of the seat's conversation. |
 | `activeAssignment` | The admitted Assignment and the Session it reserves. |
+| `resetSessionID` | The bound Session queued for replacement under `resetPolicy`. New Assignments wait until replacement completes. |
 | `session.revision` | The Agent revision the Session pins. |
 | `session.agentUID` | The UID the Agent had when the Session was requested. |
 | `bindings` | How many Sessions the claim has requested. |
@@ -100,7 +102,10 @@ A claim replaces its Session when the Session is lost:
 - its Agent was deleted and created again.
 
 With `rebindPolicy: Always`, a claim also replaces its Session when the Agent
-compiles a revision other than the one the Session pins.
+compiles a revision other than the one the Session pins. With
+`resetPolicy: OnFailure` or `AfterAssignment`, a claim replaces its Session
+after a matching Assignment finishes, blocking new admissions until the fresh
+Session binds.
 
 A replacement Session starts an empty conversation. The conversation, and the
 files in the runtime of the Session it replaces, are deleted with that Session.

@@ -601,3 +601,65 @@ func TestDispatchLeavesAnUnconfirmedStopReserved(t *testing.T) {
 	b.g.Expect(claim.Status.ActiveAssignment).NotTo(BeNil())
 	b.phase(work, v1.AssignmentCanceled)
 }
+
+func TestDispatchResetPolicyMarksResetAndBlocksAdmission(t *testing.T) {
+	t.Run("OnFailure", func(t *testing.T) {
+		b := newSeatBench(t)
+		claim := &v1.AgentClaim{}
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		claim.Spec.ResetPolicy = v1.ResetOnFailure
+		b.g.Expect(b.r.Update(t.Context(), claim)).To(Succeed())
+
+		now := time.Now()
+		okWork := b.create("ok", now, false)
+		b.phase(okWork, v1.AssignmentRunning)
+		b.server.Settle(okWork.Status.TaskID, a2a.TaskStateCompleted, "done")
+		b.phase(okWork, v1.AssignmentSucceeded)
+		b.g.Expect(b.reconcile()).To(Succeed())
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+		b.g.Expect(claim.Status.ResetSessionID).To(BeEmpty())
+
+		failWork := b.create("fail", now.Add(time.Second), false)
+		nextWork := b.create("next", now.Add(2*time.Second), false)
+		b.phase(failWork, v1.AssignmentRunning)
+		b.server.Settle(failWork.Status.TaskID, a2a.TaskStateFailed, "boom")
+		b.phase(failWork, v1.AssignmentFailed)
+		b.g.Expect(b.reconcile()).To(Succeed())
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+		b.g.Expect(claim.Status.ResetSessionID).To(Equal(b.session))
+
+		// Pending reset blocks admitting the next queued assignment.
+		b.phase(nextWork, v1.AssignmentPending)
+		b.g.Expect(b.reconcile()).To(Succeed())
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+		b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(2))
+	})
+
+	t.Run("AfterAssignment", func(t *testing.T) {
+		b := newSeatBench(t)
+		claim := &v1.AgentClaim{}
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		claim.Spec.ResetPolicy = v1.ResetAfterAssignment
+		b.g.Expect(b.r.Update(t.Context(), claim)).To(Succeed())
+
+		now := time.Now()
+		first := b.create("first", now, false)
+		second := b.create("second", now.Add(time.Second), false)
+		b.phase(first, v1.AssignmentRunning)
+		b.server.Settle(first.Status.TaskID, a2a.TaskStateCompleted, "done")
+		b.phase(first, v1.AssignmentSucceeded)
+		b.g.Expect(b.reconcile()).To(Succeed())
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+		b.g.Expect(claim.Status.ResetSessionID).To(Equal(b.session))
+
+		b.phase(second, v1.AssignmentPending)
+		b.g.Expect(b.reconcile()).To(Succeed())
+		b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+		b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
+	})
+}

@@ -46,6 +46,22 @@ const (
 	RebindOnLoss RebindPolicy = "OnLoss"
 )
 
+// ResetPolicy decides when an AgentClaim replaces its Session after an
+// Assignment completes.
+// +kubebuilder:validation:Enum=Never;OnFailure;AfterAssignment
+type ResetPolicy string
+
+const (
+	// ResetNever keeps the Session across Assignments unless it is lost or
+	// rebound for a revision change.
+	ResetNever ResetPolicy = "Never"
+	// ResetOnFailure replaces the Session after a failed or canceled Assignment
+	// so subsequent work starts from a clean workspace.
+	ResetOnFailure ResetPolicy = "OnFailure"
+	// ResetAfterAssignment replaces the Session after every completed Assignment.
+	ResetAfterAssignment ResetPolicy = "AfterAssignment"
+)
+
 // AgentClaimSpec describes the seat an AgentClaim holds.
 type AgentClaimSpec struct {
 	// AgentRef names the kagent Agent, in the claim's namespace, that fills
@@ -65,6 +81,18 @@ type AgentClaimSpec struct {
 	// +kubebuilder:default=Always
 	// +optional
 	RebindPolicy RebindPolicy `json:"rebindPolicy,omitempty"`
+
+	// ResetPolicy decides when the claim replaces its Session after an
+	// Assignment completes.
+	//
+	// Never keeps the Session across Assignments unless it is lost or rebound.
+	//
+	// OnFailure replaces the Session after a failed or canceled Assignment.
+	//
+	// AfterAssignment replaces the Session after every completed Assignment.
+	// +kubebuilder:default=Never
+	// +optional
+	ResetPolicy ResetPolicy `json:"resetPolicy,omitempty"`
 }
 
 // AgentClaimPhase summarizes whether an AgentClaim has a usable Session.
@@ -182,6 +210,12 @@ type AgentClaimStatus struct {
 	// +optional
 	Replacing bool `json:"replacing,omitempty"`
 
+	// ResetSessionID identifies a bound Session queued for replacement after an
+	// Assignment completed under the claim's resetPolicy. The seat waits to
+	// admit new work until the Session is replaced.
+	// +optional
+	ResetSessionID string `json:"resetSessionID,omitempty"`
+
 	// Conditions report the state of the binding. Bound is True while the
 	// claim has a Session that accepts work. RevisionCurrent is True while
 	// that Session pins the Agent's latest successful revision.
@@ -189,6 +223,12 @@ type AgentClaimStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// PendingReset reports whether the claim's current Session is waiting to be
+// replaced before admitting new work.
+func (s *AgentClaimStatus) PendingReset() bool {
+	return s.ResetSessionID != "" && s.Session != nil && s.ResetSessionID == s.Session.ID
 }
 
 // AgentClaim is a durable seat for one kagent Agent. It binds to a kagent

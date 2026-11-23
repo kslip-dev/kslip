@@ -468,11 +468,34 @@ func TestAgentRefIsImmutable(t *testing.T) {
 	s.g.Expect(err.Error()).To(ContainSubstring("agentRef is immutable"))
 }
 
+func TestResetSessionIDReplacesSession(t *testing.T) {
+	s := newSeat(t).withAgent("rev-1").withClaim("")
+	first := s.bound()
+
+	claim := s.read(s.g)
+	claim.Spec.ResetPolicy = slipwayv1alpha1.ResetOnFailure
+	s.g.Expect(kube.Update(ctx, claim)).To(Succeed())
+
+	s.g.Eventually(func() error {
+		current := s.read(s.g)
+		current.Status.ResetSessionID = first
+		return kube.Status().Update(ctx, current)
+	}).Should(Succeed())
+
+	second := s.boundToAnother(first)
+	s.g.Expect(second).NotTo(Equal(first))
+	current := s.read(s.g)
+	s.g.Expect(current.Status.ResetSessionID).To(BeEmpty())
+	s.g.Expect(current.Status.Bindings).To(Equal(int64(2)))
+	s.g.Expect(calls("DeleteSession", first)).NotTo(BeEmpty())
+}
+
 func TestClaimValidation(t *testing.T) {
 	s := newSeat(t)
 	for name, mutate := range map[string]func(*slipwayv1alpha1.AgentClaim){
 		"empty Agent name":      func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.AgentRef.Name = "" },
 		"unknown rebind policy": func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.RebindPolicy = "Never" },
+		"unknown reset policy":  func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.ResetPolicy = "Always" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)

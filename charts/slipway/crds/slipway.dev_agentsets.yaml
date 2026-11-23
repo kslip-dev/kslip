@@ -137,6 +137,22 @@ spec:
                               - Always
                               - OnLoss
                               type: string
+                            resetPolicy:
+                              default: Never
+                              description: |-
+                                ResetPolicy decides when the claim replaces its Session after an
+                                Assignment completes.
+
+                                Never keeps the Session across Assignments unless it is lost or rebound.
+
+                                OnFailure replaces the Session after a failed or canceled Assignment.
+
+                                AfterAssignment replaces the Session after every completed Assignment.
+                              enum:
+                              - Never
+                              - OnFailure
+                              - AfterAssignment
+                              type: string
                           required:
                           - agentRef
                           type: object

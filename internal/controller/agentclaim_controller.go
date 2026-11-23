@@ -218,6 +218,13 @@ func (r *AgentClaimReconciler) ready(
 	r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionTrue, slipwayv1alpha1.ReasonSessionReady,
 		fmt.Sprintf("Session %s accepts work", session.ID))
 
+	if claim.Status.PendingReset() {
+		return r.resetSession(ctx, claim, stored, session)
+	}
+	if claim.Status.ResetSessionID != "" {
+		claim.Status.ResetSessionID = ""
+	}
+
 	latest := agent.Status.LatestSuccessfulRevision
 	switch {
 	case latest == session.Revision:
@@ -267,6 +274,30 @@ func (r *AgentClaimReconciler) ready(
 	return r.replace(ctx, claim, stored, corev1.EventTypeNormal, message)
 }
 
+// resetSession replaces a ready Session that an Assignment marked for reset
+// under the claim's resetPolicy once no turn is active.
+func (r *AgentClaimReconciler) resetSession(
+	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, session *kagent.Session,
+) (ctrl.Result, bool, error) {
+	if claim.Status.ActiveAssignment != nil {
+		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
+	}
+	claim.Status.Replacing = true
+	if err := r.store(ctx, claim, stored); err != nil {
+		return ctrl.Result{}, true, err
+	}
+	err := r.Sessions.Delete(ctx, session.ID, false)
+	switch {
+	case errors.Is(err, kagent.ErrBusy):
+		claim.Status.Replacing = false
+		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
+	case err != nil && !errors.Is(err, kagent.ErrNotFound):
+		return ctrl.Result{}, true, r.failed(claim, err)
+	}
+	message := fmt.Sprintf("Resetting Session %s after assignment per resetPolicy %s", session.ID, claim.Spec.ResetPolicy)
+	return r.replace(ctx, claim, stored, corev1.EventTypeNormal, message)
+}
+
 // recover restores a crashed Session to its last snapshot, and replaces it
 // when it is beyond recovery.
 func (r *AgentClaimReconciler) recover(
@@ -310,6 +341,7 @@ func (r *AgentClaimReconciler) replace(
 ) (ctrl.Result, bool, error) {
 	claim.Status.Session = nil
 	claim.Status.Replacing = false
+	claim.Status.ResetSessionID = ""
 	claim.Status.Bindings++
 	r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonSessionLost, message)
 	r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, slipwayv1alpha1.ReasonUnbound,
@@ -517,11 +549,13 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// assignmentReleased lets a revision waiting for an active assignment proceed.
+// assignmentReleased lets a revision change or post-assignment reset proceed
+// once an active assignment ends.
 func assignmentReleased(update event.UpdateEvent) bool {
 	before := update.ObjectOld.(*slipwayv1alpha1.AgentClaim)
 	after := update.ObjectNew.(*slipwayv1alpha1.AgentClaim)
-	return before.Status.ActiveAssignment != nil && after.Status.ActiveAssignment == nil
+	return (before.Status.ActiveAssignment != nil && after.Status.ActiveAssignment == nil) ||
+		(before.Status.ResetSessionID != after.Status.ResetSessionID && after.Status.ResetSessionID != "")
 }
 
 // claimsOf lists the claims that reference an Agent.

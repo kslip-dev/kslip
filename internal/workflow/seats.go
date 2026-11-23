@@ -68,7 +68,7 @@ func waitingSeatKeys(object client.Object) []string {
 
 func unreservedClaimGroup(claim *v1.AgentClaim) string {
 	if !claim.DeletionTimestamp.IsZero() || claim.Status.Phase != v1.AgentClaimBound || claim.Status.Session == nil ||
-		claim.Status.Replacing || claim.Status.ActiveAssignment != nil {
+		claim.Status.Replacing || claim.Status.PendingReset() || claim.Status.ActiveAssignment != nil {
 		return ""
 	}
 	owner := metav1.GetControllerOfNoCopy(claim)
