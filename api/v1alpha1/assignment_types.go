@@ -21,6 +21,9 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // AssignmentFinalizer keeps a deleting Assignment until its task stops.
 const AssignmentFinalizer = "slipway.dev/assignment"
 
+// AssignmentConditionReady is True once the Assignment succeeds and False otherwise.
+const AssignmentConditionReady = "Ready"
+
 const (
 	// ChangeNameAnnotation names the Change that submitted an Assignment.
 	ChangeNameAnnotation = "slipway.dev/change-name"
@@ -111,6 +114,9 @@ type AssignmentSpec struct {
 
 // AssignmentStatus reports the result and the Session chosen for delivery.
 type AssignmentStatus struct {
+	// ObservedGeneration is the generation of the Assignment this status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// Phase is the state of the assignment on the seat.
 	// +optional
 	Phase AssignmentPhase `json:"phase,omitempty"`
@@ -156,6 +162,12 @@ type AssignmentStatus struct {
 	// StopReason records why cleanup starts, even when a retry fails.
 	// +optional
 	StopReason string `json:"stopReason,omitempty"`
+	// Conditions report the readiness of the assignment. Ready is True once the
+	// assignment succeeds and False otherwise.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // Assignment queues one task on an AgentClaim and records its outcome.

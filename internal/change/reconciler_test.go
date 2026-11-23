@@ -28,8 +28,10 @@ import (
 
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -480,4 +482,31 @@ func TestChangeDoesNotRecreateADeletedAssignment(t *testing.T) {
 	g.Expect(change.Status.Phase).To(Equal(v1.ChangeFailed))
 	g.Expect(change.Status.Reason).To(Equal("AssignmentLost"))
 	g.Expect(apierrors.IsNotFound(r.Get(t.Context(), key, assignment))).To(BeTrue())
+}
+
+func TestChangeSetsObservedGenerationReadyConditionAndEvents(t *testing.T) {
+	g := NewWithT(t)
+	r, change := testChange(t)
+	recorder := events.NewFakeRecorder(16)
+	r.Recorder = recorder
+	change.Generation = 2
+	change.Spec.Cancel = true
+	g.Expect(r.Update(t.Context(), change)).To(Succeed())
+
+	reconcileChange(t, r, change)
+	reconcileChange(t, r, change)
+
+	g.Expect(change.Status.Phase).To(Equal(v1.ChangeCanceled))
+	g.Expect(change.Status.ObservedGeneration).To(Equal(int64(2)))
+	ready := meta.FindStatusCondition(change.Status.Conditions, v1.ChangeConditionReady)
+	g.Expect(ready).NotTo(BeNil())
+	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(ready.Reason).To(Equal("Canceled"))
+
+	select {
+	case event := <-recorder.Events:
+		g.Expect(event).To(ContainSubstring("Normal Canceled"))
+	default:
+		t.Fatal("expected cancellation event")
+	}
 }

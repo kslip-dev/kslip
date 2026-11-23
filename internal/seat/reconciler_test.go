@@ -28,10 +28,12 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakekube "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -662,4 +664,35 @@ func TestDispatchResetPolicyMarksResetAndBlocksAdmission(t *testing.T) {
 		b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
 		b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(1))
 	})
+}
+
+func TestDispatchSetsObservedGenerationReadyConditionAndEvents(t *testing.T) {
+	b := newSeatBench(t)
+	recorder := events.NewFakeRecorder(16)
+	b.r.Recorder = recorder
+
+	work := b.create("observed", time.Now(), false)
+	work.Generation = 3
+	b.g.Expect(b.r.Update(t.Context(), work)).To(Succeed())
+
+	b.phase(work, v1.AssignmentRunning)
+	b.g.Expect(work.Status.ObservedGeneration).To(Equal(int64(3)))
+	ready := meta.FindStatusCondition(work.Status.Conditions, v1.AssignmentConditionReady)
+	b.g.Expect(ready).NotTo(BeNil())
+	b.g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+
+	b.server.Settle(work.Status.TaskID, a2a.TaskStateCompleted, "all good")
+	b.phase(work, v1.AssignmentSucceeded)
+	b.g.Expect(work.Status.ObservedGeneration).To(Equal(int64(3)))
+	ready = meta.FindStatusCondition(work.Status.Conditions, v1.AssignmentConditionReady)
+	b.g.Expect(ready).NotTo(BeNil())
+	b.g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+	b.g.Expect(ready.Reason).To(Equal("Completed"))
+
+	select {
+	case event := <-recorder.Events:
+		b.g.Expect(event).To(ContainSubstring("Normal Completed"))
+	default:
+		t.Fatal("expected completion event")
+	}
 }

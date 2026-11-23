@@ -23,10 +23,13 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,6 +61,7 @@ type Reconciler struct {
 	// APIReader reads the latest state before beginning external operations.
 	APIReader  client.Reader
 	QueueCache client.Reader
+	Recorder   events.EventRecorder
 	// GitLimiter bounds Git work across both orchestration controllers.
 	GitLimiter *gitlimit.Limiter
 	gitSlots   gitlimit.Limiter
@@ -112,10 +116,61 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		kube: Kubernetes{Client: &ReadClient{Client: r.Client, Reader: r.reader()}, QueueCache: r.QueueCache},
 	}
 	result, err := run.advance(ctx)
+	syncChangeCondition(change)
 	if !equality.Semantic.DeepEqual(run.stored, &change.Status) {
-		err = errors.Join(err, r.Status().Update(ctx, change))
+		updateErr := r.Status().Update(ctx, change)
+		if updateErr == nil {
+			r.recordChangeTransition(change, run.stored.Phase)
+		}
+		err = errors.Join(err, updateErr)
 	}
 	return result, err
+}
+
+func syncChangeCondition(change *v1.Change) {
+	change.Status.ObservedGeneration = change.Generation
+	condStatus := metav1.ConditionFalse
+	if change.Status.Phase == v1.ChangeSucceeded {
+		condStatus = metav1.ConditionTrue
+	}
+	reason := change.Status.Reason
+	if reason == "" {
+		reason = string(change.Status.Phase)
+	}
+	if reason == "" {
+		reason = string(v1.ChangePending)
+	}
+	meta.SetStatusCondition(&change.Status.Conditions, metav1.Condition{
+		Type:               v1.ChangeConditionReady,
+		Status:             condStatus,
+		Reason:             reason,
+		Message:            change.Status.Message,
+		ObservedGeneration: change.Generation,
+	})
+}
+
+func (r *Reconciler) recordChangeTransition(change *v1.Change, previous v1.ChangePhase) {
+	if r.Recorder == nil || previous == change.Status.Phase {
+		return
+	}
+	reason := change.Status.Reason
+	if reason == "" {
+		reason = string(change.Status.Phase)
+	}
+	detail := change.Status.Message
+	if detail == "" {
+		detail = fmt.Sprintf("Change entered phase %s", change.Status.Phase)
+	}
+	switch change.Status.Phase {
+	case v1.ChangePlanning, v1.ChangeBuilding:
+		r.Recorder.Eventf(change, nil, corev1.EventTypeNormal, reason, "Advance", "%s", detail)
+	case v1.ChangeSucceeded:
+		r.Recorder.Eventf(change, nil, corev1.EventTypeNormal, reason, "Complete", "%s", detail)
+	case v1.ChangeFailed:
+		r.Recorder.Eventf(change, nil, corev1.EventTypeWarning, reason, "Fail", "%s", detail)
+	case v1.ChangeCanceled:
+		r.Recorder.Eventf(change, nil, corev1.EventTypeNormal, reason, "Cancel", "%s", detail)
+	}
 }
 
 func (r *Reconciler) reader() client.Reader {

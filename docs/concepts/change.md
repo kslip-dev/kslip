@@ -87,4 +87,6 @@ wait, then checks the base branch before releasing it.
 
 `status.tasks` records task branches and confirmed merged commits in plan
 order. Confirmed commits stay on the base branch after cancellation or
-failure. Read the Change's phase, reason and message for its final outcome.
+failure. Read the Change's phase, `observedGeneration`, `Ready` condition,
+reason, and message for its current and final outcome; the controller also
+emits Kubernetes Events on phase transitions.
