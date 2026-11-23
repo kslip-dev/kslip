@@ -151,10 +151,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		if err == nil && string(work.UID) == reservation.UID && !work.Status.Phase.Terminal() {
 			return poll(), nil
 		}
+		if shouldResetSession(claim, work, err == nil && string(work.UID) == reservation.UID, reservation.SessionID) {
+			claim.Status.ResetSessionID = reservation.SessionID
+		}
 		claim.Status.ActiveAssignment = nil
 		return changed(), r.Status().Update(ctx, claim)
 	}
 	return r.admit(ctx, claim, first)
+}
+
+func shouldResetSession(
+	claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, found bool, sessionID string,
+) bool {
+	if claim.Status.Session == nil || claim.Status.Session.ID != sessionID {
+		return false
+	}
+	switch claim.Spec.ResetPolicy {
+	case slipwayv1alpha1.ResetAfterAssignment:
+		return true
+	case slipwayv1alpha1.ResetOnFailure:
+		return !found || work.Status.Phase != slipwayv1alpha1.AssignmentSucceeded
+	default:
+		return false
+	}
 }
 
 func queueSelector(claim string) fields.Selector {
@@ -315,7 +334,7 @@ func (r *Reconciler) admit(ctx context.Context, claim *slipwayv1alpha1.AgentClai
 	case work == nil:
 		return ctrl.Result{}, nil
 	case claim == nil, !claim.DeletionTimestamp.IsZero(), claim.Status.Phase != slipwayv1alpha1.AgentClaimBound,
-		claim.Status.Session == nil, claim.Status.Replacing:
+		claim.Status.Session == nil, claim.Status.Replacing, claim.Status.PendingReset():
 		return poll(), nil
 	}
 	if controllerutil.AddFinalizer(work, slipwayv1alpha1.AssignmentFinalizer) {

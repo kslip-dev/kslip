@@ -50,7 +50,7 @@ agentclaim.slipway.dev/checkout-planner-0    planner   Bound   0193e3c2-5d10-7f9
 | `replicas` | Number of claims in the group, from 0 to 1000. Defaults to 1. |
 | `template.metadata.labels` | Labels added to each claim. |
 | `template.metadata.annotations` | Annotations added to each claim. |
-| `template.spec` | The spec of each claim: its `agentRef` and `rebindPolicy`, as described for [AgentClaim](agentclaim.md#spec). |
+| `template.spec` | The spec of each claim: its `agentRef`, `rebindPolicy`, and `resetPolicy`, as described for [AgentClaim](agentclaim.md#spec). |
 
 The name of a set is at most 63 characters, because it labels the set's claims.
 
@@ -109,9 +109,9 @@ Removing a group deletes its claims. Adding a group creates them.
 
 A change to a group's template is applied to the group's claims:
 
-- Labels, annotations and `rebindPolicy` change in place. A label or
-  annotation the template drops is removed from the claims. The claims keep
-  their Sessions.
+- Labels, annotations, `rebindPolicy`, and `resetPolicy` change in place. A
+  label or annotation the template drops is removed from the claims. The claims
+  keep their Sessions.
 - A change to `agentRef` replaces the group's claims, because a claim cannot
   move to another Agent. Each claim is deleted with its Session, and a claim
   of the same name is created for the new Agent.

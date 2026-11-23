@@ -95,6 +95,17 @@ the latest revision.
 With `OnLoss` the controller reports the difference and leaves the Session in
 place.
 
+## Post-assignment resets
+
+When an Assignment reaches a terminal phase and the claim's `resetPolicy`
+requires a clean Session (`AfterAssignment`, or `OnFailure` for a non-succeeded
+Assignment), the Assignment reconciler clears `status.activeAssignment` and
+records the Session ID in `status.resetSessionID` in the same status update.
+Admission and idle-seat selection skip claims whose `status.resetSessionID`
+matches the bound Session. The AgentClaim controller detects the release,
+deletes the Session without force once idle, clears `status.resetSessionID`, and
+binds a fresh Session.
+
 ## Deletion
 
 A claim carries the `slipway.dev/session` finalizer from its first reconcile.

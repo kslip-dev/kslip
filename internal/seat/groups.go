@@ -155,7 +155,8 @@ func SelectIdle(ctx context.Context, reader, cache client.Reader, claims []*v1.A
 	}
 	var skipped []*v1.AgentClaim
 	for _, claim := range claims {
-		if claim.Status.ActiveAssignment != nil || claim.Status.Replacing || reserved != nil && reserved(claim.Name) {
+		if claim.Status.ActiveAssignment != nil || claim.Status.Replacing || claim.Status.PendingReset() ||
+			reserved != nil && reserved(claim.Name) {
 			continue
 		}
 		if cache != nil {
