@@ -26,9 +26,11 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +57,7 @@ type Reconciler struct {
 	// APIReader reads live ownership, cancellation, and scheduling state.
 	APIReader  client.Reader
 	queueCache client.Reader
+	Recorder   events.EventRecorder
 	// GitLimiter bounds Git work across both orchestration controllers.
 	GitLimiter *gitlimit.Limiter
 	// Verifiers maps operator-defined names to immutable verifier images.
@@ -149,9 +152,11 @@ func (r *Reconciler) gitLimiter() *gitlimit.Limiter {
 }
 
 func (s runState) save(ctx context.Context) error {
+	syncWorkflowRunCondition(s.run)
 	if equality.Semantic.DeepEqual(s.stored, &s.run.Status) {
 		return nil
 	}
+	previousPhase := s.stored.Phase
 	// Update a copy to keep pointers to individual steps valid after the call.
 	snapshot := s.run.DeepCopy()
 	if err := s.Status().Update(ctx, snapshot); err != nil {
@@ -159,7 +164,54 @@ func (s runState) save(ctx context.Context) error {
 	}
 	snapshot.Status.DeepCopyInto(s.stored)
 	s.run.ResourceVersion = snapshot.ResourceVersion
+	s.recordWorkflowTransition(snapshot, previousPhase)
 	return nil
+}
+
+func syncWorkflowRunCondition(run *v1.WorkflowRun) {
+	run.Status.ObservedGeneration = run.Generation
+	condStatus := metav1.ConditionFalse
+	if run.Status.Phase == v1.WorkflowRunSucceeded {
+		condStatus = metav1.ConditionTrue
+	}
+	reason := run.Status.Reason
+	if reason == "" {
+		reason = string(run.Status.Phase)
+	}
+	if reason == "" {
+		reason = string(v1.WorkflowRunPending)
+	}
+	meta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{
+		Type:               v1.WorkflowRunConditionReady,
+		Status:             condStatus,
+		Reason:             reason,
+		Message:            run.Status.Message,
+		ObservedGeneration: run.Generation,
+	})
+}
+
+func (s runState) recordWorkflowTransition(run *v1.WorkflowRun, previous v1.WorkflowRunPhase) {
+	if s.Recorder == nil || previous == run.Status.Phase {
+		return
+	}
+	reason := run.Status.Reason
+	if reason == "" {
+		reason = string(run.Status.Phase)
+	}
+	detail := run.Status.Message
+	if detail == "" {
+		detail = fmt.Sprintf("WorkflowRun entered phase %s", run.Status.Phase)
+	}
+	switch run.Status.Phase {
+	case v1.WorkflowRunRunning:
+		s.Recorder.Eventf(run, nil, corev1.EventTypeNormal, reason, "Start", "%s", detail)
+	case v1.WorkflowRunSucceeded:
+		s.Recorder.Eventf(run, nil, corev1.EventTypeNormal, reason, "Complete", "%s", detail)
+	case v1.WorkflowRunFailed:
+		s.Recorder.Eventf(run, nil, corev1.EventTypeWarning, reason, "Fail", "%s", detail)
+	case v1.WorkflowRunCanceled:
+		s.Recorder.Eventf(run, nil, corev1.EventTypeNormal, reason, "Cancel", "%s", detail)
+	}
 }
 
 func (s runState) advance(ctx context.Context) (ctrl.Result, error) {

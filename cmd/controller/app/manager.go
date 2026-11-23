@@ -192,15 +192,18 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if opts.CallbackURL != "" {
 		notices = seat.NewNoticeQueue()
 	}
+	recorder := mgr.GetEventRecorder("slipway-controller")
 	assignments := &seat.Reconciler{
-		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway,
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway, Recorder: recorder,
 		CallbackBaseURL: opts.CallbackURL, Notices: notices,
 	}
 	if err := assignments.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Assignment reconciler: %w", err)
 	}
 	gitLimiter := &gitlimit.Limiter{}
-	changes := &change.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), QueueCache: mgr.GetCache(), GitLimiter: gitLimiter}
+	changes := &change.Reconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), QueueCache: mgr.GetCache(), Recorder: recorder, GitLimiter: gitLimiter,
+	}
 	if err := changes.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register Change reconciler: %w", err)
 	}
@@ -213,7 +216,9 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if err := workflow.ValidateVerifiers(verifiers); err != nil {
 		return err
 	}
-	workflows := &workflow.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), GitLimiter: gitLimiter, Verifiers: verifiers}
+	workflows := &workflow.Reconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, GitLimiter: gitLimiter, Verifiers: verifiers,
+	}
 	if err := workflows.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register WorkflowRun reconciler: %w", err)
 	}

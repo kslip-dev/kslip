@@ -29,11 +29,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,6 +80,7 @@ type Reconciler struct {
 	// APIReader makes admission and cancellation decisions from current state.
 	APIReader       client.Reader
 	Tasks           kagent.Tasks
+	Recorder        events.EventRecorder
 	CallbackBaseURL string
 	Notices         *NoticeQueue
 }
@@ -516,14 +520,18 @@ func (r *Reconciler) observe(
 	if work.Status.Phase.Terminal() {
 		finishAssignment(work)
 	}
+	syncAssignmentCondition(work)
 	if equality.Semantic.DeepEqual(previous, &work.Status) {
 		recordTaskRead(readSource, readUnchanged, nil)
 		return poll(), nil
 	}
 	err := r.Status().Update(ctx, work)
 	recordTaskRead(readSource, readChanged, err)
-	if err == nil && previous.TaskID == "" && task.ID != "" {
-		recordDispatch(work)
+	if err == nil {
+		if previous.TaskID == "" && task.ID != "" {
+			recordDispatch(work)
+		}
+		r.recordAssignmentTransition(work, previous.Phase)
 	}
 	return changed(), err
 }
@@ -585,11 +593,81 @@ func phaseFor(state kagent.TaskState) slipwayv1alpha1.AssignmentPhase {
 func (r *Reconciler) status(
 	ctx context.Context, work *slipwayv1alpha1.Assignment, phase slipwayv1alpha1.AssignmentPhase, reason, message string,
 ) error {
+	previous := work.Status.Phase
 	work.Status.Phase, work.Status.Reason, work.Status.Message = phase, reason, message
 	if phase.Terminal() {
 		finishAssignment(work)
 	}
-	return r.Status().Update(ctx, work)
+	syncAssignmentCondition(work)
+	if err := r.Status().Update(ctx, work); err != nil {
+		return err
+	}
+	r.recordAssignmentTransition(work, previous)
+	return nil
+}
+
+func syncAssignmentCondition(work *slipwayv1alpha1.Assignment) {
+	work.Status.ObservedGeneration = work.Generation
+	condStatus := metav1.ConditionFalse
+	if work.Status.Phase == slipwayv1alpha1.AssignmentSucceeded {
+		condStatus = metav1.ConditionTrue
+	}
+	meta.SetStatusCondition(&work.Status.Conditions, metav1.Condition{
+		Type:               slipwayv1alpha1.AssignmentConditionReady,
+		Status:             condStatus,
+		Reason:             conditionReason(work.Status.Reason, string(work.Status.Phase)),
+		Message:            work.Status.Message,
+		ObservedGeneration: work.Generation,
+	})
+}
+
+func (r *Reconciler) recordAssignmentTransition(work *slipwayv1alpha1.Assignment, previous slipwayv1alpha1.AssignmentPhase) {
+	if r.Recorder == nil || previous == work.Status.Phase {
+		return
+	}
+	reason := conditionReason(work.Status.Reason, string(work.Status.Phase))
+	detail := work.Status.Message
+	if detail == "" {
+		detail = fmt.Sprintf("Assignment entered phase %s", work.Status.Phase)
+	}
+	switch work.Status.Phase {
+	case slipwayv1alpha1.AssignmentSucceeded:
+		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "Complete", "%s", detail)
+	case slipwayv1alpha1.AssignmentFailed:
+		r.Recorder.Eventf(work, nil, corev1.EventTypeWarning, reason, "Fail", "%s", detail)
+	case slipwayv1alpha1.AssignmentCanceled:
+		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "Cancel", "%s", detail)
+	case slipwayv1alpha1.AssignmentInputRequired, slipwayv1alpha1.AssignmentAuthRequired:
+		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "WaitForInput", "%s", detail)
+	}
+}
+
+func conditionReason(reason, fallback string) string {
+	raw := strings.TrimSpace(reason)
+	if raw == "" {
+		raw = fallback
+	}
+	if raw == "" {
+		return "Pending"
+	}
+	var b strings.Builder
+	upper := true
+	for _, ch := range raw {
+		switch {
+		case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9', ch == '_':
+			if upper && ch >= 'a' && ch <= 'z' {
+				ch -= 'a' - 'A'
+			}
+			b.WriteRune(ch)
+			upper = false
+		default:
+			upper = true
+		}
+	}
+	if b.Len() == 0 {
+		return "Pending"
+	}
+	return b.String()
 }
 
 // changed follows a durable transition promptly, including when its watch

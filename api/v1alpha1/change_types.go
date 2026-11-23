@@ -40,6 +40,9 @@ func (p ChangePhase) Terminal() bool {
 	return p == ChangeSucceeded || p == ChangeFailed || p == ChangeCanceled
 }
 
+// ChangeConditionReady is True once the Change succeeds and False otherwise.
+const ChangeConditionReady = "Ready"
+
 // GitCredentialsReference names a Secret in the resource's namespace that
 // supplies an HTTP Authorization header for Git requests.
 type GitCredentialsReference struct {
@@ -195,6 +198,9 @@ type ChangeTaskStatus struct {
 
 // ChangeStatus records progress and confirmed outcomes of a Change.
 type ChangeStatus struct {
+	// ObservedGeneration is the generation of the Change this status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// Phase is the current step.
 	// +optional
 	Phase ChangePhase `json:"phase,omitempty"`
@@ -222,6 +228,12 @@ type ChangeStatus struct {
 	// Message explains the outcome.
 	// +optional
 	Message string `json:"message,omitempty"`
+	// Conditions report the readiness of the Change. Ready is True once the
+	// Change succeeds and False otherwise.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // Change takes a repository change from a planner through builders to the base

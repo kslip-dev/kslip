@@ -22,8 +22,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -62,7 +64,7 @@ func TestWorkflowRequeuesWhenDeadlinePassesDuringReconcile(t *testing.T) {
 					return kube.Get(ctx, key, object, opts...)
 				},
 			}).Build()
-		reconciler := &Reconciler{Client: kube}
+		reconciler := &Reconciler{Client: kube, Recorder: events.NewFakeRecorder(16)}
 		key := client.ObjectKeyFromObject(run)
 		result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
 		if err != nil {
@@ -79,6 +81,10 @@ func TestWorkflowRequeuesWhenDeadlinePassesDuringReconcile(t *testing.T) {
 		}
 		if run.Status.Phase != v1.WorkflowRunStopping || run.Status.Reason != "TimedOut" {
 			t.Fatalf("run status = %#v, want Stopping with reason TimedOut", run.Status)
+		}
+		ready := meta.FindStatusCondition(run.Status.Conditions, v1.WorkflowRunConditionReady)
+		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "TimedOut" {
+			t.Fatalf("Ready condition = %#v, want False/TimedOut", ready)
 		}
 	})
 }

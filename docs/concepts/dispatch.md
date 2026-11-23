@@ -23,12 +23,14 @@ kubectl --namespace team-a get assignment checkout-tests --watch
 kubectl --namespace team-a get assignment checkout-tests -o yaml
 ```
 
-The status reports the phase, the kagent Session and task IDs, and the text
-or structured result when available. Failed and rejected kagent tasks report a
-bounded diagnostic in `status.message`. A waiting task reports its explicit
-diagnostic there when kagent supplies one. A JSON answer that exceeds the text
-preview can appear in the structured result. A missed kagent notification is
-recovered by reading task state on a timer. [Enable callbacks](../install.md#enable-kagent-callbacks)
+The status reports the phase, `observedGeneration`, a `Ready` condition (`True`
+once `Succeeded` and `False` otherwise), the kagent Session and task IDs, and
+the text or structured result when available. The controller also publishes
+Kubernetes Events on terminal and waiting phase transitions. Failed and rejected
+kagent tasks report a bounded diagnostic in `status.message`. A waiting task
+reports its explicit diagnostic there when kagent supplies one. A JSON answer
+that exceeds the text preview can appear in the structured result. A missed
+kagent notification is recovered by reading task state on a timer. [Enable callbacks](../install.md#enable-kagent-callbacks)
 for faster task updates.
 
 When the phase is `InputRequired` or `AuthRequired`, set `spec.reply` to

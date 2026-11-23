@@ -256,6 +256,9 @@ func (p WorkflowRunPhase) Terminal() bool {
 	return p == WorkflowRunSucceeded || p == WorkflowRunFailed || p == WorkflowRunCanceled
 }
 
+// WorkflowRunConditionReady is True once the WorkflowRun succeeds and False otherwise.
+const WorkflowRunConditionReady = "Ready"
+
 // WorkflowStepPhase records the lifecycle of one node.
 // +kubebuilder:validation:Enum=Pending;Dispatching;Running;Succeeded;Failed;Canceled
 type WorkflowStepPhase string
@@ -358,6 +361,9 @@ type WorkflowStepStatus struct {
 
 // WorkflowRunStatus records the deadline, step results, and cleanup progress.
 type WorkflowRunStatus struct {
+	// ObservedGeneration is the generation of the WorkflowRun this status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// RepositoryLeaseUID identifies the run-wide lease after creation.
 	// +optional
 	RepositoryLeaseUID types.UID `json:"repositoryLeaseUID,omitempty"`
@@ -387,6 +393,12 @@ type WorkflowRunStatus struct {
 	// CleanupMessage describes outstanding stop or push confirmation.
 	// +optional
 	CleanupMessage string `json:"cleanupMessage,omitempty"`
+	// Conditions report the readiness of the WorkflowRun. Ready is True once the
+	// WorkflowRun succeeds and False otherwise.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // WorkflowRun sequences agent work and lease-aware Git landing.
