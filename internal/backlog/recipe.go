@@ -98,8 +98,8 @@ func renderRecipe(
 	spec := v1.WorkflowRunSpec{
 		AgentSet: backlog.Spec.AgentSet, Timeout: r.Timeout, FinishBy: backlog.Status.Deadline.DeepCopy(),
 		RepositoryLease: &v1.WorkflowRepositoryLease{
-			Repository: backlog.Spec.Repository, TargetBranch: backlog.Spec.TargetBranch,
-			BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
+			Repository: backlog.Spec.Repository, GitCredentialsSecretRef: backlog.Spec.GitCredentialsSecretRef.DeepCopy(),
+			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
 		},
 		Steps: make([]v1.WorkflowStep, len(r.Steps)),
 	}

@@ -133,11 +133,18 @@ func (s runState) land(
 			return s.save(ctx)
 		},
 	}
+	authHeader, err := change.ResolveGitCredentials(ctx, s.reader(), s.run.Namespace, spec.Land.GitCredentialsSecretRef)
+	if errors.Is(err, change.ErrInvalidCredentials) {
+		return s.fail(step, "InvalidCredentials", err), nil
+	}
+	if err != nil {
+		return false, err
+	}
 	attempt, cancel := context.WithTimeout(ctx, gitLimit)
 	defer cancel()
 	input := change.MergeInput{
 		Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch, TaskBranch: inputs.candidateBranch,
-		Commit: inputs.commit, Lease: key, ExpectedBase: s.run.Status.BaseCommit,
+		Commit: inputs.commit, Lease: key, ExpectedBase: s.run.Status.BaseCommit, AuthHeader: authHeader,
 	}
 	result, err := merger.Land(attempt, input, inputs.writes)
 	if result.PushStarted && result.Moved {
@@ -209,7 +216,18 @@ func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v
 		return false, nil
 	}
 	defer release()
-	input := change.MergeInput{Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch, Commit: step.Push.Commit}
+	credRef := spec.Land.GitCredentialsSecretRef
+	if s.run.Spec.RepositoryLease != nil {
+		credRef = s.run.Spec.RepositoryLease.GitCredentialsSecretRef
+	}
+	authHeader, err := change.ResolveGitCredentials(ctx, s.reader(), s.run.Namespace, credRef)
+	if err != nil {
+		return false, fmt.Errorf("confirm Git push: %w", err)
+	}
+	input := change.MergeInput{
+		Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch,
+		Commit: step.Push.Commit, AuthHeader: authHeader,
+	}
 	// The readback identifies the target by the saved commit. It does not
 	// depend on the candidate branch still being present.
 	readback, cancel := context.WithTimeout(ctx, gitLimit)

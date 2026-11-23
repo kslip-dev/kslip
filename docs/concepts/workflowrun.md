@@ -25,8 +25,11 @@ frontend, or `qa.json` for QA. The sample run references the same keys
 through its step output contracts.
 
 The controller uses its [Git credentials](../install.md#configure-git-for-changes)
-to read the remote and advance the target branch. Set the repository URL in
-the sample agent instructions and in `land.repository`. Adapt the search
+to read the remote and advance the target branch. Set
+`spec.repositoryLease.gitCredentialsSecretRef` (when using a run-wide lease) or
+`land.gitCredentialsSecretRef` (for landing-time leases) to override controller
+credentials with a Secret in the WorkflowRun's namespace. Set the repository URL
+in the sample agent instructions and in `land.repository`. Adapt the search
 source, test instructions, and leased paths to the repository.
 
 ```sh

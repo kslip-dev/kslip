@@ -46,7 +46,8 @@ A step's optional `recipePath` has up to four slash-separated components
 ending in the step name. It groups the execution record without changing
 dependency order. Agent steps receive inputs as a JSON object. Output
 schemas are inline, so the contract stays fixed across attempts. The
-backlog supplies the repository and target branch to the lease and landing.
+backlog supplies the repository, target branch, and optional
+`gitCredentialsSecretRef` to the lease and landing.
 The landing must depend on all other steps, including its named verifier.
 
 ## Recover and stop work

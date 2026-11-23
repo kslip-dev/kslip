@@ -65,6 +65,30 @@ spec:
                 description: Cancel stops the active run and leaves confirmed publication
                   in the record.
                 type: boolean
+              gitCredentialsSecretRef:
+                description: |-
+                  GitCredentialsSecretRef names a Secret in the backlog's namespace holding
+                  an HTTP Authorization header for this repository.
+                properties:
+                  key:
+                    default: authorization-header
+                    description: |-
+                      Key selects the Secret data entry holding the complete HTTP
+                      Authorization header. Defaults to authorization-header.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name of the Secret.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: gitCredentialsSecretRef is immutable
+                  rule: self == oldSelf
               items:
                 description: Items executes in order. Each item lands one independently
                   verified candidate.
@@ -153,6 +177,8 @@ spec:
             x-kubernetes-validations:
             - message: cancellation cannot be withdrawn
               rule: '!oldSelf.cancel || self.cancel'
+            - message: immutable
+              rule: has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)
           status:
             description: WorkflowBacklogStatus records progress and the confirmed
               Git checkpoint.

@@ -180,9 +180,17 @@ limit and a `2Gi`
 disk-backed scratch volume. Set `controller.resources` and
 `controller.gitScratchSizeLimit` to fit the repositories it serves.
 The controller connects to the repository over HTTP or HTTPS. Use an HTTPS
-remote and supply credentials through `controller.env` when the repository
-requires authentication. Git accepts a URL-scoped authorization header
-from a Kubernetes Secret.
+remote. For per-namespace isolation, create a Secret in the Change,
+WorkflowRun, or WorkflowBacklog namespace containing the complete HTTP
+Authorization header under `authorization-header` (or another key named in
+`key`) and reference it with `gitCredentialsSecretRef`. When
+`gitCredentialsSecretRef` is set, the controller strips process-wide
+`GIT_CONFIG_*` variables from that Git subprocess and sends only the
+referenced Secret's header to that repository.
+
+For cluster-wide defaults when `gitCredentialsSecretRef` is omitted, supply
+URL-scoped credentials through `controller.env`. Git accepts a URL-scoped
+authorization header from a Kubernetes Secret.
 
 ```yaml
 controller:

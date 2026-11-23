@@ -30,12 +30,16 @@ import (
 
 var errGitBusy = errors.New("another operation is using Git")
 
-func (run changeRun) mergeInput(task *v1.ChangeTaskStatus) MergeInput {
+func (run changeRun) mergeInput(ctx context.Context, task *v1.ChangeTaskStatus) (MergeInput, error) {
+	authHeader, err := ResolveGitCredentials(ctx, run.reader(), run.change.Namespace, run.change.Spec.GitCredentialsSecretRef)
+	if err != nil {
+		return MergeInput{}, err
+	}
 	return MergeInput{
 		Repository: run.change.Spec.Repository, BaseBranch: run.change.Spec.BaseBranch,
 		TaskBranch: task.Branch, Lease: run.leaseKey(task), Commit: task.MergeCommit,
-		Writes: task.Plan.Writes,
-	}
+		Writes: task.Plan.Writes, AuthHeader: authHeader,
+	}, nil
 }
 
 func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebaseBudget int32) (bool, error) {
@@ -93,7 +97,15 @@ func (run changeRun) merge(ctx context.Context, task *v1.ChangeTaskStatus, rebas
 			return nil
 		},
 	}
-	result, err := merger.Merge(mergeCtx, run.mergeInput(task))
+	input, err := run.mergeInput(ctx, task)
+	if err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			run.stop("InvalidCredentials", err.Error())
+			return true, nil
+		}
+		return false, err
+	}
+	result, err := merger.Merge(mergeCtx, input)
 	if err != nil && result.PushStarted {
 		// A failed HTTP response can come back before the remote updates its
 		// ref. Let it settle before treating an absent commit as final.
@@ -147,7 +159,11 @@ func (run changeRun) retryMerge(task *v1.ChangeTaskStatus, err error) (bool, err
 }
 
 func (run changeRun) mergeLanded(ctx context.Context, task *v1.ChangeTaskStatus) (bool, error) {
+	input, err := run.mergeInput(ctx, task)
+	if err != nil {
+		return false, err
+	}
 	readCtx, cancel := context.WithTimeout(ctx, mergeLimit)
 	defer cancel()
-	return (&GitMerger{}).Landed(readCtx, run.mergeInput(task))
+	return (&GitMerger{}).Landed(readCtx, input)
 }
