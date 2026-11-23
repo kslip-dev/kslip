@@ -66,7 +66,9 @@ of runs that start after the edit. Use `output.schema` with an inline
 Draft-07 schema for a workflow-specific contract. Each step declares at
 most one schema source. `successWhen` evaluates a cost-limited CEL boolean
 expression over `inputs` and `output`. A schema error, a false gate, or a missing required
-handoff field fails the run. Structured results are limited to 16 KiB per step.
+handoff field fails the run. When `successWhen` evaluates to false, the step fails
+with reason `GateRejected` and includes the rejected JSON output in the failure
+message. Structured results are limited to 16 KiB per step.
 When a step returns plain text without an output contract or a downstream
 consumer, its status shows a preview limited to 16 KiB of JSON-encoded text.
 The rendered instructions and context are limited to 48 KiB per assignment.

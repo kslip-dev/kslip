@@ -241,11 +241,15 @@ func (s backlogState) advanceAfterRun(
 			return ctrl.Result{}, nil
 		}
 		return s.plan(ctx, index+1, nil)
-	case attempt.Reason == "VerificationRejected" && len(current.Attempts) <= int(item.RepairAttempts):
+	case repairableRejection(attempt.Reason) && len(current.Attempts) <= int(item.RepairAttempts):
 		return s.plan(ctx, index, current)
 	default:
 		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt))), nil
 	}
+}
+
+func repairableRejection(reason string) bool {
+	return reason == "VerificationRejected" || reason == "GateRejected"
 }
 
 func outcomeMessage(attempt *v1.WorkflowBacklogAttempt) string {

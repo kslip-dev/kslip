@@ -126,8 +126,8 @@ spec:
                       - name
                       type: object
                     repairAttempts:
-                      description: RepairAttempts limits new candidates after independent
-                        verification rejects one.
+                      description: RepairAttempts limits new candidates after verification
+                        or a step gate rejects one.
                       format: int32
                       maximum: 3
                       minimum: 0

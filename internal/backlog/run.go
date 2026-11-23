@@ -18,6 +18,7 @@ package backlog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
 )
 
 var errForeignRun = errors.New("WorkflowRun has a different owner or identity")
@@ -115,9 +117,34 @@ func (s backlogState) recordOutcome(run *v1.WorkflowRun, attempt *v1.WorkflowBac
 			s.backlog.Status.LastPublishedCommit = step.LandedCommit
 		}
 	}
+	if attempt.CandidateCommit == "" {
+		attempt.CandidateCommit = candidateCommitFromSteps(run)
+	}
 	if s.backlog.Status.BaseCommit == "" {
 		s.backlog.Status.BaseCommit = run.Status.BaseCommit
 	}
+}
+
+func candidateCommitFromSteps(run *v1.WorkflowRun) string {
+	for _, spec := range run.Spec.Steps {
+		if spec.Land == nil {
+			continue
+		}
+		ref := spec.Land.Commit
+		for _, step := range run.Status.Steps {
+			if step.Name != ref.Step || step.Output == nil || len(step.Output.Raw) == 0 {
+				continue
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(step.Output.Raw, &fields); err != nil {
+				return ""
+			}
+			if sha, ok := fields[ref.Field].(string); ok && change.ValidCommit(sha) {
+				return sha
+			}
+		}
+	}
+	return ""
 }
 
 func (s backlogState) releaseRun(ctx context.Context, attempt *v1.WorkflowBacklogAttempt) error {

@@ -46,7 +46,7 @@ type WorkflowBacklogItem struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=16
 	Inputs map[string]WorkflowRecipeInput `json:"inputs,omitempty"`
-	// RepairAttempts limits new candidates after independent verification rejects one.
+	// RepairAttempts limits new candidates after verification or a step gate rejects one.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3

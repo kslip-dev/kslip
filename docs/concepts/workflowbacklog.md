@@ -56,10 +56,11 @@ Each backlog has a deadline, up to 24 hours. It creates one WorkflowRun
 at a time and records the run's identity and final outcome before advancing.
 After a controller restart it reads the same WorkflowRun by name and UID.
 A verifier infrastructure error retries the same candidate within the verifier
-step's budget. A rejected candidate can get a new build attempt if the item
-has `repairAttempts` remaining. The new attempt receives the prior candidate
-SHA, the latest verifier diagnostic, and the cumulative `priorAttempts` history
-of earlier rejected attempts so repairs preserve earlier fixes.
+step's budget. A candidate rejected by a verifier (`VerificationRejected`) or a
+step gate (`GateRejected`) can get a new build attempt if the item has
+`repairAttempts` remaining. The new attempt receives the prior candidate SHA,
+the latest rejection diagnostic, and the cumulative `priorAttempts` history of
+earlier rejected attempts so repairs preserve earlier fixes.
 
 A backlog reports `Paused` when the current item needs an operator. It
 retains completed items and its last confirmed publication. Resolve the

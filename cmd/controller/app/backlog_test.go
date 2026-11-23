@@ -26,6 +26,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -125,6 +126,59 @@ func TestBacklogPausesWhenVerificationRepairBudgetIsExhausted(t *testing.T) {
 	g.Expect(queue.Status.Items).To(HaveLen(1))
 	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(1))
 	g.Expect(queue.Status.LastPublishedCommit).To(BeEmpty())
+}
+
+func TestBacklogRepairsAfterGateRejectedWithReviewerDiagnostic(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	queue := getBacklogSample(t)
+	queue.Spec.Items = queue.Spec.Items[:1]
+	queue.Spec.Items[0].RepairAttempts = 1
+	kube, queue := createBacklog(t, queue)
+	advanceBacklog(t, kube, queue, 4)
+
+	first := newestBacklogRun(t, kube, queue)
+	base, rejected, published := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	first.Status = v1.WorkflowRunStatus{
+		BaseCommit: base,
+		Phase:      v1.WorkflowRunFailed,
+		Reason:     "GateRejected",
+		Message:    `step review: successWhen returned false: {"approved":false,"score":30,"summary":"hardcoded secret and shell injection"}`,
+		Steps: []v1.WorkflowStepStatus{
+			{
+				Name:   "build",
+				Phase:  v1.WorkflowStepSucceeded,
+				Output: &apiextensionsv1.JSON{Raw: []byte(`{"candidateBranch":"slipway/1","commit":"` + rejected + `"}`)},
+			},
+			{
+				Name:    "review",
+				Phase:   v1.WorkflowStepFailed,
+				Reason:  "GateRejected",
+				Message: `successWhen returned false: {"approved":false,"score":30,"summary":"hardcoded secret and shell injection"}`,
+			},
+		},
+	}
+	g.Expect(kube.Status().Update(ctx, first)).To(Succeed())
+
+	advanceBacklog(t, kube, queue, 3)
+	repair := newestBacklogRun(t, kube, queue)
+	g.Expect(repair.UID).NotTo(Equal(first.UID))
+	g.Expect(repair.Spec.RepositoryLease.BaseCommit).To(Equal(base))
+	g.Expect(repair.Spec.Steps[0].Agent.Instructions).To(ContainSubstring(rejected))
+	g.Expect(repair.Spec.Steps[0].Agent.Instructions).To(ContainSubstring("hardcoded secret and shell injection"))
+
+	repair.Status = v1.WorkflowRunStatus{
+		BaseCommit: base,
+		Phase:      v1.WorkflowRunSucceeded,
+		Steps:      []v1.WorkflowStepStatus{{Name: "land", Phase: v1.WorkflowStepSucceeded, LandedCommit: published}},
+	}
+	g.Expect(kube.Status().Update(ctx, repair)).To(Succeed())
+
+	advanceBacklog(t, kube, queue, 3)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogSucceeded))
+	g.Expect(queue.Status.LastPublishedCommit).To(Equal(published))
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(2))
+	g.Expect(queue.Status.Items[0].Attempts[0].CandidateCommit).To(Equal(rejected))
 }
 
 func getBacklogSample(t *testing.T) *v1.WorkflowBacklog {
