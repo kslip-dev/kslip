@@ -59,9 +59,9 @@ func (s backlogState) createRun(
 	case digest != current.RecipeDigest:
 		return s.pause("RecipeChanged", errors.New("the selected recipe's content changed")), nil
 	}
-	var prior *v1.WorkflowBacklogAttempt
+	var prior []v1.WorkflowBacklogAttempt
 	if len(current.Attempts) > 1 {
-		prior = &current.Attempts[len(current.Attempts)-2]
+		prior = current.Attempts[:len(current.Attempts)-1]
 	}
 	spec, err := renderRecipe(document, b, item, prior)
 	if err != nil {

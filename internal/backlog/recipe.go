@@ -78,7 +78,7 @@ func (s backlogState) loadRecipe(ctx context.Context, item v1.WorkflowBacklogIte
 }
 
 func renderRecipe(
-	r recipe, backlog *v1.WorkflowBacklog, item v1.WorkflowBacklogItem, prior *v1.WorkflowBacklogAttempt,
+	r recipe, backlog *v1.WorkflowBacklog, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt,
 ) (v1.WorkflowRunSpec, error) {
 	if err := checkInputs(r.Inputs, item.Inputs); err != nil {
 		return v1.WorkflowRunSpec{}, err
@@ -144,20 +144,40 @@ func renderPaths(patterns []v1.PathPattern, inputs map[string]v1.WorkflowRecipeI
 	return paths, nil
 }
 
+type priorAttemptContext struct {
+	Attempt         int    `json:"attempt"`
+	CandidateCommit string `json:"candidateCommit,omitempty"`
+	Diagnostic      string `json:"diagnostic,omitempty"`
+}
+
 type instructionContext struct {
 	Repository      string                            `json:"repository"`
 	TargetBranch    string                            `json:"targetBranch"`
 	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs"`
 	PriorCandidate  string                            `json:"priorCandidate,omitempty"`
 	PriorDiagnostic string                            `json:"priorDiagnostic,omitempty"`
+	PriorAttempts   []priorAttemptContext             `json:"priorAttempts,omitempty"`
 }
 
-func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior *v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec) error {
+func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec) error {
 	envelope := instructionContext{
 		Repository: spec.RepositoryLease.Repository, TargetBranch: spec.RepositoryLease.TargetBranch, Inputs: item.Inputs,
 	}
-	if prior != nil {
-		envelope.PriorCandidate, envelope.PriorDiagnostic = prior.CandidateCommit, prior.Message
+	if len(prior) > 0 {
+		latest := prior[len(prior)-1]
+		envelope.PriorCandidate, envelope.PriorDiagnostic = latest.CandidateCommit, latest.Message
+		envelope.PriorAttempts = make([]priorAttemptContext, len(prior))
+		for i, prev := range prior {
+			diag := prev.Message
+			if i < len(prior)-1 && len(diag) > 512 {
+				diag = strings.ToValidUTF8(diag[:512], "") + "…"
+			}
+			envelope.PriorAttempts[i] = priorAttemptContext{
+				Attempt:         i + 1,
+				CandidateCommit: prev.CandidateCommit,
+				Diagnostic:      diag,
+			}
+		}
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {
