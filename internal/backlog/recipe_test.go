@@ -117,6 +117,91 @@ func TestRenderRecipeIncludesCumulativePriorAttemptsAndCredentials(t *testing.T)
 	}
 }
 
+func TestRenderNonGitRecipeAndGateRepairContext(t *testing.T) {
+	rec := recipe{
+		Inputs:  []string{"service", "ring"},
+		Timeout: "15m",
+		Steps: []v1.WorkflowStep{
+			{
+				Name: "collect",
+				Agent: &v1.WorkflowAgentStep{
+					Group:        "observer",
+					Instructions: "Collect SLO telemetry.",
+				},
+			},
+			{
+				Name:      "evaluate",
+				DependsOn: []string{"collect"},
+				Agent: &v1.WorkflowAgentStep{
+					Group:        "evaluator",
+					Instructions: "Evaluate rollout health.",
+				},
+				SuccessWhen: "output.healthy == true",
+			},
+		},
+	}
+	backlog := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet: "sre-team",
+		},
+	}
+	item := v1.WorkflowBacklogItem{
+		Name:   "validate-canary",
+		Inputs: map[string]v1.WorkflowRecipeInput{"service": "checkout", "ring": "canary"},
+	}
+
+	initial, err := renderRecipe(rec, backlog, item, nil)
+	if err != nil {
+		t.Fatalf("render non-git recipe: %v", err)
+	}
+	if initial.RepositoryLease != nil {
+		t.Fatalf("RepositoryLease = %+v, want nil", initial.RepositoryLease)
+	}
+	ctx0 := parseInstructionContext(t, initial.Steps[0].Agent.Instructions)
+	if ctx0.Repository != "" || ctx0.TargetBranch != "" {
+		t.Fatalf("unexpected git fields in non-git context: %+v", ctx0)
+	}
+	if ctx0.Inputs["ring"] != "canary" {
+		t.Fatalf("inputs = %+v, want ring=canary", ctx0.Inputs)
+	}
+
+	prior := []v1.WorkflowBacklogAttempt{
+		{Message: `step evaluate: successWhen returned false: {"healthy":false,"p99Ms":480}`},
+	}
+	retry, err := renderRecipe(rec, backlog, item, prior)
+	if err != nil {
+		t.Fatalf("render non-git retry: %v", err)
+	}
+	ctx1 := parseInstructionContext(t, retry.Steps[0].Agent.Instructions)
+	if !strings.Contains(ctx1.PriorDiagnostic, `"p99Ms":480`) || len(ctx1.PriorAttempts) != 1 {
+		t.Fatalf("unexpected retry context: %+v", ctx1)
+	}
+
+	for name, bad := range map[string]recipe{
+		"writes": {
+			Writes: []v1.PathPattern{"internal/**"},
+			Steps:  rec.Steps,
+		},
+		"mode": {
+			Mode:  v1.PathLeaseExclusive,
+			Steps: rec.Steps,
+		},
+		"verify": {
+			Steps: []v1.WorkflowStep{{Name: "verify", Verify: &v1.WorkflowVerifyStep{Verifier: "v"}}},
+		},
+		"land": {
+			Steps: []v1.WorkflowStep{{Name: "land", Land: &v1.WorkflowLandStep{Verification: "verify"}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noInputs := v1.WorkflowBacklogItem{Name: "check"}
+			if _, err := renderRecipe(bad, backlog, noInputs, nil); err == nil {
+				t.Fatalf("renderRecipe(%s) succeeded, want invalid recipe error", name)
+			}
+		})
+	}
+}
+
 func parseInstructionContext(t *testing.T, instructions string) instructionContext {
 	t.Helper()
 	const marker = "Recipe inputs (JSON):\n"

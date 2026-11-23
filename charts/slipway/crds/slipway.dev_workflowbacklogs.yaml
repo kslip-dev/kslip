@@ -29,8 +29,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: WorkflowBacklog runs a finite ordered list of recipes against
-          one target branch.
+        description: WorkflowBacklog runs a finite ordered list of recipes under one
+          deadline.
         properties:
           apiVersion:
             description: |-
@@ -50,8 +50,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: WorkflowBacklogSpec declares the work to run on one target
-              branch.
+            description: WorkflowBacklogSpec declares an ordered queue of recipe runs.
             properties:
               agentSet:
                 maxLength: 253
@@ -62,7 +61,7 @@ spec:
                   rule: self == oldSelf
               cancel:
                 default: false
-                description: Cancel stops the active run and leaves confirmed publication
+                description: Cancel stops the active run and leaves confirmed progress
                   in the record.
                 type: boolean
               gitCredentialsSecretRef:
@@ -90,8 +89,7 @@ spec:
                 - message: gitCredentialsSecretRef is immutable
                   rule: self == oldSelf
               items:
-                description: Items executes in order. Each item lands one independently
-                  verified candidate.
+                description: Items executes in order.
                 items:
                   description: WorkflowBacklogItem instantiates one recipe in order.
                   properties:
@@ -126,8 +124,8 @@ spec:
                       - name
                       type: object
                     repairAttempts:
-                      description: RepairAttempts limits new candidates after verification
-                        or a step gate rejects one.
+                      description: RepairAttempts limits retries after a verifier
+                        or step gate rejects a run.
                       format: int32
                       maximum: 3
                       minimum: 0
@@ -144,6 +142,8 @@ spec:
                 - message: items are immutable
                   rule: self == oldSelf
               repository:
+                description: Repository is an optional HTTP or HTTPS Git remote shared
+                  by repository-backed recipes.
                 maxLength: 1024
                 minLength: 1
                 type: string
@@ -151,6 +151,8 @@ spec:
                 - message: repository is immutable
                   rule: self == oldSelf
               targetBranch:
+                description: TargetBranch names the Git branch advanced by repository-backed
+                  recipes.
                 maxLength: 255
                 minLength: 1
                 type: string
@@ -170,17 +172,23 @@ spec:
             required:
             - agentSet
             - items
-            - repository
-            - targetBranch
             - timeoutSeconds
             type: object
             x-kubernetes-validations:
             - message: cancellation cannot be withdrawn
               rule: '!oldSelf.cancel || self.cancel'
+            - message: set repository with targetBranch
+              rule: has(self.repository)==has(self.targetBranch)
+            - message: credentials need repo
+              rule: '!has(self.gitCredentialsSecretRef)||has(self.repository)'
+            - message: repository is immutable
+              rule: has(self.repository)==has(oldSelf.repository)
+            - message: targetBranch is immutable
+              rule: has(self.targetBranch)==has(oldSelf.targetBranch)
             - message: immutable
               rule: has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)
           status:
-            description: WorkflowBacklogStatus records progress and the confirmed
+            description: WorkflowBacklogStatus records progress and any confirmed
               Git checkpoint.
             properties:
               baseCommit:

@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rollout-validation-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [service, ring, revision]
+    timeout: 20m
+    steps:
+      - name: collect
+        recipePath: observe/telemetry/collect
+        agent:
+          group: observer
+          instructions: |
+            Inspect metrics, error logs, and pod readiness for the supplied
+            service, rollout ring, and revision. Return a JSON summary with
+            errorRatePct, p99Ms, unhealthyPods, and summary.
+        output:
+          schema:
+            type: object
+            properties:
+              errorRatePct: {type: number}
+              p99Ms: {type: integer}
+              unhealthyPods: {type: integer}
+              summary: {type: string, minLength: 1}
+            required: [errorRatePct, p99Ms, unhealthyPods, summary]
+      - name: evaluate
+        recipePath: gate/slo/evaluate
+        dependsOn: [collect]
+        inputsFrom:
+          errorRatePct: {step: collect, field: errorRatePct}
+          p99Ms: {step: collect, field: p99Ms}
+          unhealthyPods: {step: collect, field: unhealthyPods}
+          observation: {step: collect, field: summary}
+        agent:
+          group: evaluator
+          instructions: |
+            Evaluate whether the supplied service revision meets SLO budgets in
+            the rollout ring using the collected telemetry inputs. Return JSON
+            with healthy, errorRatePct, p99Ms, and summary.
+        output:
+          schema:
+            type: object
+            properties:
+              healthy: {type: boolean}
+              errorRatePct: {type: number}
+              p99Ms: {type: integer}
+              summary: {type: string, minLength: 1}
+            required: [healthy, errorRatePct, p99Ms, summary]
+        successWhen: "output.healthy == true && output.errorRatePct <= 1.0 && output.p99Ms <= 250"

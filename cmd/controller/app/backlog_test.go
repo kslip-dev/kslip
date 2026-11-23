@@ -181,6 +181,115 @@ func TestBacklogRepairsAfterGateRejectedWithReviewerDiagnostic(t *testing.T) {
 	g.Expect(queue.Status.Items[0].Attempts[0].CandidateCommit).To(Equal(rejected))
 }
 
+func TestNonGitBacklogRunsOrderedRecipesAndRepairsGateRejection(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "backlog-nongit-"
+	createWorkflowTestObject(t, g, kube, ns)
+
+	recipeRaw, err := os.ReadFile(filepath.Join(testenv.Root(), "config", "samples", "workflow-recipe-rollout-validation.yaml"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var recipeMap corev1.ConfigMap
+	g.Expect(yaml.UnmarshalStrict(recipeRaw, &recipeMap)).To(Succeed())
+	recipeMap.Namespace = ns.Name
+	createWorkflowTestObject(t, g, kube, &recipeMap)
+
+	backlogRaw, err := os.ReadFile(filepath.Join(testenv.Root(), "config", "samples", "workflowbacklog-rollout.yaml"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var queue v1.WorkflowBacklog
+	g.Expect(yaml.UnmarshalStrict(backlogRaw, &queue)).To(Succeed())
+	queue.Namespace = ns.Name
+	createWorkflowTestObject(t, g, kube, &queue)
+
+	// Item 1 (canary) renders without a RepositoryLease and retries after GateRejected.
+	advanceBacklog(t, kube, &queue, 4)
+	attempt1 := newestBacklogRun(t, kube, &queue)
+	g.Expect(attempt1.Spec.RepositoryLease).To(BeNil())
+	g.Expect(attempt1.Spec.Steps).To(HaveLen(2))
+	g.Expect(attempt1.Spec.Steps[0].Agent.Instructions).NotTo(ContainSubstring(`"repository"`))
+	g.Expect(attempt1.Spec.Steps[0].Agent.Instructions).To(ContainSubstring(`"ring":"canary"`))
+
+	attempt1.Status = v1.WorkflowRunStatus{
+		Phase:   v1.WorkflowRunFailed,
+		Reason:  "GateRejected",
+		Message: `step evaluate: successWhen returned false: {"healthy":false,"errorRatePct":3.4,"p99Ms":480,"summary":"5xx spike on canary"}`,
+	}
+	g.Expect(kube.Status().Update(ctx, attempt1)).To(Succeed())
+
+	advanceBacklog(t, kube, &queue, 3)
+	attempt2 := newestBacklogRun(t, kube, &queue)
+	g.Expect(attempt2.UID).NotTo(Equal(attempt1.UID))
+	g.Expect(attempt2.Spec.RepositoryLease).To(BeNil())
+	g.Expect(attempt2.Spec.Steps[0].Agent.Instructions).To(ContainSubstring("5xx spike on canary"))
+
+	attempt2.Status = v1.WorkflowRunStatus{Phase: v1.WorkflowRunSucceeded, Reason: "Completed"}
+	g.Expect(kube.Status().Update(ctx, attempt2)).To(Succeed())
+
+	// Item 1 succeeds without a LandedCommit and advances to item 2 (us-east).
+	advanceBacklog(t, kube, &queue, 3)
+	g.Expect(queue.Status.Items).To(HaveLen(2))
+	item2Run := newestBacklogRun(t, kube, &queue)
+	g.Expect(item2Run.Spec.RepositoryLease).To(BeNil())
+	g.Expect(item2Run.Spec.Steps[0].Agent.Instructions).To(ContainSubstring(`"ring":"us-east"`))
+
+	item2Run.Status = v1.WorkflowRunStatus{Phase: v1.WorkflowRunSucceeded, Reason: "Completed"}
+	g.Expect(kube.Status().Update(ctx, item2Run)).To(Succeed())
+
+	advanceBacklog(t, kube, &queue, 3)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogSucceeded))
+	g.Expect(queue.Status.Reason).To(Equal("Completed"))
+	g.Expect(queue.Status.LastPublishedCommit).To(BeEmpty())
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(2))
+	g.Expect(queue.Status.Items[1].Attempts).To(HaveLen(1))
+}
+
+func TestBacklogSpecValidationRules(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "backlog-cel-"
+	createWorkflowTestObject(t, g, kube, ns)
+
+	base := func(name string) *v1.WorkflowBacklog {
+		b := &v1.WorkflowBacklog{
+			Spec: v1.WorkflowBacklogSpec{
+				AgentSet:       "sre-rollout",
+				TimeoutSeconds: 600,
+				Items: []v1.WorkflowBacklogItem{{
+					Name:   "check",
+					Recipe: v1.WorkflowRecipeReference{Name: "r", Key: "recipe.yaml"},
+				}},
+			},
+		}
+		b.Namespace, b.Name = ns.Name, name
+		return b
+	}
+
+	repoOnly := base("repo-only")
+	repoOnly.Spec.Repository = "https://git.example.com/team/app.git"
+	g.Expect(kube.Create(ctx, repoOnly)).NotTo(Succeed())
+
+	branchOnly := base("branch-only")
+	branchOnly.Spec.TargetBranch = "main"
+	g.Expect(kube.Create(ctx, branchOnly)).NotTo(Succeed())
+
+	credsOnly := base("creds-only")
+	credsOnly.Spec.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "git-creds"}
+	g.Expect(kube.Create(ctx, credsOnly)).NotTo(Succeed())
+
+	nonGit := base("non-git")
+	createWorkflowTestObject(t, g, kube, nonGit)
+	nonGit.Spec.Repository = "https://git.example.com/team/app.git"
+	nonGit.Spec.TargetBranch = "main"
+	g.Expect(kube.Update(ctx, nonGit)).NotTo(Succeed())
+}
+
 func getBacklogSample(t *testing.T) *v1.WorkflowBacklog {
 	t.Helper()
 	g := NewWithT(t)

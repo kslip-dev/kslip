@@ -18,7 +18,7 @@
 | [PathLease](concepts/pathlease.md) | A claim on repository paths: patterns, conflicts, modes and the life of a lease. |
 | [Change](concepts/change.md) | How planner and builder seats take a request through to Git commits. |
 | [WorkflowRun](concepts/workflowrun.md) | How to sequence agent groups, validate handoffs, and land a tested Git commit. |
-| [WorkflowBacklog](concepts/workflowbacklog.md) | How to reuse recipes and publish a queue of independently verified changes. |
+| [WorkflowBacklog](concepts/workflowbacklog.md) | How to reuse recipes and run an ordered queue of workflows, with optional Git checkpointing. |
 
 ## Architecture
 
