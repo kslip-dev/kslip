@@ -132,8 +132,12 @@ func (graph *runSpec) validateSteps(
 	}
 	for _, step := range steps {
 		if land := step.Land; land != nil && land.Verification != "" {
-			if _, ok := ancestors[step.Name][land.Verification]; !ok || steps[graph.steps[land.Verification]].Verify == nil {
+			if _, ok := ancestors[step.Name][land.Verification]; !ok {
 				return fmt.Errorf("step %q: verification must name a verify dependency", step.Name)
+			}
+			verifyStep := steps[graph.steps[land.Verification]].Verify
+			if verifyStep == nil || verifyStep.CandidateBranch == nil || verifyStep.Commit == nil {
+				return fmt.Errorf("step %q: verification must name a candidate verify dependency", step.Name)
 			}
 		}
 		for _, reference := range fieldReferences(step) {
@@ -192,7 +196,12 @@ func fieldReferences(step v1.WorkflowStep) []v1.WorkflowFieldRef {
 		refs = append(refs, ref)
 	}
 	if step.Verify != nil {
-		refs = append(refs, step.Verify.CandidateBranch, step.Verify.Commit)
+		if step.Verify.CandidateBranch != nil {
+			refs = append(refs, *step.Verify.CandidateBranch)
+		}
+		if step.Verify.Commit != nil {
+			refs = append(refs, *step.Verify.Commit)
+		}
 	}
 	if land := step.Land; land != nil {
 		refs = append(refs, land.CandidateBranch, land.Commit)
@@ -216,11 +225,14 @@ func validateStep(step v1.WorkflowStep, snapshots map[string]string, lease *v1.W
 		return stepContract{}, errors.New("exactly one of agent, verify or land is required")
 	}
 	if step.Agent == nil {
-		if step.Output != nil || step.SuccessWhen != "" || len(step.InputsFrom) != 0 {
-			return stepContract{}, errors.New("output, successWhen and inputsFrom apply to agent steps")
+		if step.Output != nil || step.SuccessWhen != "" {
+			return stepContract{}, errors.New("output and successWhen apply to agent steps")
 		}
 		if step.Verify != nil {
-			return stepContract{}, validateVerifySpec(step.Verify, lease)
+			return stepContract{}, validateVerifySpec(step.Verify, step.InputsFrom, lease)
+		}
+		if len(step.InputsFrom) != 0 {
+			return stepContract{}, errors.New("inputsFrom applies to agent and verify steps")
 		}
 		land, err := landingWithLease(step.Land, lease)
 		if err != nil {

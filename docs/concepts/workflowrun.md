@@ -134,13 +134,26 @@ require a specific starting target. Use `mode: Exclusive` to hold back an
 overlapping run, or `mode: Ordered` to allow work to overlap and wait for
 preceding leases before publication. Ordered is the default.
 
-A `verify` step needs a repository lease and selects a candidate branch and
-commit from an agent dependency. It runs an operator-registered verifier
-image as a Kubernetes Job. The Job tests the exact candidate on the recorded
-base. Status records each Job attempt and its outcome. Use
-`infrastructureRetries` to retry runner errors against the same candidate.
-Each Job has its own `timeoutSeconds`, which defaults to 600 and is capped
-by the run deadline.
+A `verify` step runs an operator-registered verifier image as a Kubernetes Job.
+Status records each Job attempt, its outcome (`Passed`, `Rejected`, or
+`InfrastructureError`), and any bounded `/dev/termination-log` diagnostic on
+exit code `1`. Use `infrastructureRetries` to retry runner errors. Each Job has
+its own `timeoutSeconds`, which defaults to 600 and is capped by the run
+deadline.
+
+- **Candidate verification (Git):** Set `candidateBranch` and `commit` alongside
+  `spec.repositoryLease`. The Job receives `SLIPWAY_REPOSITORY`,
+  `SLIPWAY_TARGET_BRANCH`, `SLIPWAY_BASE_COMMIT`, `SLIPWAY_CANDIDATE_BRANCH`,
+  and `SLIPWAY_CANDIDATE_COMMIT` and tests the exact candidate on the recorded
+  base.
+- **General verification (non-Git):** Omit `candidateBranch` and `commit` to run
+  an independent Job without a repository lease (for example, an SLO probe,
+  rollout check, or bug reproducer, as in the
+  [rollout check sample](../../config/samples/workflowrun-rollout-check.yaml)).
+  Supply static `verify.params` and upstream `inputsFrom` fields. Slipway passes
+  `SLIPWAY_RUN_NAME`, `SLIPWAY_RUN_UID`, `SLIPWAY_STEP_NAME`, a compact JSON
+  object in `SLIPWAY_INPUTS`, `SLIPWAY_PARAM_<NAME>` for each static parameter,
+  and `SLIPWAY_INPUT_<NAME>` for each scalar dependency input.
 
 A `land` step in a run with a repository lease uses the run-wide write
 paths. Omit the landing step's separate read and write fields in that case.

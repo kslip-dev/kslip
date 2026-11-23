@@ -1,0 +1,50 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowRun
+metadata:
+  name: checkout-rollout-check
+spec:
+  agentSet: sre-rollout
+  timeout: 20m
+  steps:
+    - name: collect
+      agent:
+        group: observer
+        instructions: |
+          Inspect the checkout canary rollout and return JSON with endpoint,
+          revision, and summary.
+      output:
+        schema:
+          type: object
+          properties:
+            endpoint: {type: string, minLength: 1}
+            revision: {type: string, minLength: 1}
+            summary: {type: string, minLength: 1}
+          required: [endpoint, revision, summary]
+    - name: probe
+      dependsOn: [collect]
+      inputsFrom:
+        endpoint: {step: collect, field: endpoint}
+        revision: {step: collect, field: revision}
+      verify:
+        verifier: slo-probe
+        params:
+          service: checkout
+          ring: canary
+        infrastructureRetries: 1
+    - name: evaluate
+      dependsOn: [probe]
+      inputsFrom:
+        summary: {step: collect, field: summary}
+      agent:
+        group: evaluator
+        instructions: |
+          Confirm rollout health after the independent SLO probe passed and
+          return JSON with approved and summary.
+      output:
+        schema:
+          type: object
+          properties:
+            approved: {type: boolean}
+            summary: {type: string, minLength: 1}
+          required: [approved, summary]
+      successWhen: "output.approved == true"

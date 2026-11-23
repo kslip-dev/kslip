@@ -260,6 +260,92 @@ func TestResolvePlannerPathsAndLandingSelectors(t *testing.T) {
 	}
 }
 
+func TestValidateGenericVerifyStep(t *testing.T) {
+	base := func() v1.WorkflowRunSpec {
+		return v1.WorkflowRunSpec{
+			AgentSet: "sre",
+			Steps: []v1.WorkflowStep{
+				{Name: "collect", Agent: &v1.WorkflowAgentStep{Group: "observer", Instructions: "Collect"}},
+				{
+					Name:       "probe",
+					DependsOn:  []string{"collect"},
+					InputsFrom: map[string]v1.WorkflowFieldRef{"endpoint": fieldReference("collect", "endpoint")},
+					Verify: &v1.WorkflowVerifyStep{
+						Verifier: "slo-probe",
+						Params:   map[string]string{"service": "checkout"},
+					},
+				},
+			},
+		}
+	}
+
+	graph, err := validateSpec(base(), nil)
+	if err != nil {
+		t.Fatalf("valid non-git verify rejected: %v", err)
+	}
+	if !graph.contracts["collect"].needsObject {
+		t.Fatalf("collect should require JSON object output for verify inputsFrom")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*v1.WorkflowRunSpec)
+		want   string
+	}{
+		{
+			"branch without commit",
+			func(s *v1.WorkflowRunSpec) { s.Steps[1].Verify.CandidateBranch = new(fieldReference("collect", "b")) },
+			"set together",
+		},
+		{
+			"candidate verify without repositoryLease",
+			func(s *v1.WorkflowRunSpec) {
+				s.Steps[1].Verify.CandidateBranch = new(fieldReference("collect", "b"))
+				s.Steps[1].Verify.Commit = new(fieldReference("collect", "c"))
+			},
+			"repositoryLease",
+		},
+		{
+			"duplicate key in params and inputsFrom",
+			func(s *v1.WorkflowRunSpec) { s.Steps[1].Verify.Params["endpoint"] = "https://dup" },
+			"both params and inputsFrom",
+		},
+		{
+			"invalid param key",
+			func(s *v1.WorkflowRunSpec) { s.Steps[1].Verify.Params["bad-key"] = "x" },
+			"verify param name",
+		},
+		{
+			"land referencing non-candidate verify",
+			func(s *v1.WorkflowRunSpec) {
+				s.RepositoryLease = &v1.WorkflowRepositoryLease{
+					Repository: "https://github.com/acme/app.git", TargetBranch: "main", Writes: []v1.PathPattern{"**"},
+				}
+				s.Steps = append(s.Steps, v1.WorkflowStep{
+					Name:      "land",
+					DependsOn: []string{"probe"},
+					Land: &v1.WorkflowLandStep{
+						Verification:    "probe",
+						Repository:      "https://github.com/acme/app.git",
+						TargetBranch:    "main",
+						CandidateBranch: fieldReference("collect", "b"),
+						Commit:          fieldReference("collect", "c"),
+					},
+				})
+			},
+			"candidate verify dependency",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := base()
+			tc.mutate(&spec)
+			if _, err := validateSpec(spec, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validateSpec() error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func fieldReference(step, field string) v1.WorkflowFieldRef {
 	return v1.WorkflowFieldRef{Step: step, Field: field}
 }

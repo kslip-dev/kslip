@@ -408,12 +408,11 @@ spec:
                       maxLength: 4096
                       type: string
                     verify:
-                      description: Verify runs an operator-configured Job against
-                        the selected candidate.
+                      description: Verify runs an operator-configured Job.
                       properties:
                         candidateBranch:
                           description: CandidateBranch selects the branch reported
-                            by a dependency.
+                            by a dependency for Git verification.
                           properties:
                             field:
                               description: Field is the exact JSON object key.
@@ -431,7 +430,7 @@ spec:
                           type: object
                         commit:
                           description: Commit selects the exact candidate SHA reported
-                            by a dependency.
+                            by a dependency for Git verification.
                           properties:
                             field:
                               description: Field is the exact JSON object key.
@@ -454,6 +453,13 @@ spec:
                           maximum: 3
                           minimum: 0
                           type: integer
+                        params:
+                          additionalProperties:
+                            type: string
+                          description: Params supplies static string parameters to
+                            the verifier Job alongside step.inputsFrom.
+                          maxProperties: 32
+                          type: object
                         timeoutSeconds:
                           description: TimeoutSeconds bounds one Job attempt. Zero
                             uses 600 seconds.
@@ -467,10 +473,11 @@ spec:
                           maxLength: 63
                           type: string
                       required:
-                      - candidateBranch
-                      - commit
                       - verifier
                       type: object
+                      x-kubernetes-validations:
+                      - message: set candidateBranch with commit
+                        rule: has(self.candidateBranch)==has(self.commit)
                   required:
                   - name
                   type: object
@@ -734,9 +741,6 @@ spec:
                           type: string
                       required:
                       - attempts
-                      - baseCommit
-                      - candidateBranch
-                      - candidateCommit
                       - image
                       type: object
                   required:

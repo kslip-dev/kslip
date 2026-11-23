@@ -77,15 +77,25 @@ type WorkflowRepositoryLease struct {
 	Writes []PathPattern `json:"writes"`
 }
 
-// WorkflowVerifyStep runs an independent Job against one candidate.
+// WorkflowVerifyStep runs an independent operator-registered Job.
+// When candidateBranch and commit are set, the Job verifies a Git candidate
+// against the run's repositoryLease. When omitted, the Job verifies params and
+// step.inputsFrom without requiring a repositoryLease.
+// +kubebuilder:validation:XValidation:rule="has(self.candidateBranch)==has(self.commit)",message="set candidateBranch with commit"
 type WorkflowVerifyStep struct {
 	// Verifier names an image registered by the controller operator.
 	// +kubebuilder:validation:MaxLength=63
 	Verifier string `json:"verifier"`
-	// CandidateBranch selects the branch reported by a dependency.
-	CandidateBranch WorkflowFieldRef `json:"candidateBranch"`
-	// Commit selects the exact candidate SHA reported by a dependency.
-	Commit WorkflowFieldRef `json:"commit"`
+	// CandidateBranch selects the branch reported by a dependency for Git verification.
+	// +optional
+	CandidateBranch *WorkflowFieldRef `json:"candidateBranch,omitempty"`
+	// Commit selects the exact candidate SHA reported by a dependency for Git verification.
+	// +optional
+	Commit *WorkflowFieldRef `json:"commit,omitempty"`
+	// Params supplies static string parameters to the verifier Job alongside step.inputsFrom.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=32
+	Params map[string]string `json:"params,omitempty"`
 	// InfrastructureRetries is the number of Job retries for infrastructure errors.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
@@ -190,7 +200,7 @@ type WorkflowStep struct {
 	// Land fast-forwards a Git branch.
 	// +optional
 	Land *WorkflowLandStep `json:"land,omitempty"`
-	// Verify runs an operator-configured Job against the selected candidate.
+	// Verify runs an operator-configured Job.
 	// +optional
 	Verify *WorkflowVerifyStep `json:"verify,omitempty"`
 	// Output validates the agent result.
@@ -282,11 +292,14 @@ type WorkflowPushIntent struct {
 	ReadAfter metav1.MicroTime `json:"readAfter"`
 }
 
-// WorkflowVerification records the candidate, base and Job attempts.
+// WorkflowVerification records the verifier image, optional Git candidate, and Job attempts.
 type WorkflowVerification struct {
-	BaseCommit      string `json:"baseCommit"`
-	CandidateBranch string `json:"candidateBranch"`
-	CandidateCommit string `json:"candidateCommit"`
+	// +optional
+	BaseCommit string `json:"baseCommit,omitempty"`
+	// +optional
+	CandidateBranch string `json:"candidateBranch,omitempty"`
+	// +optional
+	CandidateCommit string `json:"candidateCommit,omitempty"`
 	Image           string `json:"image"`
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=4

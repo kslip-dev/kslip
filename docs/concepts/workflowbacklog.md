@@ -57,17 +57,18 @@ declares these fields.
 | `inputs` | Optional list of required input names. The item supplies exactly these strings. |
 | `timeout` | The child WorkflowRun timeout. |
 | `mode`, `reads`, `writes` | Repository-backed backlogs only. The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
-| `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes end with a verified `land` step; general-purpose recipes use `agent` steps. |
+| `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes end with a verified `land` step; general-purpose recipes use `agent` steps and non-Git `verify` Jobs. |
 
 A step's optional `recipePath` has up to four slash-separated components
 ending in the step name. It groups the execution record without changing
-dependency order. Agent steps receive inputs as a JSON object. Output
+dependency order. Agent steps receive inputs as a JSON object, and `verify.params`
+values substitute `${parameterName}` from the item's declared inputs. Output
 schemas are inline, so the contract stays fixed across attempts. When the
 backlog configures `repository` and `targetBranch`, it supplies the repository,
 target branch, and optional `gitCredentialsSecretRef` to the lease and landing,
 and the landing must depend on all other steps, including its named verifier.
 When `repository` and `targetBranch` are omitted, recipes omit `mode`, `reads`,
-`writes`, `verify`, and `land`.
+`writes`, `land`, and Git candidate fields on `verify`.
 
 ## Recover and stop work
 

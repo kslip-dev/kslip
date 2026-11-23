@@ -18,10 +18,13 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,9 +45,15 @@ const (
 	verificationRejected            = "Rejected"
 	verificationInfrastructureError = "InfrastructureError"
 	verifierContainer               = "verify"
+	maxVerifyParams                 = 32
+	maxVerifyParamValueBytes        = 1024
+	maxVerifyInputBytes             = 16 << 10
 )
 
-var immutableImage = regexp.MustCompile(`^[^@[:space:]]+@sha256:[a-f0-9]{64}$`)
+var (
+	immutableImage  = regexp.MustCompile(`^[^@[:space:]]+@sha256:[a-f0-9]{64}$`)
+	verifyParamName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,62}$`)
+)
 
 // ValidateVerifiers checks the controller operator's registry of trusted verifier images.
 func ValidateVerifiers(images map[string]string) error {
@@ -59,9 +68,16 @@ func ValidateVerifiers(images map[string]string) error {
 	return nil
 }
 
-func validateVerifySpec(step *v1.WorkflowVerifyStep, lease *v1.WorkflowRepositoryLease) error {
-	if lease == nil {
-		return errors.New("verify requires a repositoryLease")
+func validateVerifySpec(
+	step *v1.WorkflowVerifyStep, inputsFrom map[string]v1.WorkflowFieldRef, lease *v1.WorkflowRepositoryLease,
+) error {
+	hasBranch := step.CandidateBranch != nil
+	hasCommit := step.Commit != nil
+	if hasBranch != hasCommit {
+		return errors.New("candidateBranch and commit must be set together")
+	}
+	if hasBranch && lease == nil {
+		return errors.New("candidate verification requires a repositoryLease")
 	}
 	if len(validation.IsDNS1123Label(step.Verifier)) != 0 {
 		return errors.New("verifier must be a DNS label")
@@ -72,15 +88,35 @@ func validateVerifySpec(step *v1.WorkflowVerifyStep, lease *v1.WorkflowRepositor
 	if step.TimeoutSeconds < 0 || step.TimeoutSeconds > 3600 {
 		return errors.New("verification timeoutSeconds must be between zero and 3600")
 	}
+	if len(step.Params) > maxVerifyParams {
+		return fmt.Errorf("verify params cannot exceed %d entries", maxVerifyParams)
+	}
+	for name, value := range step.Params {
+		if !verifyParamName.MatchString(name) {
+			return fmt.Errorf("verify param name %q must start with a letter and use letters, digits, or underscores", name)
+		}
+		if len(value) > maxVerifyParamValueBytes {
+			return fmt.Errorf("verify param %q exceeds %d bytes", name, maxVerifyParamValueBytes)
+		}
+		if _, dup := inputsFrom[name]; dup {
+			return fmt.Errorf("verify input %q cannot appear in both params and inputsFrom", name)
+		}
+	}
+	for alias := range inputsFrom {
+		if alias == "" || len(alias) > 128 {
+			return errors.New("input names must contain between 1 and 128 bytes")
+		}
+	}
 	return nil
 }
 
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
-func (s runState) advanceVerification(ctx context.Context, spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus) (bool, error) {
+func (s runState) advanceVerification(ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
+	spec := stepSpec.Verify
 	if step.Verification == nil {
-		return s.prepareVerification(spec, step), nil
+		return s.prepareVerification(stepSpec, step), nil
 	}
 	evidence := step.Verification
 	attempt := &evidence.Attempts[len(evidence.Attempts)-1]
@@ -89,7 +125,7 @@ func (s runState) advanceVerification(ctx context.Context, spec *v1.WorkflowVeri
 	err := s.reader().Get(ctx, key, job)
 	switch {
 	case apierrors.IsNotFound(err) && attempt.UID == "":
-		return s.startVerification(ctx, step, key, attempt, spec.TimeoutSeconds)
+		return s.startVerification(ctx, stepSpec, step, key, attempt)
 	case apierrors.IsNotFound(err):
 		return s.finishVerification(spec, step, verificationInfrastructureError)
 	case err != nil:
@@ -113,24 +149,55 @@ func (s runState) advanceVerification(ctx context.Context, spec *v1.WorkflowVeri
 	}
 }
 
-func (s runState) prepareVerification(spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus) bool {
+func (s runState) prepareVerification(stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) bool {
+	spec := stepSpec.Verify
 	image, ok := s.Verifiers[spec.Verifier]
 	if !ok {
 		return s.fail(step, "VerifierUnavailable", fmt.Errorf("verifier %q is not registered", spec.Verifier))
 	}
-	branch, err := resolveString(spec.CandidateBranch, s.stored.Steps)
-	if err != nil || change.ValidateBranch(branch) != nil || branch == s.run.Spec.RepositoryLease.TargetBranch {
-		return s.fail(step, "InvalidInputs", errors.New("verifier requires a valid candidate branch distinct from the target"))
+	evidence := &v1.WorkflowVerification{Image: image}
+	if spec.CandidateBranch != nil {
+		branch, err := resolveString(*spec.CandidateBranch, s.stored.Steps)
+		if err != nil || change.ValidateBranch(branch) != nil || branch == s.run.Spec.RepositoryLease.TargetBranch {
+			return s.fail(step, "InvalidInputs", errors.New("verifier requires a valid candidate branch distinct from the target"))
+		}
+		commit, err := resolveString(*spec.Commit, s.stored.Steps)
+		if err != nil || !change.ValidCommit(commit) {
+			return s.fail(step, "InvalidInputs", errors.New("verifier requires a full candidate SHA"))
+		}
+		evidence.BaseCommit = s.run.Status.BaseCommit
+		evidence.CandidateBranch = branch
+		evidence.CandidateCommit = commit
 	}
-	commit, err := resolveString(spec.Commit, s.stored.Steps)
-	if err != nil || !change.ValidCommit(commit) {
-		return s.fail(step, "InvalidInputs", errors.New("verifier requires a full candidate SHA"))
+	if _, _, err := resolveVerifyInputs(stepSpec, s.stored.Steps); err != nil {
+		return s.fail(step, "InvalidInputs", err)
 	}
-	step.Verification = &v1.WorkflowVerification{
-		BaseCommit: s.run.Status.BaseCommit, CandidateBranch: branch, CandidateCommit: commit, Image: image,
-	}
+	step.Verification = evidence
 	s.planVerificationAttempt(step)
 	return true
+}
+
+func resolveVerifyInputs(stepSpec v1.WorkflowStep, statuses []v1.WorkflowStepStatus) (map[string]any, []byte, error) {
+	resolved, err := resolveInputs(stepSpec, statuses)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := make(map[string]any, len(stepSpec.Verify.Params)+len(resolved))
+	for k, v := range stepSpec.Verify.Params {
+		merged[k] = v
+	}
+	maps.Copy(merged, resolved)
+	if len(merged) == 0 {
+		return nil, nil, nil
+	}
+	encoded, err := json.Marshal(merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(encoded) > maxVerifyInputBytes {
+		return nil, nil, fmt.Errorf("verifier inputs exceed %d bytes", maxVerifyInputBytes)
+	}
+	return merged, encoded, nil
 }
 
 func (s runState) planVerificationAttempt(step *v1.WorkflowStepStatus) {
@@ -148,7 +215,8 @@ func (s runState) stepIndex(name string) int {
 }
 
 func (s runState) startVerification(
-	ctx context.Context, step *v1.WorkflowStepStatus, key client.ObjectKey, attempt *v1.WorkflowVerificationAttempt, timeout int32,
+	ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus,
+	key client.ObjectKey, attempt *v1.WorkflowVerificationAttempt,
 ) (bool, error) {
 	if err := s.checkActive(ctx); err != nil {
 		return false, err
@@ -157,11 +225,16 @@ func (s runState) startVerification(
 	if deadline < time.Second {
 		return false, errRunStopping
 	}
+	timeout := stepSpec.Verify.TimeoutSeconds
 	if timeout == 0 {
 		timeout = 600
 	}
-	job := s.verifierJob(step.Verification, key, min(int64(deadline/time.Second), int64(timeout)))
-	err := s.Create(ctx, job)
+	inputs, encodedInputs, err := resolveVerifyInputs(stepSpec, s.stored.Steps)
+	if err != nil {
+		return s.fail(step, "InvalidInputs", err), nil
+	}
+	job := s.verifierJob(stepSpec, step.Verification, key, min(int64(deadline/time.Second), int64(timeout)), inputs, encodedInputs)
+	err = s.Create(ctx, job)
 	switch {
 	case apierrors.IsAlreadyExists(err):
 		return true, nil
@@ -175,17 +248,75 @@ func (s runState) startVerification(
 	}
 }
 
-func (s runState) verifierJob(evidence *v1.WorkflowVerification, key client.ObjectKey, seconds int64) *batchv1.Job {
-	lease := s.run.Spec.RepositoryLease
+func escapeJobEnv(value string) string {
+	return strings.ReplaceAll(value, "$", "$$")
+}
+
+func scalarEnvValue(value any) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case bool:
+		return strconv.FormatBool(v), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	case int64:
+		return strconv.FormatInt(v, 10), true
+	case json.Number:
+		return v.String(), true
+	default:
+		return "", false
+	}
+}
+
+func (s runState) verifierJob(
+	stepSpec v1.WorkflowStep, evidence *v1.WorkflowVerification, key client.ObjectKey,
+	seconds int64, inputs map[string]any, encodedInputs []byte,
+) *batchv1.Job {
+	env := []corev1.EnvVar{
+		{Name: "SLIPWAY_RUN_NAME", Value: escapeJobEnv(s.run.Name)},
+		{Name: "SLIPWAY_RUN_UID", Value: string(s.run.UID)},
+		{Name: "SLIPWAY_STEP_NAME", Value: escapeJobEnv(stepSpec.Name)},
+	}
+	if evidence.CandidateCommit != "" {
+		lease := s.run.Spec.RepositoryLease
+		env = append(env,
+			corev1.EnvVar{Name: "SLIPWAY_REPOSITORY", Value: escapeJobEnv(lease.Repository)},
+			corev1.EnvVar{Name: "SLIPWAY_TARGET_BRANCH", Value: escapeJobEnv(lease.TargetBranch)},
+			corev1.EnvVar{Name: "SLIPWAY_BASE_COMMIT", Value: evidence.BaseCommit},
+			corev1.EnvVar{Name: "SLIPWAY_CANDIDATE_BRANCH", Value: escapeJobEnv(evidence.CandidateBranch)},
+			corev1.EnvVar{Name: "SLIPWAY_CANDIDATE_COMMIT", Value: evidence.CandidateCommit},
+		)
+	}
+	if len(encodedInputs) > 0 {
+		env = append(env, corev1.EnvVar{Name: "SLIPWAY_INPUTS", Value: escapeJobEnv(string(encodedInputs))})
+	}
+	if params := stepSpec.Verify.Params; len(params) > 0 {
+		keys := slices.Sorted(maps.Keys(params))
+		for _, k := range keys {
+			env = append(env, corev1.EnvVar{
+				Name:  "SLIPWAY_PARAM_" + strings.ToUpper(k),
+				Value: escapeJobEnv(params[k]),
+			})
+		}
+	}
+	if len(stepSpec.InputsFrom) > 0 {
+		keys := slices.Sorted(maps.Keys(stepSpec.InputsFrom))
+		for _, k := range keys {
+			if !verifyParamName.MatchString(k) {
+				continue
+			}
+			if str, ok := scalarEnvValue(inputs[k]); ok {
+				env = append(env, corev1.EnvVar{
+					Name:  "SLIPWAY_INPUT_" + strings.ToUpper(k),
+					Value: escapeJobEnv(str),
+				})
+			}
+		}
+	}
 	container := corev1.Container{
 		Name: verifierContainer, Image: evidence.Image,
-		Env: []corev1.EnvVar{
-			{Name: "SLIPWAY_REPOSITORY", Value: lease.Repository},
-			{Name: "SLIPWAY_TARGET_BRANCH", Value: strings.ReplaceAll(lease.TargetBranch, "$", "$$")},
-			{Name: "SLIPWAY_BASE_COMMIT", Value: evidence.BaseCommit},
-			{Name: "SLIPWAY_CANDIDATE_BRANCH", Value: strings.ReplaceAll(evidence.CandidateBranch, "$", "$$")},
-			{Name: "SLIPWAY_CANDIDATE_COMMIT", Value: evidence.CandidateCommit},
-		},
+		Env: env,
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false),
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -247,7 +378,10 @@ func (s runState) finishVerification(spec *v1.WorkflowVerifyStep, step *v1.Workf
 		return true, nil
 	case verificationRejected:
 		attempt := attempts[len(attempts)-1]
-		detail := fmt.Sprintf("verifier Job %s rejected the candidate", attempt.Job)
+		detail := fmt.Sprintf("verifier Job %s rejected the inputs", attempt.Job)
+		if step.Verification.CandidateCommit != "" {
+			detail = fmt.Sprintf("verifier Job %s rejected the candidate", attempt.Job)
+		}
 		if attempt.Diagnostic != "" {
 			detail += ": " + attempt.Diagnostic
 		}
