@@ -58,7 +58,8 @@ After a controller restart it reads the same WorkflowRun by name and UID.
 A verifier infrastructure error retries the same candidate within the verifier
 step's budget. A rejected candidate can get a new build attempt if the item
 has `repairAttempts` remaining. The new attempt receives the prior candidate
-SHA and verifier diagnostic.
+SHA, the latest verifier diagnostic, and the cumulative `priorAttempts` history
+of earlier rejected attempts so repairs preserve earlier fixes.
 
 A backlog reports `Paused` when the current item needs an operator. It
 retains completed items and its last confirmed publication. Resolve the

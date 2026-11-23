@@ -1,0 +1,132 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package backlog
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+)
+
+func TestRenderRecipeIncludesCumulativePriorAttemptsAndCredentials(t *testing.T) {
+	rec := recipe{
+		Inputs:  []string{"pkg"},
+		Timeout: "30m",
+		Mode:    v1.PathLeaseExclusive,
+		Writes:  []v1.PathPattern{"internal/${pkg}/**"},
+		Steps: []v1.WorkflowStep{
+			{
+				Name: "build",
+				Agent: &v1.WorkflowAgentStep{
+					Group:        "backend",
+					Instructions: "Implement the feature.",
+				},
+				Output: &v1.WorkflowStepOutput{
+					Schema: &apiextensionsv1.JSON{Raw: []byte(`{"type":"object"}`)},
+				},
+			},
+			{
+				Name:      "verify",
+				DependsOn: []string{"build"},
+				Verify: &v1.WorkflowVerifyStep{
+					Verifier:        "ledgerline",
+					CandidateBranch: v1.WorkflowFieldRef{Step: "build", Field: "candidateBranch"},
+					Commit:          v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+				},
+			},
+			{
+				Name:      "land",
+				DependsOn: []string{"verify"},
+				Land: &v1.WorkflowLandStep{
+					Verification:    "verify",
+					CandidateBranch: v1.WorkflowFieldRef{Step: "build", Field: "candidateBranch"},
+					Commit:          v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+				},
+			},
+		},
+	}
+
+	backlog := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:                "team",
+			Repository:              "https://git.example.com/team/ledgerline.git",
+			GitCredentialsSecretRef: &v1.GitCredentialsReference{Name: "repo-creds", Key: "auth"},
+			TargetBranch:            "main",
+		},
+	}
+	item := v1.WorkflowBacklogItem{
+		Name:   "tiered-pricing",
+		Inputs: map[string]v1.WorkflowRecipeInput{"pkg": "rating"},
+	}
+
+	// Initial attempt omits prior repair context and propagates credentials.
+	initial, err := renderRecipe(rec, backlog, item, nil)
+	if err != nil {
+		t.Fatalf("render initial: %v", err)
+	}
+	if initial.RepositoryLease.GitCredentialsSecretRef == nil || initial.RepositoryLease.GitCredentialsSecretRef.Name != "repo-creds" {
+		t.Fatalf("gitCredentialsSecretRef = %+v, want repo-creds", initial.RepositoryLease.GitCredentialsSecretRef)
+	}
+	ctx0 := parseInstructionContext(t, initial.Steps[0].Agent.Instructions)
+	if ctx0.PriorCandidate != "" || ctx0.PriorDiagnostic != "" || len(ctx0.PriorAttempts) != 0 {
+		t.Fatalf("unexpected prior context on initial attempt: %+v", ctx0)
+	}
+
+	// Second repair carries both attempt 1 and attempt 2 diagnostics cumulatively.
+	prior := []v1.WorkflowBacklogAttempt{
+		{CandidateCommit: strings.Repeat("a", 40), Message: "trial exclusion mismatch: got 23000, want 25000"},
+		{CandidateCommit: strings.Repeat("b", 40), Message: "floor rounding mismatch: got 85, want 84"},
+	}
+	repair2, err := renderRecipe(rec, backlog, item, prior)
+	if err != nil {
+		t.Fatalf("render repair 2: %v", err)
+	}
+	ctx2 := parseInstructionContext(t, repair2.Steps[0].Agent.Instructions)
+	if ctx2.PriorCandidate != strings.Repeat("b", 40) {
+		t.Fatalf("priorCandidate = %q, want attempt 2 SHA", ctx2.PriorCandidate)
+	}
+	if ctx2.PriorDiagnostic != "floor rounding mismatch: got 85, want 84" {
+		t.Fatalf("priorDiagnostic = %q, want attempt 2 diagnostic", ctx2.PriorDiagnostic)
+	}
+	if len(ctx2.PriorAttempts) != 2 {
+		t.Fatalf("priorAttempts len = %d, want 2: %+v", len(ctx2.PriorAttempts), ctx2.PriorAttempts)
+	}
+	if ctx2.PriorAttempts[0].Attempt != 1 || !strings.Contains(ctx2.PriorAttempts[0].Diagnostic, "trial exclusion") {
+		t.Fatalf("attempt 1 history lost: %+v", ctx2.PriorAttempts[0])
+	}
+	if ctx2.PriorAttempts[1].Attempt != 2 || !strings.Contains(ctx2.PriorAttempts[1].Diagnostic, "floor rounding") {
+		t.Fatalf("attempt 2 history mismatch: %+v", ctx2.PriorAttempts[1])
+	}
+}
+
+func parseInstructionContext(t *testing.T, instructions string) instructionContext {
+	t.Helper()
+	const marker = "Recipe inputs (JSON):\n"
+	_, payload, ok := strings.Cut(instructions, marker)
+	if !ok {
+		t.Fatalf("missing recipe inputs marker in %q", instructions)
+	}
+	var out instructionContext
+	if err := json.Unmarshal([]byte(payload), &out); err != nil {
+		t.Fatalf("decode instruction context: %v", err)
+	}
+	return out
+}
