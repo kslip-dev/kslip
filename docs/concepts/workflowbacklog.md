@@ -5,9 +5,11 @@ item renders an immutable recipe into an ordinary [WorkflowRun](workflowrun.md).
 The backlog records the recipe digest and every attempted run.
 
 A backlog can run general-purpose agent workflows (such as rollout validation,
-incident checks, or audits) without a Git repository. When a backlog also sets
-`repository` and `targetBranch`, it supplies a run-wide Git lease to each child
-run and advances a confirmed Git checkpoint from the last published commit.
+incident checks, or audits) without a Git repository, optionally setting
+`spec.scope` to coordinate overlapping blast radii through hierarchical
+[PathLease](pathlease.md) scopes. When a backlog sets `repository` and
+`targetBranch` instead, it supplies a run-wide Git lease to each child run and
+advances a confirmed Git checkpoint from the last published commit.
 
 ## Run a general-purpose backlog
 
@@ -56,7 +58,7 @@ declares these fields.
 | --- | --- |
 | `inputs` | Optional list of required input names. The item supplies exactly these strings. |
 | `timeout` | The child WorkflowRun timeout. |
-| `mode`, `reads`, `writes` | Repository-backed backlogs only. The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
+| `mode`, `reads`, `writes` | Repository-backed or scoped backlogs. The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
 | `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes end with a verified `land` step; general-purpose recipes use `agent` steps and non-Git `verify` Jobs. |
 
 A step's optional `recipePath` has up to four slash-separated components
@@ -67,8 +69,10 @@ schemas are inline, so the contract stays fixed across attempts. When the
 backlog configures `repository` and `targetBranch`, it supplies the repository,
 target branch, and optional `gitCredentialsSecretRef` to the lease and landing,
 and the landing must depend on all other steps, including its named verifier.
-When `repository` and `targetBranch` are omitted, recipes omit `mode`, `reads`,
-`writes`, `land`, and Git candidate fields on `verify`.
+When `spec.scope` is set, recipes that declare `writes` receive a non-Git
+`spec.lease` under that scope. When neither `repository` nor `scope` is set,
+recipes omit `mode`, `reads`, `writes`, `land`, and Git candidate fields on
+`verify`.
 
 ## Recover and stop work
 

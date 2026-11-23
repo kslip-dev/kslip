@@ -5,6 +5,11 @@ metadata:
 spec:
   agentSet: sre-rollout
   timeout: 20m
+  lease:
+    scope: prod/payments
+    mode: Exclusive
+    reads: [config/global/**]
+    writes: [rings/canary/services/checkout]
   steps:
     - name: collect
       agent:

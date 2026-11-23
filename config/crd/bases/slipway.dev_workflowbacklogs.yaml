@@ -150,6 +150,17 @@ spec:
                 x-kubernetes-validations:
                 - message: repository is immutable
                   rule: self == oldSelf
+              scope:
+                description: |-
+                  Scope identifies an optional non-Git resource domain shared by the
+                  backlog's recipes for hierarchical PathLease coordination.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$
+                type: string
+                x-kubernetes-validations:
+                - message: scope is immutable
+                  rule: self == oldSelf
               targetBranch:
                 description: TargetBranch names the Git branch advanced by repository-backed
                   recipes.
@@ -179,8 +190,12 @@ spec:
               rule: '!oldSelf.cancel || self.cancel'
             - message: set repository with targetBranch
               rule: has(self.repository)==has(self.targetBranch)
+            - message: set at most one of scope and repository
+              rule: '!(has(self.scope)&&has(self.repository))'
             - message: credentials need repo
               rule: '!has(self.gitCredentialsSecretRef)||has(self.repository)'
+            - message: scope is immutable
+              rule: has(self.scope)==has(oldSelf.scope)
             - message: repository is immutable
               rule: has(self.repository)==has(oldSelf.repository)
             - message: targetBranch is immutable

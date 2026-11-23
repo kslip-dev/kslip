@@ -264,6 +264,15 @@ func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
 			return s.wait(), nil
 		}
 	}
+	if s.run.Spec.Lease != nil {
+		ready, err := s.reserveScope(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !ready {
+			return s.wait(), nil
+		}
+	}
 	return s.advanceSteps(ctx, plan)
 }
 
@@ -309,7 +318,7 @@ func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result,
 	case !pending:
 		s.run.Status.Phase = v1.WorkflowRunSucceeded
 		s.run.Status.Reason = "Completed"
-		if s.run.Spec.RepositoryLease != nil {
+		if s.run.Spec.RepositoryLease != nil || s.run.Spec.Lease != nil {
 			return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 		}
 		return ctrl.Result{}, nil

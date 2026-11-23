@@ -46,6 +46,31 @@ type WorkflowAgentStep struct {
 	Instructions string `json:"instructions"`
 }
 
+// WorkflowScopeLease reserves hierarchical resource paths under an arbitrary
+// scope before any step starts, without requiring a Git repository.
+type WorkflowScopeLease struct {
+	// Scope identifies the resource domain whose paths are coordinated, as
+	// `<domain>/<name>` (for example, `prod-us-east/payments`).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`
+	Scope string `json:"scope"`
+	// Mode controls whether conflicting leases wait (Exclusive) or proceed in
+	// queue order (Ordered). Defaults to Exclusive.
+	// +optional
+	Mode PathLeaseMode `json:"mode,omitempty"`
+	// Reads lists paths the work depends on without changing them.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Reads []PathPattern `json:"reads,omitempty"`
+	// Writes lists paths the work mutates or locks.
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Writes []PathPattern `json:"writes"`
+}
+
 // WorkflowRepositoryLease reserves repository paths before dispatch.
 type WorkflowRepositoryLease struct {
 	// Repository is an HTTP or HTTPS Git remote without embedded credentials.
@@ -214,9 +239,15 @@ type WorkflowStep struct {
 
 // WorkflowRunSpec declares the team, graph, and deadline.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancellation cannot be withdrawn"
+// +kubebuilder:validation:XValidation:rule="!(has(self.repositoryLease)&&has(self.lease))",message="set at most one lease"
 // +kubebuilder:validation:XValidation:rule="has(self.repositoryLease) == has(oldSelf.repositoryLease)",message="repositoryLease is fixed"
+// +kubebuilder:validation:XValidation:rule="has(self.lease) == has(oldSelf.lease)",message="lease is fixed"
 // +kubebuilder:validation:XValidation:rule="has(self.finishBy) == has(oldSelf.finishBy)",message="finishBy is fixed"
 type WorkflowRunSpec struct {
+	// Lease claims hierarchical paths under a non-Git scope before any step starts.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="lease is immutable"
+	Lease *WorkflowScopeLease `json:"lease,omitempty"`
 	// RepositoryLease claims paths before any step starts.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repositoryLease is immutable"
@@ -377,6 +408,9 @@ type WorkflowRunStatus struct {
 	// ObservedGeneration is the generation of the WorkflowRun this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// LeaseUID identifies the run-wide scope PathLease after creation.
+	// +optional
+	LeaseUID types.UID `json:"leaseUID,omitempty"`
 	// RepositoryLeaseUID identifies the run-wide lease after creation.
 	// +optional
 	RepositoryLeaseUID types.UID `json:"repositoryLeaseUID,omitempty"`
@@ -427,6 +461,11 @@ type WorkflowRun struct {
 
 	Spec   WorkflowRunSpec   `json:"spec"`
 	Status WorkflowRunStatus `json:"status,omitempty"`
+}
+
+// ScopeLeaseName is the deterministic name of the run-wide scope PathLease.
+func (run *WorkflowRun) ScopeLeaseName() string {
+	return "workflow-" + string(run.UID) + "-lease-scope"
 }
 
 // RepositoryLeaseName is the deterministic name of the run-wide PathLease.

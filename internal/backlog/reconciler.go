@@ -137,11 +137,18 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 func validateBacklog(spec v1.WorkflowBacklogSpec) error {
 	hasRepo := spec.Repository != ""
 	hasBranch := spec.TargetBranch != ""
+	hasScope := spec.Scope != ""
 	if hasRepo != hasBranch {
 		return errors.New("repository and targetBranch must be set together")
 	}
+	if hasScope && hasRepo {
+		return errors.New("set at most one of scope and repository")
+	}
 	if spec.GitCredentialsSecretRef != nil && !hasRepo {
 		return errors.New("gitCredentialsSecretRef requires repository")
+	}
+	if hasScope && (len(spec.Scope) > 253 || !scopeKeyPattern.MatchString(spec.Scope)) {
+		return errors.New("scope must be a domain/path key without a scheme")
 	}
 	if hasRepo {
 		if _, err := change.RepositoryKey(spec.Repository); err != nil {

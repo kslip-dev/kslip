@@ -126,13 +126,21 @@ earlier landing in place.
 
 ## Reserve paths and verify independently
 
-Set `spec.repositoryLease` to claim static read and write paths for the run's
+Use `spec.lease` to coordinate non-Git workflows over arbitrary hierarchical
+resource paths (for example, `scope: prod/payments`,
+`reads: [config/global/**]`, `writes: [rings/canary/services/checkout]`).
+Slipway acquires a [PathLease](pathlease.md) under `spec.lease.scope` before
+dispatching steps, defaults `mode` to `Exclusive` so overlapping mutations
+serialize safely, and releases the lease when the run settles.
+
+Set `spec.repositoryLease` to claim static read and write paths for a Git
 repository and target branch. Slipway waits until the lease is held before
 it dispatches the graph. The controller records the live target SHA under
 that lease and supplies it to each agent. Set `baseCommit` on the lease to
 require a specific starting target. Use `mode: Exclusive` to hold back an
 overlapping run, or `mode: Ordered` to allow work to overlap and wait for
-preceding leases before publication. Ordered is the default.
+preceding leases before publication. Ordered is the default. A run sets at most
+one of `spec.lease` and `spec.repositoryLease`.
 
 A `verify` step runs an operator-registered verifier image as a Kubernetes Job.
 Status records each Job attempt, its outcome (`Passed`, `Rejected`, or
