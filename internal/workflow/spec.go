@@ -86,7 +86,13 @@ func validateSpec(spec v1.WorkflowRunSpec, snapshots map[string]string) (*runSpe
 	if len(spec.Steps) == 0 || len(spec.Steps) > maxSteps {
 		return nil, fmt.Errorf("workflow needs between 1 and %d steps", maxSteps)
 	}
+	if spec.RepositoryLease != nil && spec.Lease != nil {
+		return nil, errors.New("set at most one of repositoryLease and lease")
+	}
 	if err := validateRepositoryLease(spec.RepositoryLease); err != nil {
+		return nil, err
+	}
+	if err := validateScopeLease(spec.Lease); err != nil {
 		return nil, err
 	}
 	graph := &runSpec{timeout: timeout, steps: make(map[string]int, len(spec.Steps)), contracts: make(map[string]stepContract)}

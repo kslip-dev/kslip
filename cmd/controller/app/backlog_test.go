@@ -283,6 +283,18 @@ func TestBacklogSpecValidationRules(t *testing.T) {
 	credsOnly.Spec.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "git-creds"}
 	g.Expect(kube.Create(ctx, credsOnly)).NotTo(Succeed())
 
+	bothScopeAndRepo := base("scope-and-repo")
+	bothScopeAndRepo.Spec.Scope = "prod/payments"
+	bothScopeAndRepo.Spec.Repository = "https://git.example.com/team/app.git"
+	bothScopeAndRepo.Spec.TargetBranch = "main"
+	g.Expect(kube.Create(ctx, bothScopeAndRepo)).NotTo(Succeed())
+
+	scoped := base("scoped")
+	scoped.Spec.Scope = "prod/payments"
+	createWorkflowTestObject(t, g, kube, scoped)
+	scoped.Spec.Scope = "prod/other"
+	g.Expect(kube.Update(ctx, scoped)).NotTo(Succeed())
+
 	nonGit := base("non-git")
 	createWorkflowTestObject(t, g, kube, nonGit)
 	nonGit.Spec.Repository = "https://git.example.com/team/app.git"

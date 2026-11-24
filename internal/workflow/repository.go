@@ -20,11 +20,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 
 	v1 "github.com/tflynn3/slipway/api/v1alpha1"
 	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/gitlimit"
 )
+
+var scopeKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
+
+func validateScopeLease(lease *v1.WorkflowScopeLease) error {
+	if lease == nil {
+		return nil
+	}
+	if len(lease.Scope) == 0 || len(lease.Scope) > 253 || !scopeKeyPattern.MatchString(lease.Scope) {
+		return errors.New("lease scope must be a domain/path key without a scheme")
+	}
+	if lease.Mode != "" && lease.Mode != v1.PathLeaseOrdered && lease.Mode != v1.PathLeaseExclusive {
+		return errors.New("lease mode must be Ordered or Exclusive")
+	}
+	return change.ValidateLeasePaths(lease.Reads, lease.Writes)
+}
 
 func validateRepositoryLease(lease *v1.WorkflowRepositoryLease) error {
 	if lease == nil {
@@ -150,10 +166,59 @@ func (s runState) repositoryError(err error) error {
 	return err
 }
 
+func (s runState) scopeLease() (change.Kubernetes, change.LeaseKey) {
+	name := s.run.ScopeLeaseName()
+	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
+		Namespace: s.run.Namespace, Name: name, Holder: name, UID: s.run.Status.LeaseUID,
+	}
+}
+
+func (s runState) reserveScope(ctx context.Context) (bool, error) {
+	lease := s.run.Spec.Lease
+	kube, key := s.scopeLease()
+	mode := lease.Mode
+	if mode == "" {
+		mode = v1.PathLeaseExclusive
+	}
+	if key.UID == "" {
+		err := kube.AcquireLease(ctx, change.LeaseRequest{
+			Key: key, Repository: lease.Scope, Mode: mode, Reads: lease.Reads, Writes: lease.Writes,
+			Annotations: map[string]string{leaseRunAnnotation: s.run.Name},
+		})
+		if err == nil {
+			s.run.Status.LeaseUID, err = kube.LeaseUID(ctx, key)
+		}
+		return false, s.repositoryError(err)
+	}
+	status, err := kube.RenewLease(ctx, key)
+	if err != nil {
+		return false, s.repositoryError(err)
+	}
+	if !status.Held {
+		s.run.Status.Reason = waitingForLease
+		return false, nil
+	}
+	if s.run.Status.Reason == waitingForLease {
+		s.run.Status.Reason = ""
+	}
+	return true, nil
+}
+
 func (s runState) releaseRepository(ctx context.Context) error {
-	if s.run.Spec.RepositoryLease == nil || s.run.Status.Deadline == nil {
+	if s.run.Status.Deadline == nil {
 		return nil
 	}
-	kube, key := s.repositoryLease()
-	return kube.ReleaseLease(ctx, key)
+	if s.run.Spec.RepositoryLease != nil {
+		kube, key := s.repositoryLease()
+		if err := kube.ReleaseLease(ctx, key); err != nil {
+			return err
+		}
+	}
+	if s.run.Spec.Lease != nil {
+		kube, key := s.scopeLease()
+		if err := kube.ReleaseLease(ctx, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

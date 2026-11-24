@@ -310,3 +310,73 @@ func TestNonGitVerifyStepPassesParamsAndInputsFrom(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowScopeLeaseAcquiresWaitsAndReleasesWithoutGit(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	run := &v1.WorkflowRun{
+		Name: "sre-remediate", Namespace: "sre", UID: "sre-uid", CreationTimestamp: metav1.Now(),
+		Spec: v1.WorkflowRunSpec{
+			AgentSet: "sre",
+			Lease: &v1.WorkflowScopeLease{
+				Scope:  "prod-us-east/payments",
+				Reads:  []v1.PathPattern{"config/global/**"},
+				Writes: []v1.PathPattern{"rings/canary/services/checkout"},
+			},
+			Steps: []v1.WorkflowStep{
+				{Name: "probe", Verify: &v1.WorkflowVerifyStep{Verifier: "slo-probe"}},
+			},
+			FinishBy: new(metav1.NewTime(time.Now().Add(time.Minute))),
+		},
+	}
+	scheme := runtime.NewScheme()
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).
+		WithStatusSubresource(run, &v1.PathLease{}, &batchv1.Job{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, underlying client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+				object.SetUID(types.UID(object.GetName()))
+				return underlying.Create(ctx, object, opts...)
+			},
+		}).Build()
+	key := client.ObjectKeyFromObject(run)
+	reconcile := func(passes int) {
+		for range passes {
+			r := &Reconciler{
+				Client: kube, Verifiers: map[string]string{"slo-probe": testVerifierImagePrefix + strings.Repeat("c", 64)},
+			}
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		g.Expect(kube.Get(ctx, key, run)).To(Succeed())
+	}
+
+	reconcile(4)
+	leaseKey := client.ObjectKey{Namespace: run.Namespace, Name: run.ScopeLeaseName()}
+	lease := &v1.PathLease{}
+	g.Expect(kube.Get(ctx, leaseKey, lease)).To(Succeed())
+	g.Expect(lease.Spec.Repository).To(Equal("prod-us-east/payments"))
+	g.Expect(lease.Spec.Mode).To(Equal(v1.PathLeaseExclusive))
+	g.Expect(lease.Spec.Reads).To(Equal([]v1.PathPattern{"config/global/**"}))
+	g.Expect(lease.Spec.Writes).To(Equal([]v1.PathPattern{"rings/canary/services/checkout"}))
+	g.Expect(run.Status.Reason).To(Equal(waitingForLease))
+	g.Expect(run.Status.Steps[0].Verification).To(BeNil())
+
+	lease.Status = v1.PathLeaseStatus{Phase: v1.PathLeaseHeld, ObservedGeneration: lease.Generation}
+	g.Expect(kube.Status().Update(ctx, lease)).To(Succeed())
+
+	reconcile(3)
+	g.Expect(run.Status.BaseCommit).To(BeEmpty())
+	g.Expect(run.Status.Steps[0].Verification).NotTo(BeNil())
+	job := &batchv1.Job{}
+	jobKey := client.ObjectKey{Namespace: run.Namespace, Name: run.Status.Steps[0].Verification.Attempts[0].Job}
+	g.Expect(kube.Get(ctx, jobKey, job)).To(Succeed())
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	g.Expect(kube.Status().Update(ctx, job)).To(Succeed())
+
+	reconcile(3)
+	g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunSucceeded))
+	g.Expect(apierrors.IsNotFound(kube.Get(ctx, leaseKey, lease))).To(BeTrue())
+}

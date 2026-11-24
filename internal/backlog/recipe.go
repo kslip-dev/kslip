@@ -43,6 +43,7 @@ var (
 	errInvalidRecipe = errors.New("invalid workflow recipe")
 	pathParameter    = regexp.MustCompile(`\$\{([a-zA-Z][a-zA-Z0-9_]*)\}`)
 	inputName        = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,62}$`)
+	scopeKeyPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
 )
 
 type recipe struct {
@@ -87,7 +88,9 @@ func renderRecipe(
 		AgentSet: backlog.Spec.AgentSet, Timeout: r.Timeout, FinishBy: backlog.Status.Deadline.DeepCopy(),
 		Steps: make([]v1.WorkflowStep, len(r.Steps)),
 	}
-	if backlog.Spec.Repository != "" {
+	hasLeaseFields := r.Mode != "" || len(r.Reads) > 0 || len(r.Writes) > 0
+	switch {
+	case backlog.Spec.Repository != "":
 		reads, err := renderPaths(r.Reads, item.Inputs)
 		if err != nil {
 			return v1.WorkflowRunSpec{}, err
@@ -104,10 +107,25 @@ func renderRecipe(
 			Repository: backlog.Spec.Repository, GitCredentialsSecretRef: backlog.Spec.GitCredentialsSecretRef.DeepCopy(),
 			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
 		}
-	} else if r.Mode != "" || len(r.Reads) > 0 || len(r.Writes) > 0 {
-		return v1.WorkflowRunSpec{}, fmt.Errorf("%w: repository lease fields require a backlog repository", errInvalidRecipe)
+	case backlog.Spec.Scope != "" && hasLeaseFields:
+		reads, err := renderPaths(r.Reads, item.Inputs)
+		if err != nil {
+			return v1.WorkflowRunSpec{}, err
+		}
+		writes, err := renderPaths(r.Writes, item.Inputs)
+		if err != nil {
+			return v1.WorkflowRunSpec{}, err
+		}
+		if len(writes) == 0 {
+			return v1.WorkflowRunSpec{}, fmt.Errorf("%w: scoped lease recipes require at least one write path", errInvalidRecipe)
+		}
+		spec.Lease = &v1.WorkflowScopeLease{
+			Scope: backlog.Spec.Scope, Mode: r.Mode, Reads: reads, Writes: writes,
+		}
+	case hasLeaseFields:
+		return v1.WorkflowRunSpec{}, fmt.Errorf("%w: lease fields require a backlog repository or scope", errInvalidRecipe)
 	}
-	if err := renderSteps(r, item, prior, &spec); err != nil {
+	if err := renderSteps(r, backlog.Spec.Scope, item, prior, &spec); err != nil {
 		return v1.WorkflowRunSpec{}, err
 	}
 	return spec, nil
@@ -163,6 +181,7 @@ type priorAttemptContext struct {
 }
 
 type instructionContext struct {
+	Scope           string                            `json:"scope,omitempty"`
 	Repository      string                            `json:"repository,omitempty"`
 	TargetBranch    string                            `json:"targetBranch,omitempty"`
 	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs,omitempty"`
@@ -171,8 +190,10 @@ type instructionContext struct {
 	PriorAttempts   []priorAttemptContext             `json:"priorAttempts,omitempty"`
 }
 
-func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec) error {
-	envelope := instructionContext{Inputs: item.Inputs}
+func renderSteps(
+	r recipe, scope string, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec,
+) error {
+	envelope := instructionContext{Scope: scope, Inputs: item.Inputs}
 	if spec.RepositoryLease != nil {
 		envelope.Repository = spec.RepositoryLease.Repository
 		envelope.TargetBranch = spec.RepositoryLease.TargetBranch

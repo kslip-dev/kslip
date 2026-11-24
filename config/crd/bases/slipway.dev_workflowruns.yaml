@@ -71,6 +71,65 @@ spec:
                 x-kubernetes-validations:
                 - message: finishBy is immutable
                   rule: self == oldSelf
+              lease:
+                description: Lease claims hierarchical paths under a non-Git scope
+                  before any step starts.
+                properties:
+                  mode:
+                    description: |-
+                      Mode controls whether conflicting leases wait (Exclusive) or proceed in
+                      queue order (Ordered). Defaults to Exclusive.
+                    enum:
+                    - Ordered
+                    - Exclusive
+                    type: string
+                  reads:
+                    description: Reads lists paths the work depends on without changing
+                      them.
+                    items:
+                      description: |-
+                        PathPattern describes a set of paths in a repository, relative to its root.
+                        Segments are separated by slashes. A segment that is exactly ** stands for
+                        any number of segments, including none. In any other segment, * stands for
+                        any run of characters within the segment.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^[^/]+(/[^/]+)*$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  scope:
+                    description: |-
+                      Scope identifies the resource domain whose paths are coordinated, as
+                      `<domain>/<name>` (for example, `prod-us-east/payments`).
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$
+                    type: string
+                  writes:
+                    description: Writes lists paths the work mutates or locks.
+                    items:
+                      description: |-
+                        PathPattern describes a set of paths in a repository, relative to its root.
+                        Segments are separated by slashes. A segment that is exactly ** stands for
+                        any number of segments, including none. In any other segment, * stands for
+                        any run of characters within the segment.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^[^/]+(/[^/]+)*$
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - scope
+                - writes
+                type: object
+                x-kubernetes-validations:
+                - message: lease is immutable
+                  rule: self == oldSelf
               repositoryLease:
                 description: RepositoryLease claims paths before any step starts.
                 properties:
@@ -504,8 +563,12 @@ spec:
             x-kubernetes-validations:
             - message: cancellation cannot be withdrawn
               rule: '!oldSelf.cancel || self.cancel'
+            - message: set at most one lease
+              rule: '!(has(self.repositoryLease)&&has(self.lease))'
             - message: repositoryLease is fixed
               rule: has(self.repositoryLease) == has(oldSelf.repositoryLease)
+            - message: lease is fixed
+              rule: has(self.lease) == has(oldSelf.lease)
             - message: finishBy is fixed
               rule: has(self.finishBy) == has(oldSelf.finishBy)
           status:
@@ -584,6 +647,10 @@ spec:
               deadline:
                 description: Deadline is the cutoff for starting work.
                 format: date-time
+                type: string
+              leaseUID:
+                description: LeaseUID identifies the run-wide scope PathLease after
+                  creation.
                 type: string
               message:
                 description: Message describes the state or outcome.

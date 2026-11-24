@@ -220,6 +220,56 @@ func TestRenderNonGitRecipeAndGateRepairContext(t *testing.T) {
 	}
 }
 
+func TestRenderScopedBacklogLease(t *testing.T) {
+	rec := recipe{
+		Inputs:  []string{"service", "ring"},
+		Timeout: "20m",
+		Mode:    v1.PathLeaseExclusive,
+		Reads:   []v1.PathPattern{"config/global/**"},
+		Writes:  []v1.PathPattern{"rings/${ring}/services/${service}"},
+		Steps: []v1.WorkflowStep{
+			{
+				Name:  "collect",
+				Agent: &v1.WorkflowAgentStep{Group: "observer", Instructions: "Collect metrics."},
+			},
+		},
+	}
+	backlog := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet: "sre-rollout",
+			Scope:    "prod/payments",
+		},
+	}
+	item := v1.WorkflowBacklogItem{
+		Name:   "validate-canary",
+		Inputs: map[string]v1.WorkflowRecipeInput{"service": "checkout", "ring": "canary"},
+	}
+
+	rendered, err := renderRecipe(rec, backlog, item, nil)
+	if err != nil {
+		t.Fatalf("render scoped recipe: %v", err)
+	}
+	if rendered.RepositoryLease != nil {
+		t.Fatalf("RepositoryLease = %+v, want nil", rendered.RepositoryLease)
+	}
+	if rendered.Lease == nil || rendered.Lease.Scope != "prod/payments" || rendered.Lease.Mode != v1.PathLeaseExclusive {
+		t.Fatalf("Lease = %+v, want scope prod/payments Exclusive", rendered.Lease)
+	}
+	if len(rendered.Lease.Writes) != 1 || rendered.Lease.Writes[0] != "rings/canary/services/checkout" {
+		t.Fatalf("Lease.Writes = %+v, want substituted ring/service path", rendered.Lease.Writes)
+	}
+	ctx := parseInstructionContext(t, rendered.Steps[0].Agent.Instructions)
+	if ctx.Scope != "prod/payments" || ctx.Repository != "" {
+		t.Fatalf("instructionContext = %+v, want scope prod/payments without repository", ctx)
+	}
+
+	readsOnly := rec
+	readsOnly.Writes = nil
+	if _, err := renderRecipe(readsOnly, backlog, item, nil); err == nil {
+		t.Fatalf("renderRecipe(readsOnly) succeeded, want error requiring write path")
+	}
+}
+
 func parseInstructionContext(t *testing.T, instructions string) instructionContext {
 	t.Helper()
 	const marker = "Recipe inputs (JSON):\n"

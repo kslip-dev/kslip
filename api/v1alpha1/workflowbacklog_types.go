@@ -56,7 +56,9 @@ type WorkflowBacklogItem struct {
 // WorkflowBacklogSpec declares an ordered queue of recipe runs.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancellation cannot be withdrawn"
 // +kubebuilder:validation:XValidation:rule="has(self.repository)==has(self.targetBranch)",message="set repository with targetBranch"
+// +kubebuilder:validation:XValidation:rule="!(has(self.scope)&&has(self.repository))",message="set at most one of scope and repository"
 // +kubebuilder:validation:XValidation:rule="!has(self.gitCredentialsSecretRef)||has(self.repository)",message="credentials need repo"
+// +kubebuilder:validation:XValidation:rule="has(self.scope)==has(oldSelf.scope)",message="scope is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.repository)==has(oldSelf.repository)",message="repository is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.targetBranch)==has(oldSelf.targetBranch)",message="targetBranch is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)",message="immutable"
@@ -65,6 +67,14 @@ type WorkflowBacklogSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="agentSet is immutable"
 	AgentSet string `json:"agentSet"`
+	// Scope identifies an optional non-Git resource domain shared by the
+	// backlog's recipes for hierarchical PathLease coordination.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="scope is immutable"
+	Scope string `json:"scope,omitempty"`
 	// Repository is an optional HTTP or HTTPS Git remote shared by repository-backed recipes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
