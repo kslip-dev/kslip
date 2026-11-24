@@ -135,11 +135,21 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 }
 
 func validateBacklog(spec v1.WorkflowBacklogSpec) error {
-	if _, err := change.RepositoryKey(spec.Repository); err != nil {
-		return err
+	hasRepo := spec.Repository != ""
+	hasBranch := spec.TargetBranch != ""
+	if hasRepo != hasBranch {
+		return errors.New("repository and targetBranch must be set together")
 	}
-	if err := change.ValidateBranch(spec.TargetBranch); err != nil {
-		return err
+	if spec.GitCredentialsSecretRef != nil && !hasRepo {
+		return errors.New("gitCredentialsSecretRef requires repository")
+	}
+	if hasRepo {
+		if _, err := change.RepositoryKey(spec.Repository); err != nil {
+			return err
+		}
+		if err := change.ValidateBranch(spec.TargetBranch); err != nil {
+			return err
+		}
 	}
 	if bad := validation.IsDNS1123Subdomain(spec.AgentSet); len(bad) != 0 {
 		return fmt.Errorf("agentSet: %s", strings.Join(bad, ", "))
@@ -234,28 +244,37 @@ func (s backlogState) advanceAfterRun(
 	}
 	index := len(s.backlog.Status.Items) - 1
 	item := s.backlog.Spec.Items[index]
+	hasRepo := s.backlog.Spec.Repository != ""
+	completed := attempt.Phase == v1.WorkflowRunSucceeded && (!hasRepo || attempt.LandedCommit != "")
 	switch {
-	case attempt.Phase == v1.WorkflowRunSucceeded && attempt.LandedCommit != "":
+	case completed:
 		if index == len(s.backlog.Spec.Items)-1 {
 			s.backlog.Status.Phase, s.backlog.Status.Reason = v1.BacklogSucceeded, "Completed"
 			return ctrl.Result{}, nil
 		}
 		return s.plan(ctx, index+1, nil)
-	case attempt.Reason == "VerificationRejected" && len(current.Attempts) <= int(item.RepairAttempts):
+	case repairableRejection(attempt.Reason) && len(current.Attempts) <= int(item.RepairAttempts):
 		return s.plan(ctx, index, current)
 	default:
-		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt))), nil
+		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt, hasRepo))), nil
 	}
 }
 
-func outcomeMessage(attempt *v1.WorkflowBacklogAttempt) string {
+func repairableRejection(reason string) bool {
+	return reason == "VerificationRejected" || reason == "GateRejected"
+}
+
+func outcomeMessage(attempt *v1.WorkflowBacklogAttempt, hasRepo bool) string {
 	if attempt.Message != "" {
 		return attempt.Message
 	}
 	if attempt.Reason != "" {
 		return attempt.Reason
 	}
-	return "workflow did not confirm publication"
+	if hasRepo {
+		return "workflow did not confirm publication"
+	}
+	return "workflow did not succeed"
 }
 
 func (s backlogState) stop(ctx context.Context) (ctrl.Result, error) {

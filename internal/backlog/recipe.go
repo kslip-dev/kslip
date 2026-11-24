@@ -46,11 +46,11 @@ var (
 )
 
 type recipe struct {
-	Inputs  []string          `json:"inputs"`
+	Inputs  []string          `json:"inputs,omitempty"`
 	Timeout string            `json:"timeout,omitempty"`
 	Mode    v1.PathLeaseMode  `json:"mode,omitempty"`
 	Reads   []v1.PathPattern  `json:"reads,omitempty"`
-	Writes  []v1.PathPattern  `json:"writes"`
+	Writes  []v1.PathPattern  `json:"writes,omitempty"`
 	Steps   []v1.WorkflowStep `json:"steps"`
 }
 
@@ -83,25 +83,29 @@ func renderRecipe(
 	if err := checkInputs(r.Inputs, item.Inputs); err != nil {
 		return v1.WorkflowRunSpec{}, err
 	}
-	reads, err := renderPaths(r.Reads, item.Inputs)
-	if err != nil {
-		return v1.WorkflowRunSpec{}, err
-	}
-	writes, err := renderPaths(r.Writes, item.Inputs)
-	if err != nil {
-		return v1.WorkflowRunSpec{}, err
-	}
-	base := backlog.Status.LastPublishedCommit
-	if base == "" {
-		base = backlog.Status.BaseCommit
-	}
 	spec := v1.WorkflowRunSpec{
 		AgentSet: backlog.Spec.AgentSet, Timeout: r.Timeout, FinishBy: backlog.Status.Deadline.DeepCopy(),
-		RepositoryLease: &v1.WorkflowRepositoryLease{
+		Steps: make([]v1.WorkflowStep, len(r.Steps)),
+	}
+	if backlog.Spec.Repository != "" {
+		reads, err := renderPaths(r.Reads, item.Inputs)
+		if err != nil {
+			return v1.WorkflowRunSpec{}, err
+		}
+		writes, err := renderPaths(r.Writes, item.Inputs)
+		if err != nil {
+			return v1.WorkflowRunSpec{}, err
+		}
+		base := backlog.Status.LastPublishedCommit
+		if base == "" {
+			base = backlog.Status.BaseCommit
+		}
+		spec.RepositoryLease = &v1.WorkflowRepositoryLease{
 			Repository: backlog.Spec.Repository, GitCredentialsSecretRef: backlog.Spec.GitCredentialsSecretRef.DeepCopy(),
 			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
-		},
-		Steps: make([]v1.WorkflowStep, len(r.Steps)),
+		}
+	} else if r.Mode != "" || len(r.Reads) > 0 || len(r.Writes) > 0 {
+		return v1.WorkflowRunSpec{}, fmt.Errorf("%w: repository lease fields require a backlog repository", errInvalidRecipe)
 	}
 	if err := renderSteps(r, item, prior, &spec); err != nil {
 		return v1.WorkflowRunSpec{}, err
@@ -151,17 +155,19 @@ type priorAttemptContext struct {
 }
 
 type instructionContext struct {
-	Repository      string                            `json:"repository"`
-	TargetBranch    string                            `json:"targetBranch"`
-	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs"`
+	Repository      string                            `json:"repository,omitempty"`
+	TargetBranch    string                            `json:"targetBranch,omitempty"`
+	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs,omitempty"`
 	PriorCandidate  string                            `json:"priorCandidate,omitempty"`
 	PriorDiagnostic string                            `json:"priorDiagnostic,omitempty"`
 	PriorAttempts   []priorAttemptContext             `json:"priorAttempts,omitempty"`
 }
 
 func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec) error {
-	envelope := instructionContext{
-		Repository: spec.RepositoryLease.Repository, TargetBranch: spec.RepositoryLease.TargetBranch, Inputs: item.Inputs,
+	envelope := instructionContext{Inputs: item.Inputs}
+	if spec.RepositoryLease != nil {
+		envelope.Repository = spec.RepositoryLease.Repository
+		envelope.TargetBranch = spec.RepositoryLease.TargetBranch
 	}
 	if len(prior) > 0 {
 		latest := prior[len(prior)-1]
@@ -193,7 +199,10 @@ func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBackl
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 	}
-	return checkRecipeLanding(spec.Steps)
+	if spec.RepositoryLease != nil {
+		return checkRecipeLanding(spec.Steps)
+	}
+	return nil
 }
 
 func renderStep(step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, payload []byte) error {
@@ -211,6 +220,14 @@ func renderStep(step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, payloa
 	}
 	if step.Output != nil && step.Output.SchemaFrom != nil {
 		return fmt.Errorf("%w: recipe output schemas must be inline", errInvalidRecipe)
+	}
+	if lease == nil {
+		if step.Land != nil || step.Verify != nil {
+			return fmt.Errorf("%w: verify and land steps require a backlog repository", errInvalidRecipe)
+		}
+		if step.Agent == nil {
+			return fmt.Errorf("%w: non-repository recipes support agent steps only", errInvalidRecipe)
+		}
 	}
 	if step.Agent != nil {
 		step.Agent.Instructions += "\n\nRecipe inputs (JSON):\n" + string(payload)

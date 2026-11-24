@@ -1,13 +1,30 @@
 # WorkflowBacklog
 
-A `WorkflowBacklog` runs an ordered list of changes against one Git target.
-Each item renders a reusable recipe into an ordinary
-[WorkflowRun](workflowrun.md). It starts from the last confirmed published
-commit. The backlog records the recipe digest and every attempted run.
+A `WorkflowBacklog` runs an ordered list of recipes under one deadline. Each
+item renders an immutable recipe into an ordinary [WorkflowRun](workflowrun.md).
+The backlog records the recipe digest and every attempted run.
 
-## Use the Go pub/sub recipe
+A backlog can run general-purpose agent workflows (such as rollout validation,
+incident checks, or audits) without a Git repository. When a backlog also sets
+`repository` and `targetBranch`, it supplies a run-wide Git lease to each child
+run and advances a confirmed Git checkpoint from the last published commit.
 
-The [sample recipe](../../config/samples/workflow-recipe-pubsub.yaml)
+## Run a general-purpose backlog
+
+The [rollout validation recipe](../../config/samples/workflow-recipe-rollout-validation.yaml)
+collects telemetry and evaluates SLO thresholds with a `successWhen` gate. The
+[rollout backlog](../../config/samples/workflowbacklog-rollout.yaml) runs that
+recipe in order across `canary` and `us-east` rings with no Git repository.
+
+```sh
+kubectl --namespace team-a apply -f config/samples/workflow-recipe-rollout-validation.yaml
+kubectl --namespace team-a create -f config/samples/workflowbacklog-rollout.yaml
+kubectl --namespace team-a get workflowbacklog checkout-rollout-validation --watch
+```
+
+## Run a repository-backed backlog
+
+The [sample pub/sub recipe](../../config/samples/workflow-recipe-pubsub.yaml)
 builds a Go consumer that writes events to a database. It accepts a topic,
 event schema, table, and deduplication key. The
 [sample backlog](../../config/samples/workflowbacklog.yaml) binds the recipe
@@ -37,18 +54,20 @@ declares these fields.
 
 | Field | Purpose |
 | --- | --- |
-| `inputs` | Required input names. The item supplies exactly these strings. |
+| `inputs` | Optional list of required input names. The item supplies exactly these strings. |
 | `timeout` | The child WorkflowRun timeout. |
-| `mode`, `reads`, `writes` | The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
-| `steps` | Workflow steps with ordinary `dependsOn` relationships. The last step lands a verified candidate. |
+| `mode`, `reads`, `writes` | Repository-backed backlogs only. The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
+| `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes end with a verified `land` step; general-purpose recipes use `agent` steps. |
 
 A step's optional `recipePath` has up to four slash-separated components
 ending in the step name. It groups the execution record without changing
 dependency order. Agent steps receive inputs as a JSON object. Output
-schemas are inline, so the contract stays fixed across attempts. The
-backlog supplies the repository, target branch, and optional
-`gitCredentialsSecretRef` to the lease and landing.
-The landing must depend on all other steps, including its named verifier.
+schemas are inline, so the contract stays fixed across attempts. When the
+backlog configures `repository` and `targetBranch`, it supplies the repository,
+target branch, and optional `gitCredentialsSecretRef` to the lease and landing,
+and the landing must depend on all other steps, including its named verifier.
+When `repository` and `targetBranch` are omitted, recipes omit `mode`, `reads`,
+`writes`, `verify`, and `land`.
 
 ## Recover and stop work
 
@@ -56,15 +75,16 @@ Each backlog has a deadline, up to 24 hours. It creates one WorkflowRun
 at a time and records the run's identity and final outcome before advancing.
 After a controller restart it reads the same WorkflowRun by name and UID.
 A verifier infrastructure error retries the same candidate within the verifier
-step's budget. A rejected candidate can get a new build attempt if the item
-has `repairAttempts` remaining. The new attempt receives the prior candidate
-SHA, the latest verifier diagnostic, and the cumulative `priorAttempts` history
+step's budget. A run rejected by a verifier (`VerificationRejected`) or a
+step gate (`GateRejected`) can get a new attempt if the item has
+`repairAttempts` remaining. The new attempt receives the latest rejection
+diagnostic, any prior candidate SHA, and the cumulative `priorAttempts` history
 of earlier rejected attempts so repairs preserve earlier fixes.
 
 A backlog reports `Paused` when the current item needs an operator. It
-retains completed items and its last confirmed publication. Resolve the
-reported problem and create a backlog for the remaining work. If another
-writer moves the target, the next run fails its base check and the backlog
-pauses. Set `spec.cancel: true` to stop the active child and retain the
-record. The backlog waits for the child to settle before it reports
+retains completed items and any confirmed publication. Resolve the reported
+problem and create a backlog for the remaining work. For repository-backed
+backlogs, if another writer moves the target, the next run fails its base check
+and the backlog pauses. Set `spec.cancel: true` to stop the active child and
+retain the record. The backlog waits for the child to settle before it reports
 `Canceled` or `TimedOut`.

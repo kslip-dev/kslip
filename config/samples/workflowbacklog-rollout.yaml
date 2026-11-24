@@ -1,0 +1,22 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowBacklog
+metadata:
+  name: checkout-rollout-validation
+spec:
+  agentSet: sre-rollout
+  timeoutSeconds: 3600
+  items:
+    - name: validate-canary
+      recipe: {name: rollout-validation-v1, key: recipe.yaml}
+      inputs:
+        service: checkout
+        ring: canary
+        revision: v2.14.0
+      repairAttempts: 1
+    - name: validate-us-east
+      recipe: {name: rollout-validation-v1, key: recipe.yaml}
+      inputs:
+        service: checkout
+        ring: us-east
+        revision: v2.14.0
+      repairAttempts: 1

@@ -238,6 +238,9 @@ func (s runState) finishAgent(
 	}
 	if err := contract.evaluate(inputs, output); err != nil {
 		if errors.Is(err, errGateRejected) {
+			if output != nil && len(output.Raw) > 0 {
+				err = fmt.Errorf("%w: %s", errGateRejected, string(output.Raw))
+			}
 			return s.fail(step, "GateRejected", err)
 		}
 		return s.fail(step, "InvalidResult", err)

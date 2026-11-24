@@ -46,35 +46,43 @@ type WorkflowBacklogItem struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=16
 	Inputs map[string]WorkflowRecipeInput `json:"inputs,omitempty"`
-	// RepairAttempts limits new candidates after independent verification rejects one.
+	// RepairAttempts limits retries after a verifier or step gate rejects a run.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3
 	RepairAttempts int32 `json:"repairAttempts,omitempty"`
 }
 
-// WorkflowBacklogSpec declares the work to run on one target branch.
+// WorkflowBacklogSpec declares an ordered queue of recipe runs.
 // +kubebuilder:validation:XValidation:rule="!oldSelf.cancel || self.cancel",message="cancellation cannot be withdrawn"
+// +kubebuilder:validation:XValidation:rule="has(self.repository)==has(self.targetBranch)",message="set repository with targetBranch"
+// +kubebuilder:validation:XValidation:rule="!has(self.gitCredentialsSecretRef)||has(self.repository)",message="credentials need repo"
+// +kubebuilder:validation:XValidation:rule="has(self.repository)==has(oldSelf.repository)",message="repository is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.targetBranch)==has(oldSelf.targetBranch)",message="targetBranch is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)",message="immutable"
 type WorkflowBacklogSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="agentSet is immutable"
 	AgentSet string `json:"agentSet"`
+	// Repository is an optional HTTP or HTTPS Git remote shared by repository-backed recipes.
+	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repository is immutable"
-	Repository string `json:"repository"`
+	Repository string `json:"repository,omitempty"`
 	// GitCredentialsSecretRef names a Secret in the backlog's namespace holding
 	// an HTTP Authorization header for this repository.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="gitCredentialsSecretRef is immutable"
 	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
+	// TargetBranch names the Git branch advanced by repository-backed recipes.
+	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="targetBranch is immutable"
-	TargetBranch string `json:"targetBranch"`
-	// Items executes in order. Each item lands one independently verified candidate.
+	TargetBranch string `json:"targetBranch,omitempty"`
+	// Items executes in order.
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
@@ -85,7 +93,7 @@ type WorkflowBacklogSpec struct {
 	// +kubebuilder:validation:Maximum=86400
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="timeoutSeconds is immutable"
 	TimeoutSeconds int32 `json:"timeoutSeconds"`
-	// Cancel stops the active run and leaves confirmed publication in the record.
+	// Cancel stops the active run and leaves confirmed progress in the record.
 	// +optional
 	// +kubebuilder:default=false
 	Cancel bool `json:"cancel,omitempty"`
@@ -127,7 +135,7 @@ type WorkflowBacklogItemStatus struct {
 	Attempts []WorkflowBacklogAttempt `json:"attempts"`
 }
 
-// WorkflowBacklogStatus records progress and the confirmed Git checkpoint.
+// WorkflowBacklogStatus records progress and any confirmed Git checkpoint.
 type WorkflowBacklogStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
@@ -149,7 +157,7 @@ type WorkflowBacklogStatus struct {
 	Items []WorkflowBacklogItemStatus `json:"items,omitempty"`
 }
 
-// WorkflowBacklog runs a finite ordered list of recipes against one target branch.
+// WorkflowBacklog runs a finite ordered list of recipes under one deadline.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=slipway

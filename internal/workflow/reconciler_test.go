@@ -18,6 +18,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -144,5 +145,34 @@ func TestWorkflowCapsAssignmentDeadlineToCRDLimit(t *testing.T) {
 	want := int32(maxTimeout / time.Second)
 	if got := run.Status.Steps[0].AssignmentDeadlineSeconds; got != want {
 		t.Fatalf("AssignmentDeadlineSeconds = %d, want %d", got, want)
+	}
+}
+
+func TestFinishAgentGateRejectedIncludesOutputDiagnostic(t *testing.T) {
+	gate, err := compileGate("output.approved == true && output.score >= 75")
+	if err != nil {
+		t.Fatalf("compile gate: %v", err)
+	}
+	state := runState{
+		run: &v1.WorkflowRun{
+			Status: v1.WorkflowRunStatus{
+				Phase: v1.WorkflowRunRunning,
+				Steps: []v1.WorkflowStepStatus{{Name: "review", Phase: v1.WorkflowStepRunning}},
+			},
+		},
+	}
+	step := &state.run.Status.Steps[0]
+	verdict := `{"approved":false,"score":35,"summary":"command injection in DebugAuditShell"}`
+	if !state.finishAgent(step, stepContract{needsObject: true, gate: gate}, nil, v1.AssignmentStatus{Data: verdict}) {
+		t.Fatalf("finishAgent() = false, want true")
+	}
+	if step.Phase != v1.WorkflowStepFailed || step.Reason != "GateRejected" {
+		t.Fatalf("step = %+v, want Failed/GateRejected", step)
+	}
+	if !strings.Contains(step.Message, "command injection in DebugAuditShell") {
+		t.Fatalf("step.Message = %q, want reviewer verdict included", step.Message)
+	}
+	if state.run.Status.Reason != "GateRejected" || !strings.Contains(state.run.Status.Message, `"score":35`) {
+		t.Fatalf("run status = %q / %q, want GateRejected with verdict payload", state.run.Status.Reason, state.run.Status.Message)
 	}
 }
