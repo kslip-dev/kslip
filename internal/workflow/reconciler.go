@@ -290,7 +290,7 @@ func (s runState) advanceSteps(ctx context.Context, plan *runSpec) (ctrl.Result,
 		case spec.Agent != nil:
 			changed, err = s.advanceAgent(ctx, &seats, spec, step, plan.contracts[spec.Name])
 		case spec.Verify != nil:
-			changed, err = s.advanceVerification(ctx, spec.Verify, step)
+			changed, err = s.advanceVerification(ctx, spec, step)
 		default:
 			changed, err = s.advanceLand(ctx, spec, step)
 		}

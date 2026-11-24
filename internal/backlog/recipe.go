@@ -131,21 +131,29 @@ func checkInputs(names []string, values map[string]v1.WorkflowRecipeInput) error
 func renderPaths(patterns []v1.PathPattern, inputs map[string]v1.WorkflowRecipeInput) ([]v1.PathPattern, error) {
 	paths := make([]v1.PathPattern, 0, len(patterns))
 	for _, pattern := range patterns {
-		var missing string
-		rendered := pathParameter.ReplaceAllStringFunc(string(pattern), func(token string) string {
-			name := token[2 : len(token)-1]
-			value, exists := inputs[name]
-			if !exists {
-				missing = name
-			}
-			return string(value)
-		})
-		if missing != "" || strings.Contains(rendered, "${") {
-			return nil, fmt.Errorf("%w: unresolved path parameter in %q", errInvalidRecipe, pattern)
+		rendered, err := substituteInputs(string(pattern), inputs)
+		if err != nil {
+			return nil, err
 		}
 		paths = append(paths, v1.PathPattern(rendered))
 	}
 	return paths, nil
+}
+
+func substituteInputs(template string, inputs map[string]v1.WorkflowRecipeInput) (string, error) {
+	var missing string
+	rendered := pathParameter.ReplaceAllStringFunc(template, func(token string) string {
+		name := token[2 : len(token)-1]
+		value, exists := inputs[name]
+		if !exists {
+			missing = name
+		}
+		return string(value)
+	})
+	if missing != "" || strings.Contains(rendered, "${") {
+		return "", fmt.Errorf("%w: unresolved parameter in %q", errInvalidRecipe, template)
+	}
+	return rendered, nil
 }
 
 type priorAttemptContext struct {
@@ -195,7 +203,7 @@ func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBackl
 	for i := range r.Steps {
 		r.Steps[i].DeepCopyInto(&spec.Steps[i])
 		step := &spec.Steps[i]
-		if err := renderStep(step, spec.RepositoryLease, payload); err != nil {
+		if err := renderStep(step, spec.RepositoryLease, item.Inputs, payload); err != nil {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 	}
@@ -205,7 +213,9 @@ func renderSteps(r recipe, item v1.WorkflowBacklogItem, prior []v1.WorkflowBackl
 	return nil
 }
 
-func renderStep(step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, payload []byte) error {
+func renderStep(
+	step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, inputs map[string]v1.WorkflowRecipeInput, payload []byte,
+) error {
 	if step.RecipePath == "" {
 		step.RecipePath = step.Name
 	}
@@ -222,12 +232,26 @@ func renderStep(step *v1.WorkflowStep, lease *v1.WorkflowRepositoryLease, payloa
 		return fmt.Errorf("%w: recipe output schemas must be inline", errInvalidRecipe)
 	}
 	if lease == nil {
-		if step.Land != nil || step.Verify != nil {
-			return fmt.Errorf("%w: verify and land steps require a backlog repository", errInvalidRecipe)
+		if step.Land != nil {
+			return fmt.Errorf("%w: land steps require a backlog repository", errInvalidRecipe)
 		}
-		if step.Agent == nil {
-			return fmt.Errorf("%w: non-repository recipes support agent steps only", errInvalidRecipe)
+		if step.Verify != nil && (step.Verify.CandidateBranch != nil || step.Verify.Commit != nil) {
+			return fmt.Errorf("%w: candidate verification requires a backlog repository", errInvalidRecipe)
 		}
+		if step.Agent == nil && step.Verify == nil {
+			return fmt.Errorf("%w: non-repository recipes support agent and verify steps only", errInvalidRecipe)
+		}
+	}
+	if step.Verify != nil && len(step.Verify.Params) > 0 {
+		rendered := make(map[string]string, len(step.Verify.Params))
+		for k, v := range step.Verify.Params {
+			val, err := substituteInputs(v, inputs)
+			if err != nil {
+				return err
+			}
+			rendered[k] = val
+		}
+		step.Verify.Params = rendered
 	}
 	if step.Agent != nil {
 		step.Agent.Instructions += "\n\nRecipe inputs (JSON):\n" + string(payload)

@@ -48,8 +48,8 @@ func TestRenderRecipeIncludesCumulativePriorAttemptsAndCredentials(t *testing.T)
 				DependsOn: []string{"build"},
 				Verify: &v1.WorkflowVerifyStep{
 					Verifier:        "ledgerline",
-					CandidateBranch: v1.WorkflowFieldRef{Step: "build", Field: "candidateBranch"},
-					Commit:          v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+					CandidateBranch: &v1.WorkflowFieldRef{Step: "build", Field: "candidateBranch"},
+					Commit:          &v1.WorkflowFieldRef{Step: "build", Field: "commit"},
 				},
 			},
 			{
@@ -130,8 +130,19 @@ func TestRenderNonGitRecipeAndGateRepairContext(t *testing.T) {
 				},
 			},
 			{
-				Name:      "evaluate",
+				Name:      "probe",
 				DependsOn: []string{"collect"},
+				InputsFrom: map[string]v1.WorkflowFieldRef{
+					"endpoint": {Step: "collect", Field: "endpoint"},
+				},
+				Verify: &v1.WorkflowVerifyStep{
+					Verifier: "slo-probe",
+					Params:   map[string]string{"service": "${service}", "ring": "${ring}"},
+				},
+			},
+			{
+				Name:      "evaluate",
+				DependsOn: []string{"probe"},
 				Agent: &v1.WorkflowAgentStep{
 					Group:        "evaluator",
 					Instructions: "Evaluate rollout health.",
@@ -164,6 +175,9 @@ func TestRenderNonGitRecipeAndGateRepairContext(t *testing.T) {
 	if ctx0.Inputs["ring"] != "canary" {
 		t.Fatalf("inputs = %+v, want ring=canary", ctx0.Inputs)
 	}
+	if initial.Steps[1].Verify.Params["service"] != "checkout" || initial.Steps[1].Verify.Params["ring"] != "canary" {
+		t.Fatalf("verify params = %+v, want service=checkout ring=canary", initial.Steps[1].Verify.Params)
+	}
 
 	prior := []v1.WorkflowBacklogAttempt{
 		{Message: `step evaluate: successWhen returned false: {"healthy":false,"p99Ms":480}`},
@@ -186,8 +200,12 @@ func TestRenderNonGitRecipeAndGateRepairContext(t *testing.T) {
 			Mode:  v1.PathLeaseExclusive,
 			Steps: rec.Steps,
 		},
-		"verify": {
-			Steps: []v1.WorkflowStep{{Name: "verify", Verify: &v1.WorkflowVerifyStep{Verifier: "v"}}},
+		"candidate-verify": {
+			Steps: []v1.WorkflowStep{{Name: "verify", Verify: &v1.WorkflowVerifyStep{
+				Verifier:        "v",
+				CandidateBranch: &v1.WorkflowFieldRef{Step: "build", Field: "branch"},
+				Commit:          &v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+			}}},
 		},
 		"land": {
 			Steps: []v1.WorkflowStep{{Name: "land", Land: &v1.WorkflowLandStep{Verification: "verify"}}},
