@@ -302,6 +302,100 @@ func TestBacklogSpecValidationRules(t *testing.T) {
 	g.Expect(kube.Update(ctx, nonGit)).NotTo(Succeed())
 }
 
+func TestBacklogRecipeSupportsImmutableSchemaFrom(t *testing.T) {
+	g := NewWithT(t)
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "backlog-schemafrom-"
+	createWorkflowTestObject(t, g, kube, ns)
+
+	immutable := true
+	schemaMap := &corev1.ConfigMap{
+		Immutable: &immutable,
+		Data: map[string]string{
+			"verdict.json": `{"type":"object","properties":{"healthy":{"type":"boolean"}},"required":["healthy"]}`,
+		},
+	}
+	schemaMap.Namespace, schemaMap.Name = ns.Name, "shared-schemas-v1"
+	createWorkflowTestObject(t, g, kube, schemaMap)
+
+	recipeDoc := `
+timeout: 15m
+steps:
+  - name: evaluate
+    agent:
+      group: evaluator
+      instructions: Evaluate rollout health.
+    output:
+      schemaFrom:
+        name: shared-schemas-v1
+        key: verdict.json
+    successWhen: "output.healthy == true"
+`
+	recipeMap := &corev1.ConfigMap{
+		Immutable: &immutable,
+		Data:      map[string]string{"recipe.yaml": recipeDoc},
+	}
+	recipeMap.Namespace, recipeMap.Name = ns.Name, "schemafrom-recipe-v1"
+	createWorkflowTestObject(t, g, kube, recipeMap)
+
+	queue := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:       "sre-rollout",
+			TimeoutSeconds: 600,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:   "check",
+				Recipe: v1.WorkflowRecipeReference{Name: recipeMap.Name, Key: "recipe.yaml"},
+			}},
+		},
+	}
+	queue.Namespace, queue.Name = ns.Name, "with-schemafrom"
+	createWorkflowTestObject(t, g, kube, queue)
+	advanceBacklog(t, kube, queue, 4)
+
+	run := newestBacklogRun(t, kube, queue)
+	g.Expect(run.Spec.Steps[0].Output).NotTo(BeNil())
+	g.Expect(run.Spec.Steps[0].Output.SchemaFrom).To(Equal(&v1.WorkflowSchemaReference{
+		Name: "shared-schemas-v1", Key: "verdict.json",
+	}))
+
+	// Mutable schemaFrom ConfigMap must be rejected with InvalidRecipe.
+	mutableMap := &corev1.ConfigMap{
+		Data: map[string]string{"verdict.json": `{"type":"object"}`},
+	}
+	mutableMap.Namespace, mutableMap.Name = ns.Name, "mutable-schemas"
+	createWorkflowTestObject(t, g, kube, mutableMap)
+	badRecipe := &corev1.ConfigMap{
+		Immutable: &immutable,
+		Data: map[string]string{"recipe.yaml": `
+timeout: 15m
+steps:
+  - name: evaluate
+    agent: {group: evaluator, instructions: Evaluate.}
+    output: {schemaFrom: {name: mutable-schemas, key: verdict.json}}
+`},
+	}
+	badRecipe.Namespace, badRecipe.Name = ns.Name, "bad-schemafrom-recipe"
+	createWorkflowTestObject(t, g, kube, badRecipe)
+	badQueue := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:       "sre-rollout",
+			TimeoutSeconds: 600,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:   "check",
+				Recipe: v1.WorkflowRecipeReference{Name: badRecipe.Name, Key: "recipe.yaml"},
+			}},
+		},
+	}
+	badQueue.Namespace, badQueue.Name = ns.Name, "with-mutable-schemafrom"
+	createWorkflowTestObject(t, g, kube, badQueue)
+	advanceBacklog(t, kube, badQueue, 3)
+	g.Expect(badQueue.Status.Phase).To(Equal(v1.BacklogPaused))
+	g.Expect(badQueue.Status.Reason).To(Equal("InvalidRecipe"))
+	g.Expect(badQueue.Status.Message).To(ContainSubstring("must be immutable"))
+}
+
 func getBacklogSample(t *testing.T) *v1.WorkflowBacklog {
 	t.Helper()
 	g := NewWithT(t)
