@@ -84,6 +84,7 @@ rules:
   - slipway.dev
   resources:
   - agentsets
+  - verifiers
   verbs:
   - get
   - list

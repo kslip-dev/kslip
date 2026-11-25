@@ -1,0 +1,11 @@
+apiVersion: slipway.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: slo-probe
+spec:
+  image: registry.example.com/team/slo-probe@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  description: "Synthetic latency and error-rate SLO probe for rollout validation."
+  allowedNamespaces:
+    - team-a
+    - sre
+  defaultTimeoutSeconds: 300

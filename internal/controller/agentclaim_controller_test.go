@@ -532,7 +532,11 @@ func TestSamplesAreAccepted(t *testing.T) {
 					continue
 				}
 				count++
-				object.SetNamespace(s.namespace)
+				gvk := object.GroupVersionKind()
+				mapping, mapErr := kube.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+				if mapErr == nil && mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+					object.SetNamespace(s.namespace)
+				}
 				g.Expect(kube.Create(ctx, object, client.DryRunAll)).To(Succeed(), "%s %s", object.GetKind(), object.GetName())
 			}
 			g.Expect(count).To(BeNumerically(">", 0))

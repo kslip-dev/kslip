@@ -49,6 +49,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ChangeList{},
 		&PathLease{},
 		&PathLeaseList{},
+		&Verifier{},
+		&VerifierList{},
 		&WorkflowRun{},
 		&WorkflowRunList{},
 		&WorkflowBacklog{},

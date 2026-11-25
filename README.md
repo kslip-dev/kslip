@@ -16,6 +16,7 @@ resources a team of agents needs on top.
 | [`Assignment`](docs/concepts/dispatch.md) | Work queued for a seat, with its progress and outcome. |
 | [`Change`](docs/concepts/change.md) | A request that planner and builder seats turn into Git commits. |
 | [`PathLease`](docs/concepts/pathlease.md) | A claim on the repository paths a piece of work changes and depends on. Slipway orders or holds back work whose paths conflict. |
+| [`Verifier`](docs/install.md#register-verifier-images) | A cluster-scoped, digest-pinned verification Job image that operators register and update dynamically without restarting the controller. |
 | [`WorkflowRun`](docs/concepts/workflowrun.md) | A graph of agent steps with result handoffs, gates, and optional Git landing. |
 | [`WorkflowBacklog`](docs/concepts/workflowbacklog.md) | An ordered list of recipe runs with a shared deadline and optional Git checkpoint. |
 

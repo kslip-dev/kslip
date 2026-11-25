@@ -380,3 +380,68 @@ func TestWorkflowScopeLeaseAcquiresWaitsAndReleasesWithoutGit(t *testing.T) {
 	g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunSucceeded))
 	g.Expect(apierrors.IsNotFound(kube.Get(ctx, leaseKey, lease))).To(BeTrue())
 }
+
+func TestVerifyStepResolvesClusterVerifierCRDAndNamespacePolicy(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+
+	img := testVerifierImagePrefix + strings.Repeat("d", 64)
+	verifierCR := &v1.Verifier{
+		Spec: v1.VerifierSpec{
+			Image:                 img,
+			AllowedNamespaces:     []string{"sre"},
+			DefaultTimeoutSeconds: 180,
+		},
+	}
+	verifierCR.Name = "dynamic-probe"
+
+	makeRun := func(ns, name string) *v1.WorkflowRun {
+		return &v1.WorkflowRun{
+			Name: name, Namespace: ns, UID: types.UID(ns + "-" + name), CreationTimestamp: metav1.Now(),
+			Spec: v1.WorkflowRunSpec{
+				AgentSet: "sre",
+				Steps:    []v1.WorkflowStep{{Name: "probe", Verify: &v1.WorkflowVerifyStep{Verifier: "dynamic-probe"}}},
+				FinishBy: new(metav1.NewTime(time.Now().Add(time.Hour))),
+			},
+		}
+	}
+	allowedRun := makeRun("sre", "allowed")
+	deniedRun := makeRun("other", "denied")
+
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(verifierCR, allowedRun, deniedRun).
+		WithStatusSubresource(allowedRun, deniedRun, &batchv1.Job{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, underlying client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+				object.SetUID(types.UID(object.GetName()))
+				return underlying.Create(ctx, object, opts...)
+			},
+		}).Build()
+
+	reconcile := func(run *v1.WorkflowRun, passes int) {
+		key := client.ObjectKeyFromObject(run)
+		for range passes {
+			r := &Reconciler{Client: kube} // Note: empty static Verifiers map!
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		g.Expect(kube.Get(ctx, key, run)).To(Succeed())
+	}
+
+	reconcile(allowedRun, 4)
+	g.Expect(allowedRun.Status.Steps[0].Verification).NotTo(BeNil())
+	g.Expect(allowedRun.Status.Steps[0].Verification.Image).To(Equal(img))
+	job := &batchv1.Job{}
+	jobKey := client.ObjectKey{Namespace: "sre", Name: allowedRun.Status.Steps[0].Verification.Attempts[0].Job}
+	g.Expect(kube.Get(ctx, jobKey, job)).To(Succeed())
+	g.Expect(job.Spec.Template.Spec.Containers[0].Image).To(Equal(img))
+	g.Expect(*job.Spec.ActiveDeadlineSeconds).To(Equal(int64(180)))
+
+	reconcile(deniedRun, 4)
+	g.Expect(deniedRun.Status.Phase).To(Equal(v1.WorkflowRunFailed))
+	g.Expect(deniedRun.Status.Reason).To(Equal("VerifierUnavailable"))
+	g.Expect(deniedRun.Status.Message).To(ContainSubstring("not allowed in namespace"))
+}

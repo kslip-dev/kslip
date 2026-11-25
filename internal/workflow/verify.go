@@ -31,6 +31,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -112,11 +113,12 @@ func validateVerifySpec(
 
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=slipway.dev,resources=verifiers,verbs=get;list;watch
 
 func (s runState) advanceVerification(ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
 	spec := stepSpec.Verify
 	if step.Verification == nil {
-		return s.prepareVerification(stepSpec, step), nil
+		return s.prepareVerification(ctx, stepSpec, step)
 	}
 	evidence := step.Verification
 	attempt := &evidence.Attempts[len(evidence.Attempts)-1]
@@ -149,32 +151,59 @@ func (s runState) advanceVerification(ctx context.Context, stepSpec v1.WorkflowS
 	}
 }
 
-func (s runState) prepareVerification(stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) bool {
+func (s runState) resolveVerifier(ctx context.Context, name string) (string, int32, error) {
+	var cr v1.Verifier
+	err := s.reader().Get(ctx, client.ObjectKey{Name: name}, &cr)
+	switch {
+	case err == nil:
+		if len(cr.Spec.AllowedNamespaces) > 0 && !slices.Contains(cr.Spec.AllowedNamespaces, s.run.Namespace) {
+			return "", 0, fmt.Errorf("%w: verifier %q is not allowed in namespace %q", errVerifierUnavailable, name, s.run.Namespace)
+		}
+		if !immutableImage.MatchString(cr.Spec.Image) {
+			return "", 0, fmt.Errorf("%w: verifier %q image must be pinned by a sha256 digest", errVerifierUnavailable, name)
+		}
+		return cr.Spec.Image, cr.Spec.DefaultTimeoutSeconds, nil
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		if image, ok := s.Verifiers[name]; ok {
+			return image, 0, nil
+		}
+		return "", 0, fmt.Errorf("%w: verifier %q is not registered", errVerifierUnavailable, name)
+	default:
+		return "", 0, err
+	}
+}
+
+var errVerifierUnavailable = errors.New("verifier unavailable")
+
+func (s runState) prepareVerification(ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
 	spec := stepSpec.Verify
-	image, ok := s.Verifiers[spec.Verifier]
-	if !ok {
-		return s.fail(step, "VerifierUnavailable", fmt.Errorf("verifier %q is not registered", spec.Verifier))
+	image, _, err := s.resolveVerifier(ctx, spec.Verifier)
+	if err != nil {
+		if errors.Is(err, errVerifierUnavailable) {
+			return s.fail(step, "VerifierUnavailable", err), nil
+		}
+		return false, err
 	}
 	evidence := &v1.WorkflowVerification{Image: image}
 	if spec.CandidateBranch != nil {
 		branch, err := resolveString(*spec.CandidateBranch, s.stored.Steps)
 		if err != nil || change.ValidateBranch(branch) != nil || branch == s.run.Spec.RepositoryLease.TargetBranch {
-			return s.fail(step, "InvalidInputs", errors.New("verifier requires a valid candidate branch distinct from the target"))
+			return s.fail(step, "InvalidInputs", errors.New("verifier requires a valid candidate branch distinct from the target")), nil
 		}
 		commit, err := resolveString(*spec.Commit, s.stored.Steps)
 		if err != nil || !change.ValidCommit(commit) {
-			return s.fail(step, "InvalidInputs", errors.New("verifier requires a full candidate SHA"))
+			return s.fail(step, "InvalidInputs", errors.New("verifier requires a full candidate SHA")), nil
 		}
 		evidence.BaseCommit = s.run.Status.BaseCommit
 		evidence.CandidateBranch = branch
 		evidence.CandidateCommit = commit
 	}
 	if _, _, err := resolveVerifyInputs(stepSpec, s.stored.Steps); err != nil {
-		return s.fail(step, "InvalidInputs", err)
+		return s.fail(step, "InvalidInputs", err), nil
 	}
 	step.Verification = evidence
 	s.planVerificationAttempt(step)
-	return true
+	return true, nil
 }
 
 func resolveVerifyInputs(stepSpec v1.WorkflowStep, statuses []v1.WorkflowStepStatus) (map[string]any, []byte, error) {
@@ -227,7 +256,11 @@ func (s runState) startVerification(
 	}
 	timeout := stepSpec.Verify.TimeoutSeconds
 	if timeout == 0 {
-		timeout = 600
+		if _, defaultTimeout, err := s.resolveVerifier(ctx, stepSpec.Verify.Verifier); err == nil && defaultTimeout > 0 {
+			timeout = defaultTimeout
+		} else {
+			timeout = 600
+		}
 	}
 	inputs, encodedInputs, err := resolveVerifyInputs(stepSpec, s.stored.Steps)
 	if err != nil {

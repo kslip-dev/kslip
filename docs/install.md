@@ -143,10 +143,25 @@ Standby replicas return a retryable response. Polling covers missed notification
 
 ### Register verifier images
 
-An operator registers an image by digest for each verifier name used by
-WorkflowRuns. The Helm value `controller.verifiers` maps names to these
-images. The controller binary accepts the same map as JSON in
-`--verifiers`.
+An operator registers an image by sha256 digest for each verifier name used by
+WorkflowRuns. Create cluster-scoped `Verifier` resources to register or update
+verifier images dynamically without restarting the controller (as in
+[config/samples/verifier.yaml](../config/samples/verifier.yaml)):
+
+```yaml
+apiVersion: slipway.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: go-pubsub
+spec:
+  image: registry.example.com/team/go-pubsub-verifier@sha256:<digest>
+  allowedNamespaces: [team-a]
+  defaultTimeoutSeconds: 300
+```
+
+Slipway looks up a `Verifier` resource matching the step's `verifier` name
+first and falls back to the static Helm value `controller.verifiers` (or
+`--verifiers` JSON flag) when no matching `Verifier` exists:
 
 ```yaml
 controller:
