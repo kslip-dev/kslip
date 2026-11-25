@@ -75,7 +75,66 @@ func (s backlogState) loadRecipe(ctx context.Context, item v1.WorkflowBacklogIte
 	if err := yaml.UnmarshalStrict([]byte(raw), &document); err != nil {
 		return document, "", fmt.Errorf("%w: decode ConfigMap %s key %q: %w", errInvalidRecipe, key.Name, item.Recipe.Key, err)
 	}
-	return document, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw))), nil
+	digest, err := s.recipeDigest(ctx, raw, document.Steps)
+	if err != nil {
+		return document, "", err
+	}
+	return document, digest, nil
+}
+
+const maxRecipeSchemaBytes = 64 << 10
+
+func (s backlogState) recipeDigest(ctx context.Context, raw string, steps []v1.WorkflowStep) (string, error) {
+	refs := make(map[string]v1.WorkflowSchemaReference)
+	for _, step := range steps {
+		if step.Output == nil || step.Output.SchemaFrom == nil {
+			continue
+		}
+		ref := *step.Output.SchemaFrom
+		if ref.Name == "" || ref.Key == "" {
+			return "", fmt.Errorf("%w: step %q: output.schemaFrom requires name and key", errInvalidRecipe, step.Name)
+		}
+		refs[ref.Name+"/"+ref.Key] = ref
+	}
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(raw))
+	if len(refs) == 0 {
+		return fmt.Sprintf("sha256:%x", hash.Sum(nil)), nil
+	}
+	names := make([]string, 0, len(refs))
+	for k := range refs {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	configs := make(map[string]*corev1.ConfigMap)
+	for _, full := range names {
+		ref := refs[full]
+		cm := configs[ref.Name]
+		if cm == nil {
+			cm = &corev1.ConfigMap{}
+			key := client.ObjectKey{Namespace: s.backlog.Namespace, Name: ref.Name}
+			err := s.reader().Get(ctx, key, cm)
+			switch {
+			case apierrors.IsNotFound(err):
+				return "", fmt.Errorf("%w: schemaFrom ConfigMap %q does not exist", errInvalidRecipe, ref.Name)
+			case err != nil:
+				return "", err
+			case cm.Immutable == nil || !*cm.Immutable:
+				return "", fmt.Errorf("%w: schemaFrom ConfigMap %q must be immutable", errInvalidRecipe, ref.Name)
+			}
+			configs[ref.Name] = cm
+		}
+		doc, ok := cm.Data[ref.Key]
+		if !ok || len(doc) == 0 || len(doc) > maxRecipeSchemaBytes {
+			return "", fmt.Errorf("%w: schemaFrom ConfigMap %q key %q must contain between 1 byte and 64 KiB",
+				errInvalidRecipe, ref.Name, ref.Key)
+		}
+		if !json.Valid([]byte(doc)) {
+			return "", fmt.Errorf("%w: schemaFrom ConfigMap %q key %q must be valid JSON", errInvalidRecipe, ref.Name, ref.Key)
+		}
+		_, _ = fmt.Fprintf(hash, "\x00%s\x00%s", full, doc)
+	}
+	return fmt.Sprintf("sha256:%x", hash.Sum(nil)), nil
 }
 
 func renderRecipe(
@@ -249,8 +308,8 @@ func renderStep(
 			return fmt.Errorf("%w: each recipePath component must be a DNS label", errInvalidRecipe)
 		}
 	}
-	if step.Output != nil && step.Output.SchemaFrom != nil {
-		return fmt.Errorf("%w: recipe output schemas must be inline", errInvalidRecipe)
+	if step.Output != nil && step.Output.Schema != nil && step.Output.SchemaFrom != nil {
+		return fmt.Errorf("%w: output requires at most one of schema and schemaFrom", errInvalidRecipe)
 	}
 	if lease == nil {
 		if step.Land != nil {

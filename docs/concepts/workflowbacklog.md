@@ -65,7 +65,10 @@ A step's optional `recipePath` has up to four slash-separated components
 ending in the step name. It groups the execution record without changing
 dependency order. Agent steps receive inputs as a JSON object, and `verify.params`
 values substitute `${parameterName}` from the item's declared inputs. Output
-schemas are inline, so the contract stays fixed across attempts. When the
+contracts accept either inline `output.schema` or `output.schemaFrom` pointing
+to an immutable ConfigMap in the backlog's namespace (the referenced schema
+content is included in `recipeDigest` so the contract stays fixed across
+attempts). When the
 backlog configures `repository` and `targetBranch`, it supplies the repository,
 target branch, and optional `gitCredentialsSecretRef` to the lease and landing,
 and the landing must depend on all other steps, including its named verifier.
