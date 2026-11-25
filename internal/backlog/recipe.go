@@ -137,8 +137,83 @@ func (s backlogState) recipeDigest(ctx context.Context, raw string, steps []v1.W
 	return fmt.Sprintf("sha256:%x", hash.Sum(nil)), nil
 }
 
+// ErrInvalidRecipe signals that a recipe ConfigMap or referenced schema is malformed.
+var ErrInvalidRecipe = errInvalidRecipe
+
+// ScheduleCycleContext provides optional cycle metadata and carry-forward output
+// from the previous run when rendering a recipe for a WorkflowSchedule.
+type ScheduleCycleContext struct {
+	Cycle       int64
+	LastPhase   string
+	LastReason  string
+	LastMessage string
+	PriorOutput json.RawMessage
+}
+
+type priorCycleContext struct {
+	Cycle   int64           `json:"cycle"`
+	Phase   string          `json:"phase,omitempty"`
+	Reason  string          `json:"reason,omitempty"`
+	Message string          `json:"message,omitempty"`
+	Output  json.RawMessage `json:"output,omitempty"`
+}
+
+type instructionContext struct {
+	Cycle           int64                             `json:"cycle,omitempty"`
+	Scope           string                            `json:"scope,omitempty"`
+	Repository      string                            `json:"repository,omitempty"`
+	TargetBranch    string                            `json:"targetBranch,omitempty"`
+	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs,omitempty"`
+	PriorCandidate  string                            `json:"priorCandidate,omitempty"`
+	PriorDiagnostic string                            `json:"priorDiagnostic,omitempty"`
+	PriorAttempts   []priorAttemptContext             `json:"priorAttempts,omitempty"`
+	PriorCycle      *priorCycleContext                `json:"priorCycle,omitempty"`
+}
+
+// LoadAndRenderScheduleRecipe loads an immutable recipe ConfigMap (and any
+// immutable schemaFrom ConfigMaps) and renders a WorkflowRunSpec for a schedule cycle.
+func LoadAndRenderScheduleRecipe(
+	ctx context.Context, reader client.Reader, schedule *v1.WorkflowSchedule, cycleCtx ScheduleCycleContext,
+) (v1.WorkflowRunSpec, string, error) {
+	synthetic := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:                schedule.Spec.AgentSet,
+			Scope:                   schedule.Spec.Scope,
+			Repository:              schedule.Spec.Repository,
+			GitCredentialsSecretRef: schedule.Spec.GitCredentialsSecretRef.DeepCopy(),
+			TargetBranch:            schedule.Spec.TargetBranch,
+		},
+		Status: v1.WorkflowBacklogStatus{
+			LastPublishedCommit: schedule.Status.LastPublishedCommit,
+		},
+	}
+	synthetic.Namespace = schedule.Namespace
+	state := backlogState{Reconciler: &Reconciler{APIReader: reader}, backlog: synthetic}
+	item := v1.WorkflowBacklogItem{
+		Name:   "cycle",
+		Recipe: schedule.Spec.Recipe,
+		Inputs: schedule.Spec.Inputs,
+	}
+	doc, digest, err := state.loadRecipe(ctx, item)
+	if err != nil {
+		return v1.WorkflowRunSpec{}, "", err
+	}
+	spec, err := renderRecipeWithCycle(doc, synthetic, item, nil, &cycleCtx)
+	if err != nil {
+		return v1.WorkflowRunSpec{}, "", err
+	}
+	return spec, digest, nil
+}
+
 func renderRecipe(
 	r recipe, backlog *v1.WorkflowBacklog, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt,
+) (v1.WorkflowRunSpec, error) {
+	return renderRecipeWithCycle(r, backlog, item, prior, nil)
+}
+
+func renderRecipeWithCycle(
+	r recipe, backlog *v1.WorkflowBacklog, item v1.WorkflowBacklogItem,
+	prior []v1.WorkflowBacklogAttempt, cycleCtx *ScheduleCycleContext,
 ) (v1.WorkflowRunSpec, error) {
 	if err := checkInputs(r.Inputs, item.Inputs); err != nil {
 		return v1.WorkflowRunSpec{}, err
@@ -184,7 +259,7 @@ func renderRecipe(
 	case hasLeaseFields:
 		return v1.WorkflowRunSpec{}, fmt.Errorf("%w: lease fields require a backlog repository or scope", errInvalidRecipe)
 	}
-	if err := renderSteps(r, backlog.Spec.Scope, item, prior, &spec); err != nil {
+	if err := renderSteps(r, backlog.Spec.Scope, item, prior, cycleCtx, &spec); err != nil {
 		return v1.WorkflowRunSpec{}, err
 	}
 	return spec, nil
@@ -239,23 +314,26 @@ type priorAttemptContext struct {
 	Diagnostic      string `json:"diagnostic,omitempty"`
 }
 
-type instructionContext struct {
-	Scope           string                            `json:"scope,omitempty"`
-	Repository      string                            `json:"repository,omitempty"`
-	TargetBranch    string                            `json:"targetBranch,omitempty"`
-	Inputs          map[string]v1.WorkflowRecipeInput `json:"inputs,omitempty"`
-	PriorCandidate  string                            `json:"priorCandidate,omitempty"`
-	PriorDiagnostic string                            `json:"priorDiagnostic,omitempty"`
-	PriorAttempts   []priorAttemptContext             `json:"priorAttempts,omitempty"`
-}
-
 func renderSteps(
-	r recipe, scope string, item v1.WorkflowBacklogItem, prior []v1.WorkflowBacklogAttempt, spec *v1.WorkflowRunSpec,
+	r recipe, scope string, item v1.WorkflowBacklogItem,
+	prior []v1.WorkflowBacklogAttempt, cycleCtx *ScheduleCycleContext, spec *v1.WorkflowRunSpec,
 ) error {
 	envelope := instructionContext{Scope: scope, Inputs: item.Inputs}
 	if spec.RepositoryLease != nil {
 		envelope.Repository = spec.RepositoryLease.Repository
 		envelope.TargetBranch = spec.RepositoryLease.TargetBranch
+	}
+	if cycleCtx != nil {
+		envelope.Cycle = cycleCtx.Cycle
+		if cycleCtx.Cycle > 1 && (cycleCtx.LastPhase != "" || len(cycleCtx.PriorOutput) > 0) {
+			envelope.PriorCycle = &priorCycleContext{
+				Cycle:   cycleCtx.Cycle - 1,
+				Phase:   cycleCtx.LastPhase,
+				Reason:  cycleCtx.LastReason,
+				Message: cycleCtx.LastMessage,
+				Output:  cycleCtx.PriorOutput,
+			}
+		}
 	}
 	if len(prior) > 0 {
 		latest := prior[len(prior)-1]

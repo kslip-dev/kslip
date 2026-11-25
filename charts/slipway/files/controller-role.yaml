@@ -47,6 +47,7 @@ rules:
   resources:
   - agentclaims
   - assignments
+  - workflowruns
   verbs:
   - create
   - delete
@@ -76,6 +77,7 @@ rules:
   - pathleases/status
   - workflowbacklogs/status
   - workflowruns/status
+  - workflowschedules/status
   verbs:
   - get
   - patch
@@ -94,6 +96,7 @@ rules:
   resources:
   - changes
   - workflowbacklogs
+  - workflowschedules
   verbs:
   - get
   - list
@@ -109,16 +112,5 @@ rules:
   - delete
   - get
   - list
-  - update
-  - watch
-- apiGroups:
-  - slipway.dev
-  resources:
-  - workflowruns
-  verbs:
-  - create
-  - get
-  - list
-  - patch
   - update
   - watch
