@@ -1,0 +1,19 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowSchedule
+metadata:
+  name: continuous-blackbox-qa
+spec:
+  agentSet: qa-team
+  recipe:
+    name: rollout-validation-v1
+    key: recipe.yaml
+  inputs:
+    service: checkout
+    ring: staging
+    revision: main
+  scope: staging/checkout
+  mode: Continuous
+  cooldownSeconds: 30
+  failureBackoffSeconds: 120
+  historyLimit: 10
+  carryForwardOutput: true

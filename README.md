@@ -19,6 +19,7 @@ resources a team of agents needs on top.
 | [`Verifier`](docs/install.md#register-verifier-images) | A cluster-scoped, digest-pinned verification Job image that operators register and update dynamically without restarting the controller. |
 | [`WorkflowRun`](docs/concepts/workflowrun.md) | A graph of agent steps with result handoffs, gates, and optional Git landing. |
 | [`WorkflowBacklog`](docs/concepts/workflowbacklog.md) | An ordered list of recipe runs with a shared deadline and optional Git checkpoint. |
+| [`WorkflowSchedule`](docs/concepts/workflowschedule.md) | A recurring or continuous recipe loop with cooldowns, failure backoff, history pruning, and output carry-forward. |
 
 ```yaml
 apiVersion: slipway.dev/v1alpha1

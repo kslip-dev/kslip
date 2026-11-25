@@ -19,6 +19,7 @@
 | [Change](concepts/change.md) | How planner and builder seats take a request through to Git commits. |
 | [WorkflowRun](concepts/workflowrun.md) | How to sequence agent groups, validate handoffs, and land a tested Git commit. |
 | [WorkflowBacklog](concepts/workflowbacklog.md) | How to reuse recipes and run an ordered queue of workflows, with optional Git checkpointing. |
+| [WorkflowSchedule](concepts/workflowschedule.md) | How to run recurring or continuous recipe loops with cooldowns, backoff, history pruning, and output carry-forward. |
 
 ## Architecture
 
