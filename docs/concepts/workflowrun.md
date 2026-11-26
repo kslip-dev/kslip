@@ -166,9 +166,13 @@ deadline.
 A `land` step in a run with a repository lease uses the run-wide write
 paths. Omit the landing step's separate read and write fields in that case.
 Set `land.verification` to the name of a successful verifier dependency to
-require evidence for the exact candidate and base. Slipway fails the landing
-if the target changed after the base was recorded. The controller releases
-the run-wide lease after work and any push readback settle.
+require evidence for the exact candidate and base. By default Slipway fails the
+landing with `TargetAdvanced` if the target changed after the base was recorded.
+Set `land.allowDisjointRebase: true` to replay the verified candidate onto the
+live target when every target commit since `BaseCommit` touches only paths
+outside the run's declared `reads` and `writes` (overlapping target changes
+still fail with `TargetAdvanced`). The controller releases the run-wide lease
+after work and any push readback settle.
 
 [WorkflowBacklog](workflowbacklog.md) supplies the repository, target, and
 run-wide lease when it renders an immutable recipe as a WorkflowRun.

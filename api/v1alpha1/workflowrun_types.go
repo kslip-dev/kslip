@@ -172,6 +172,11 @@ type WorkflowLandStep struct {
 	// WritesFrom selects a result field containing the write patterns.
 	// +optional
 	WritesFrom *WorkflowFieldRef `json:"writesFrom,omitempty"`
+	// AllowDisjointRebase replays the verified candidate onto the live target
+	// branch when target commits since BaseCommit touch only paths outside the
+	// run's declared reads and writes.
+	// +optional
+	AllowDisjointRebase bool `json:"allowDisjointRebase,omitempty"`
 }
 
 // WorkflowStepOutput defines an output contract.

@@ -125,6 +125,11 @@ type MergeInput struct {
 	// Writes, when non-empty, restricts the net tree difference to paths
 	// matching at least one pattern.
 	Writes []v1.PathPattern
+	// ProtectedPaths holds reads union writes for disjoint-rebase checks.
+	ProtectedPaths []v1.PathPattern
+	// AllowDisjointRebase replays the candidate onto the live target when all
+	// target changes since ExpectedBase lie outside ProtectedPaths.
+	AllowDisjointRebase bool
 	// AuthHeader, when non-empty, supplies an HTTP extraHeader for this
 	// repository and isolates the subprocess from process-wide Git config.
 	AuthHeader string
@@ -215,7 +220,17 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 	}
 	if in.ExpectedBase != "" {
 		if baseCommit != in.ExpectedBase {
-			return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+			if !in.AllowDisjointRebase || len(writes) == 0 {
+				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+			}
+			rebased, ok, rebaseErr := repo.rebaseDisjoint(ctx, in.ExpectedBase, baseCommit, taskCommit, writes, in.ProtectedPaths)
+			if rebaseErr != nil {
+				return MergeResult{}, rebaseErr
+			}
+			if !ok {
+				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+			}
+			return a.push(ctx, repo, in, base, baseCommit, rebased, true)
 		}
 		if taskCommit == baseCommit {
 			return MergeResult{}, ErrCandidateUnchanged
@@ -568,4 +583,87 @@ func (repo gitRepository) checkPush(ctx context.Context, ref, oldBase, taskCommi
 		return MergeResult{BaseCommit: base, Moved: true}, nil
 	}
 	return MergeResult{}, fmt.Errorf("push fast-forward: %w", pushErr)
+}
+
+// rebaseDisjoint replays taskCommit (built on expectedBase) onto liveBase in
+// memory when liveBase fast-forwarded strictly on paths outside protected and
+// taskCommit modifies only paths covered by writes.
+func (repo gitRepository) rebaseDisjoint(
+	ctx context.Context, expectedBase, liveBase, taskCommit string,
+	writes, protected []v1.PathPattern,
+) (string, bool, error) {
+	if taskCommit == expectedBase {
+		return "", false, ErrCandidateUnchanged
+	}
+	targetForward, err := repo.ancestor(ctx, expectedBase, liveBase)
+	if err != nil || !targetForward {
+		return "", false, err
+	}
+	candidateForward, err := repo.ancestor(ctx, expectedBase, taskCommit)
+	if err != nil || !candidateForward {
+		return "", false, err
+	}
+	if err := repo.checkChangedPaths(ctx, expectedBase, taskCommit, writes); err != nil {
+		return "", false, err
+	}
+	checkPatterns := protected
+	if len(checkPatterns) == 0 {
+		checkPatterns = writes
+	}
+	disjoint, err := repo.checkDisjointPaths(ctx, expectedBase, liveBase, checkPatterns)
+	if err != nil || !disjoint {
+		return "", false, err
+	}
+	treeOut, err := repo.run(ctx, "merge-tree", "--write-tree", "--merge-base="+expectedBase, liveBase, taskCommit)
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			// Real merge conflict: fall back to TargetAdvanced.
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("merge-tree disjoint rebase: %w", err)
+	}
+	treeOID, _, _ := strings.Cut(treeOut, "\n")
+	treeOID = strings.TrimSpace(treeOID)
+	if !ValidCommit(treeOID) {
+		return "", false, fmt.Errorf("merge-tree produced invalid tree OID %q", treeOID)
+	}
+	rebased, err := repo.createRebasedCommit(ctx, liveBase, taskCommit, treeOID)
+	if err != nil {
+		return "", false, err
+	}
+	if err := repo.checkChangedPaths(ctx, liveBase, rebased, writes); err != nil {
+		return "", false, err
+	}
+	return rebased, true, nil
+}
+
+func (repo gitRepository) createRebasedCommit(ctx context.Context, parent, sourceCommit, treeOID string) (string, error) {
+	metaCmd := repo.command(ctx, "show", "-s", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", sourceCommit)
+	rawMeta, err := metaCmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("read candidate commit metadata: %w", err)
+	}
+	parts := bytes.SplitN(rawMeta, []byte{0}, 7)
+	if len(parts) != 7 {
+		return "", errors.New("unexpected candidate commit metadata format")
+	}
+	commitCmd := repo.command(ctx, "commit-tree", treeOID, "-p", parent)
+	commitCmd.Stdin = bytes.NewReader(parts[6])
+	commitCmd.Env = append(commitCmd.Env,
+		"GIT_AUTHOR_NAME="+string(parts[0]),
+		"GIT_AUTHOR_EMAIL="+string(parts[1]),
+		"GIT_AUTHOR_DATE="+string(parts[2]),
+		"GIT_COMMITTER_NAME="+string(parts[3]),
+		"GIT_COMMITTER_EMAIL="+string(parts[4]),
+		"GIT_COMMITTER_DATE="+string(parts[5]),
+	)
+	out, err := commitCmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("create rebased commit: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	sha := strings.TrimSpace(string(out))
+	if !ValidCommit(sha) {
+		return "", fmt.Errorf("commit-tree returned invalid commit %q", sha)
+	}
+	return sha, nil
 }

@@ -237,6 +237,9 @@ func renderRecipeWithCycle(
 		if base == "" {
 			base = backlog.Status.BaseCommit
 		}
+		if len(prior) > 0 && prior[len(prior)-1].Reason == "TargetAdvanced" {
+			base = ""
+		}
 		spec.RepositoryLease = &v1.WorkflowRepositoryLease{
 			Repository: backlog.Spec.Repository, GitCredentialsSecretRef: backlog.Spec.GitCredentialsSecretRef.DeepCopy(),
 			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,

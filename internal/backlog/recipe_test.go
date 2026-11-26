@@ -270,6 +270,67 @@ func TestRenderScopedBacklogLease(t *testing.T) {
 	}
 }
 
+func TestTargetAdvancedRepairRefreshesBaseCommit(t *testing.T) {
+	if !repairableRejection("TargetAdvanced") {
+		t.Fatal("TargetAdvanced must be repairable")
+	}
+	rec := recipe{
+		Writes: []v1.PathPattern{"pkg/a/**"},
+		Steps: []v1.WorkflowStep{
+			{Name: "build", Agent: &v1.WorkflowAgentStep{Group: "builder", Instructions: "Build"}},
+			{
+				Name: "verify", DependsOn: []string{"build"},
+				Verify: &v1.WorkflowVerifyStep{
+					Verifier:        "v",
+					CandidateBranch: &v1.WorkflowFieldRef{Step: "build", Field: "branch"},
+					Commit:          &v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+				},
+			},
+			{
+				Name: "land", DependsOn: []string{"verify"},
+				Land: &v1.WorkflowLandStep{
+					Verification:        "verify",
+					CandidateBranch:     v1.WorkflowFieldRef{Step: "build", Field: "branch"},
+					Commit:              v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+					AllowDisjointRebase: true,
+				},
+			},
+		},
+	}
+	backlog := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:     "team",
+			Repository:   "https://git.example.com/team/app.git",
+			TargetBranch: "main",
+		},
+		Status: v1.WorkflowBacklogStatus{
+			BaseCommit: strings.Repeat("a", 40),
+		},
+	}
+	item := v1.WorkflowBacklogItem{Name: "feature-a"}
+
+	// Ordinary VerificationRejected preserves BaseCommit.
+	verifyRetry, err := renderRecipe(rec, backlog, item, []v1.WorkflowBacklogAttempt{{Reason: "VerificationRejected"}})
+	if err != nil {
+		t.Fatalf("render verify retry: %v", err)
+	}
+	if verifyRetry.RepositoryLease.BaseCommit != strings.Repeat("a", 40) {
+		t.Fatalf("BaseCommit = %q, want pinned base on VerificationRejected", verifyRetry.RepositoryLease.BaseCommit)
+	}
+	if !verifyRetry.Steps[2].Land.AllowDisjointRebase {
+		t.Fatal("AllowDisjointRebase was not preserved on rendered land step")
+	}
+
+	// TargetAdvanced clears stale BaseCommit so the retry observes the live target tip.
+	rebaseRetry, err := renderRecipe(rec, backlog, item, []v1.WorkflowBacklogAttempt{{Reason: "TargetAdvanced"}})
+	if err != nil {
+		t.Fatalf("render rebase retry: %v", err)
+	}
+	if rebaseRetry.RepositoryLease.BaseCommit != "" {
+		t.Fatalf("BaseCommit = %q, want empty on TargetAdvanced retry", rebaseRetry.RepositoryLease.BaseCommit)
+	}
+}
+
 func parseInstructionContext(t *testing.T, instructions string) instructionContext {
 	t.Helper()
 	const marker = "Recipe inputs (JSON):\n"

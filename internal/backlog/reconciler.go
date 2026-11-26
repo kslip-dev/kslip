@@ -268,7 +268,7 @@ func (s backlogState) advanceAfterRun(
 }
 
 func repairableRejection(reason string) bool {
-	return reason == "VerificationRejected" || reason == "GateRejected"
+	return reason == "VerificationRejected" || reason == "GateRejected" || reason == "TargetAdvanced"
 }
 
 func outcomeMessage(attempt *v1.WorkflowBacklogAttempt, hasRepo bool) string {
