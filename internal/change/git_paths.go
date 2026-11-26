@@ -77,3 +77,53 @@ func matchChangedPaths(output io.Reader, writes []pathset.Pattern) error {
 		}
 	}
 }
+
+// checkDisjointPaths reports whether every path changed between oldBase and
+// newBase lies strictly outside protected (reads union writes).
+func (repo gitRepository) checkDisjointPaths(
+	ctx context.Context, oldBase, newBase string, protected []v1.PathPattern,
+) (bool, error) {
+	patterns := make([]pathset.Pattern, 0, len(protected))
+	for _, raw := range protected {
+		pattern, err := pathset.Parse(string(raw))
+		if err != nil {
+			return false, err
+		}
+		patterns = append(patterns, pattern)
+	}
+
+	cmd := repo.command(ctx, "diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none",
+		"--name-only", "--no-commit-id", oldBase, newBase, "--")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	disjoint, pathErr := matchDisjointPaths(pipe, patterns)
+	if pathErr != nil || !disjoint {
+		pathErr = errors.Join(pathErr, pipe.Close())
+	}
+	if err := cmd.Wait(); err != nil && pathErr == nil && disjoint {
+		pathErr = fmt.Errorf("list target drift paths: %w", err)
+	}
+	return disjoint, pathErr
+}
+
+func matchDisjointPaths(output io.Reader, protected []pathset.Pattern) (bool, error) {
+	paths := bufio.NewReader(output)
+	for {
+		raw, err := paths.ReadString(0)
+		if errors.Is(err, io.EOF) && raw == "" {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read target drift path: %w", err)
+		}
+		path := raw[:len(raw)-1]
+		if slices.ContainsFunc(protected, func(pattern pathset.Pattern) bool { return pattern.Matches(path) }) {
+			return false, nil
+		}
+	}
+}

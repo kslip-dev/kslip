@@ -272,6 +272,12 @@ spec:
                     land:
                       description: Land fast-forwards a Git branch.
                       properties:
+                        allowDisjointRebase:
+                          description: |-
+                            AllowDisjointRebase replays the verified candidate onto the live target
+                            branch when target commits since BaseCommit touch only paths outside the
+                            run's declared reads and writes.
+                          type: boolean
                         candidateBranch:
                           description: CandidateBranch selects the result field that
                             contains the candidate branch.

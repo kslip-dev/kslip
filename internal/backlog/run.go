@@ -120,7 +120,7 @@ func (s backlogState) recordOutcome(run *v1.WorkflowRun, attempt *v1.WorkflowBac
 	if attempt.CandidateCommit == "" {
 		attempt.CandidateCommit = candidateCommitFromSteps(run)
 	}
-	if s.backlog.Status.BaseCommit == "" {
+	if s.backlog.Status.BaseCommit == "" || (s.backlog.Status.LastPublishedCommit == "" && run.Status.BaseCommit != "") {
 		s.backlog.Status.BaseCommit = run.Status.BaseCommit
 	}
 }

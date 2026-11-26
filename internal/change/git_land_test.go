@@ -174,3 +174,76 @@ func TestGitLandResolvesLostResponseByExactCommit(t *testing.T) {
 	g.Expect(target).To(BeEmpty())
 	g.Expect(landed).To(BeFalse())
 }
+
+func TestGitLandDisjointAutoRebaseAndOverlapRejection(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	f.git(f.bare, "config", "uploadpack.allowFilter", "true")
+
+	// Seed base commit with go.mod, pkg/a/a.go, and docs/readme.md.
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "pkg/a"), 0750)).To(Succeed())
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "docs"), 0750)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "go.mod"), []byte("module example.com/app\n"), 0600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "pkg/a/a.go"), []byte("package a\n"), 0600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "docs/readme.md"), []byte("initial\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "-A")
+	f.git(f.work, "commit", "-m", "Seed base")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/main")
+	baseSHA := f.base()
+
+	// Candidate branch builds on baseSHA modifying ONLY pkg/a/feature.go.
+	f.git(f.work, "switch", "--create", "task", baseSHA)
+	g.Expect(os.WriteFile(filepath.Join(f.work, "pkg/a/feature.go"), []byte("package a\nfunc F() int { return 42 }\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "pkg/a/feature.go")
+	f.git(f.work, "commit", "-m", "Add feature F")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/task")
+	candSHA := f.git(f.work, "rev-parse", "HEAD")
+
+	// Sibling advances main on a strictly disjoint path (docs/readme.md).
+	f.git(f.work, "switch", "main")
+	g.Expect(os.WriteFile(filepath.Join(f.work, "docs/readme.md"), []byte("updated by sibling\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "docs/readme.md")
+	f.git(f.work, "commit", "-m", "Sibling doc update")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/main")
+	disjointTip := f.base()
+
+	a := GitMerger{CheckLease: acceptLease}
+	writes := []v1.PathPattern{"pkg/a/**"}
+	protected := []v1.PathPattern{"go.mod", "pkg/a/**"}
+
+	// Default (AllowDisjointRebase=false) rejects target drift.
+	in := f.input(nil)
+	in.ExpectedBase = baseSHA
+	in.Commit = candSHA
+	in.ProtectedPaths = protected
+	result, err := a.Land(t.Context(), in, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.Moved).To(BeTrue())
+	g.Expect(result.BaseCommit).To(Equal(disjointTip))
+
+	// With AllowDisjointRebase=true, disjoint sibling commit is preserved and candidate replays cleanly onto main.
+	in.AllowDisjointRebase = true
+	result, err = a.Land(t.Context(), in, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.Moved).To(BeFalse())
+	g.Expect(result.PushStarted).To(BeTrue())
+	g.Expect(result.Commit).NotTo(Equal(candSHA))
+	g.Expect(f.base()).To(Equal(result.Commit))
+	g.Expect(f.git(f.bare, "show", result.Commit+":docs/readme.md")).To(Equal("updated by sibling"))
+	g.Expect(f.git(f.bare, "show", result.Commit+":pkg/a/feature.go")).To(ContainSubstring("return 42"))
+	g.Expect(f.git(f.bare, "show", "-s", "--format=%s", result.Commit)).To(Equal("Add feature F"))
+
+	// When main drifts on a declared read path (go.mod), disjoint rebase MUST refuse and return Moved=true.
+	f.git(f.work, "switch", "--force-create", "overlap-main", baseSHA)
+	g.Expect(os.WriteFile(filepath.Join(f.work, "go.mod"), []byte("module example.com/app\ngo 1.27\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "go.mod")
+	f.git(f.work, "commit", "-m", "Update go.mod")
+	overlapTip := f.git(f.work, "rev-parse", "HEAD")
+	f.git(f.work, "push", "--force", f.bare, "HEAD:refs/heads/main")
+
+	result, err = a.Land(t.Context(), in, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.Moved).To(BeTrue())
+	g.Expect(result.BaseCommit).To(Equal(overlapTip))
+	g.Expect(f.base()).To(Equal(overlapTip))
+}

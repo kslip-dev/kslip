@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -144,7 +145,10 @@ func (s runState) land(
 	defer cancel()
 	input := change.MergeInput{
 		Repository: spec.Land.Repository, BaseBranch: spec.Land.TargetBranch, TaskBranch: inputs.candidateBranch,
-		Commit: inputs.commit, Lease: key, ExpectedBase: s.run.Status.BaseCommit, AuthHeader: authHeader,
+		Commit: inputs.commit, Lease: key, ExpectedBase: s.run.Status.BaseCommit,
+		ProtectedPaths:      slices.Concat(inputs.reads, inputs.writes),
+		AllowDisjointRebase: spec.Land.AllowDisjointRebase,
+		AuthHeader:          authHeader,
 	}
 	result, err := merger.Land(attempt, input, inputs.writes)
 	if result.PushStarted && result.Moved {
