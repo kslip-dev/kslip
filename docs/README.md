@@ -20,6 +20,7 @@
 | [WorkflowRun](concepts/workflowrun.md) | How to sequence agent groups, validate handoffs, and land a tested Git commit. |
 | [WorkflowBacklog](concepts/workflowbacklog.md) | How to reuse recipes and run an ordered queue of workflows, with optional Git checkpointing. |
 | [WorkflowSchedule](concepts/workflowschedule.md) | How to run recurring or continuous recipe loops with cooldowns, backoff, history pruning, and output carry-forward. |
+| [WorkflowDispatch](concepts/workflowdispatch.md) | How to fan out structured WorkflowRun step outputs into parallel WorkflowBacklogs across target AgentSets. |
 
 ## Architecture
 

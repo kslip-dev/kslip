@@ -1,0 +1,660 @@
+/*
+Copyright The Slipway Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package dispatch watches succeeded WorkflowRuns and fans out structured step
+// output arrays into parallel WorkflowBacklogs routed to target AgentSets.
+package dispatch
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	"github.com/tflynn3/slipway/internal/change"
+)
+
+const (
+	defaultMaxConcurrent  = 4
+	defaultMaxItemsPerRun = 8
+	defaultHistoryLimit   = 20
+	defaultBacklogTimeout = 3600
+	maxProcessedRunUIDs   = 50
+	maxRecipeInputBytes   = 1024
+
+	dispatchSourceRunAnnotation = "slipway.dev/dispatch-source-run"
+	dispatchSourceUIDAnnotation = "slipway.dev/dispatch-source-uid"
+	dispatchKeyAnnotation       = "slipway.dev/dispatch-key"
+)
+
+var (
+	scopeKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
+	invalidDNSChars = regexp.MustCompile(`[^a-z0-9-]+`)
+)
+
+// Reconciler drives event-driven WorkflowBacklog fan-out for WorkflowDispatches.
+type Reconciler struct {
+	client.Client
+	APIReader client.Reader
+	Recorder  events.EventRecorder
+	Now       func() time.Time
+}
+
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowdispatches,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowdispatches/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowbacklogs,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch
+// +kubebuilder:rbac:groups=slipway.dev,resources=agentsets,verbs=get;list;watch
+
+// SetupWithManager watches WorkflowDispatches, their owned WorkflowBacklogs, and
+// source WorkflowRuns in the same namespace.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1.WorkflowDispatch{}).
+		Owns(&v1.WorkflowBacklog{}).
+		Watches(&v1.WorkflowRun{}, handler.EnqueueRequestsFromMapFunc(r.dispatchesForRun)).
+		Complete(r)
+}
+
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Reconciler) dispatchesForRun(ctx context.Context, obj client.Object) []reconcile.Request {
+	run, ok := obj.(*v1.WorkflowRun)
+	if !ok || run.Status.Phase != v1.WorkflowRunSucceeded {
+		return nil
+	}
+	var list v1.WorkflowDispatchList
+	if err := r.reader().List(ctx, &list, client.InNamespace(run.Namespace)); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		d := &list.Items[i]
+		if matchesSource(d.Spec.Source, run) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
+		}
+	}
+	return reqs
+}
+
+// Reconcile tracks owned backlogs, prunes finished history, and dispatches items
+// from newly succeeded source WorkflowRuns.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	disp := &v1.WorkflowDispatch{}
+	if err := r.reader().Get(ctx, req.NamespacedName, disp); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !disp.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	stored := disp.Status.DeepCopy()
+	disp.Status.ObservedGeneration = disp.Generation
+	err := r.advance(ctx, disp)
+	if !equality.Semantic.DeepEqual(stored, &disp.Status) {
+		err = errors.Join(err, r.Status().Update(ctx, disp))
+	}
+	return ctrl.Result{}, err
+}
+
+func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) error {
+	if err := validateDispatch(disp.Spec); err != nil {
+		setReady(disp, metav1.ConditionFalse, "InvalidDispatch", err.Error())
+		return nil
+	}
+
+	active, activeKeys, finished, err := r.inspectOwnedBacklogs(ctx, disp)
+	if err != nil {
+		return err
+	}
+	disp.Status.ActiveBacklogs = active
+	if err := r.pruneHistory(ctx, disp, finished); err != nil {
+		return err
+	}
+
+	if disp.Spec.Suspend {
+		setReady(disp, metav1.ConditionFalse, "Suspended", "dispatch is suspended")
+		return nil
+	}
+
+	maxConc := effectiveMaxConcurrent(disp.Spec)
+	if len(active) >= maxConc {
+		setReady(disp, metav1.ConditionTrue, "AtCapacity",
+			fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+		return nil
+	}
+
+	pendingRuns, err := r.pendingSourceRuns(ctx, disp)
+	if err != nil {
+		return err
+	}
+	if len(pendingRuns) == 0 {
+		setReady(disp, metav1.ConditionTrue, "Watching",
+			fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+		return nil
+	}
+
+	agentSets, err := r.boundAgentSets(ctx, disp.Namespace)
+	if err != nil {
+		return err
+	}
+
+	for i := range pendingRuns {
+		if len(active) >= maxConc {
+			setReady(disp, metav1.ConditionTrue, "AtCapacity",
+				fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+			return nil
+		}
+		run := &pendingRuns[i]
+		dispatched, skipped, hitCap, procErr := r.dispatchSourceRun(ctx, disp, run, activeKeys, agentSets, maxConc-len(active))
+		if procErr != nil {
+			return procErr
+		}
+		if hitCap {
+			active, _, _, listErr := r.inspectOwnedBacklogs(ctx, disp)
+			if listErr != nil {
+				return listErr
+			}
+			disp.Status.ActiveBacklogs = active
+			setReady(disp, metav1.ConditionTrue, "AtCapacity",
+				fmt.Sprintf("dispatched %d item(s) from %s; waiting for capacity", dispatched, run.Name))
+			return nil
+		}
+		recordProcessedRun(disp, run, dispatched, skipped, r.now())
+		if r.Recorder != nil {
+			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "SourceProcessed", "Dispatch",
+				"Processed source WorkflowRun %s (dispatched=%d, skipped=%d)", run.Name, dispatched, skipped)
+		}
+		active, activeKeys, _, err = r.inspectOwnedBacklogs(ctx, disp)
+		if err != nil {
+			return err
+		}
+		disp.Status.ActiveBacklogs = active
+	}
+
+	setReady(disp, metav1.ConditionTrue, "Watching",
+		fmt.Sprintf("%d/%d concurrent backlogs active", len(disp.Status.ActiveBacklogs), maxConc))
+	return nil
+}
+
+func (r *Reconciler) inspectOwnedBacklogs(
+	ctx context.Context, disp *v1.WorkflowDispatch,
+) ([]string, map[string]bool, []v1.WorkflowBacklog, error) {
+	var list v1.WorkflowBacklogList
+	if err := r.reader().List(ctx, &list, client.InNamespace(disp.Namespace)); err != nil {
+		return nil, nil, nil, err
+	}
+	var active []string
+	activeKeys := make(map[string]bool)
+	var finished []v1.WorkflowBacklog
+	for _, bl := range list.Items {
+		if !metav1.IsControlledBy(&bl, disp) || bl.DeletionTimestamp != nil {
+			continue
+		}
+		if isBacklogActive(bl.Status.Phase) {
+			active = append(active, bl.Name)
+			if key := bl.Annotations[dispatchKeyAnnotation]; key != "" {
+				activeKeys[key] = true
+			}
+		} else {
+			finished = append(finished, bl)
+		}
+	}
+	slices.Sort(active)
+	return active, activeKeys, finished, nil
+}
+
+func isBacklogActive(phase string) bool {
+	return phase == "" || phase == v1.BacklogRunning || phase == v1.BacklogStopping
+}
+
+func (r *Reconciler) pruneHistory(ctx context.Context, disp *v1.WorkflowDispatch, finished []v1.WorkflowBacklog) error {
+	limit := int(disp.Spec.HistoryLimit)
+	if limit <= 0 {
+		limit = defaultHistoryLimit
+	}
+	if len(finished) <= limit {
+		return nil
+	}
+	slices.SortFunc(finished, func(a, b v1.WorkflowBacklog) int {
+		if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	for i := range len(finished) - limit {
+		if err := client.IgnoreNotFound(r.Delete(ctx, &finished[i])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) pendingSourceRuns(ctx context.Context, disp *v1.WorkflowDispatch) ([]v1.WorkflowRun, error) {
+	var list v1.WorkflowRunList
+	if err := r.reader().List(ctx, &list, client.InNamespace(disp.Namespace)); err != nil {
+		return nil, err
+	}
+	var pending []v1.WorkflowRun
+	for _, run := range list.Items {
+		if run.Status.Phase != v1.WorkflowRunSucceeded || run.DeletionTimestamp != nil {
+			continue
+		}
+		if slices.Contains(disp.Status.ProcessedRunUIDs, run.UID) {
+			continue
+		}
+		if matchesSource(disp.Spec.Source, &run) {
+			pending = append(pending, run)
+		}
+	}
+	slices.SortFunc(pending, func(a, b v1.WorkflowRun) int {
+		if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return pending, nil
+}
+
+func (r *Reconciler) boundAgentSets(ctx context.Context, namespace string) (map[string]int32, error) {
+	var list v1.AgentSetList
+	if err := r.reader().List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	bound := make(map[string]int32, len(list.Items))
+	for _, as := range list.Items {
+		bound[as.Name] = as.Status.BoundReplicas
+	}
+	return bound, nil
+}
+
+func (r *Reconciler) dispatchSourceRun(
+	ctx context.Context, disp *v1.WorkflowDispatch, run *v1.WorkflowRun,
+	activeKeys map[string]bool, boundSets map[string]int32, slots int,
+) (int32, int32, bool, error) {
+	items, err := extractItems(run, disp.Spec.Source.Step, disp.Spec.Source.ItemsField)
+	if err != nil {
+		if r.Recorder != nil {
+			r.Recorder.Eventf(disp, nil, corev1.EventTypeWarning, "ItemSkipped", "Extract",
+				"Source WorkflowRun %s produced no usable items: %v", run.Name, err)
+		}
+		return 0, 0, false, nil
+	}
+	maxItems := int(disp.Spec.MaxItemsPerRun)
+	if maxItems <= 0 {
+		maxItems = defaultMaxItemsPerRun
+	}
+	if len(items) > maxItems {
+		items = items[:maxItems]
+	}
+
+	var dispatched, skipped int32
+	for idx, item := range items {
+		blName := deterministicBacklogName(disp.UID, run.UID, idx)
+		existing := &v1.WorkflowBacklog{}
+		if getErr := r.reader().Get(ctx, client.ObjectKey{Namespace: disp.Namespace, Name: blName}, existing); getErr == nil {
+			continue
+		} else if !apierrors.IsNotFound(getErr) {
+			return dispatched, skipped, false, getErr
+		}
+
+		dedupeKey := ""
+		if disp.Spec.DedupeKeyField != "" {
+			dedupeKey = scalarString(item[disp.Spec.DedupeKeyField])
+			if dedupeKey != "" && activeKeys[dedupeKey] {
+				skipped++
+				r.emitSkipped(disp, run.Name, idx, "duplicate active key "+dedupeKey)
+				continue
+			}
+		}
+
+		targetAS, ok := selectAgentSet(disp.Spec, item, boundSets)
+		if !ok {
+			skipped++
+			r.emitSkipped(disp, run.Name, idx, "target AgentSet unavailable and fallback disabled")
+			continue
+		}
+
+		if slots <= 0 {
+			return dispatched, skipped, true, nil
+		}
+
+		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey)
+		if err := r.Create(ctx, bl); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				continue
+			}
+			return dispatched, skipped, false, err
+		}
+		slots--
+		dispatched++
+		disp.Status.DispatchedItems++
+		if dedupeKey != "" {
+			activeKeys[dedupeKey] = true
+		}
+		if r.Recorder != nil {
+			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "BacklogDispatched", "Dispatch",
+				"Dispatched WorkflowBacklog %s to AgentSet %s from %s", bl.Name, targetAS, run.Name)
+		}
+	}
+	return dispatched, skipped, false, nil
+}
+
+func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx int, reason string) {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "ItemSkipped", "Skip",
+			"Skipped item %d from %s: %s", idx, runName, reason)
+	}
+}
+
+func buildBacklog(
+	disp *v1.WorkflowDispatch, run *v1.WorkflowRun, blName string, idx int,
+	item map[string]any, targetAS, dedupeKey string,
+) *v1.WorkflowBacklog {
+	inputs := make(map[string]v1.WorkflowRecipeInput, len(disp.Spec.Inputs)+len(disp.Spec.InputMappings))
+	maps.Copy(inputs, disp.Spec.Inputs)
+	for param, field := range disp.Spec.InputMappings {
+		if raw, exists := item[field]; exists {
+			inputs[param] = v1.WorkflowRecipeInput(boundedInputValue(raw))
+		}
+	}
+
+	rawItemName := ""
+	if disp.Spec.ItemNameField != "" {
+		rawItemName = scalarString(item[disp.Spec.ItemNameField])
+	}
+	if rawItemName == "" {
+		rawItemName = dedupeKey
+	}
+	itemName := sanitizeItemName(rawItemName, fmt.Sprintf("item-%d", idx+1))
+
+	timeout := disp.Spec.BacklogTimeoutSeconds
+	if timeout <= 0 {
+		timeout = defaultBacklogTimeout
+	}
+	annotations := map[string]string{
+		dispatchSourceRunAnnotation: run.Name,
+		dispatchSourceUIDAnnotation: string(run.UID),
+	}
+	if dedupeKey != "" {
+		annotations[dispatchKeyAnnotation] = dedupeKey
+	}
+
+	return &v1.WorkflowBacklog{
+		Namespace:   disp.Namespace,
+		Name:        blName,
+		Annotations: annotations,
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(disp, v1.GroupVersion.WithKind("WorkflowDispatch")),
+		},
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:                targetAS,
+			Scope:                   disp.Spec.Scope,
+			Repository:              disp.Spec.Repository,
+			GitCredentialsSecretRef: disp.Spec.GitCredentialsSecretRef.DeepCopy(),
+			TargetBranch:            disp.Spec.TargetBranch,
+			TimeoutSeconds:          timeout,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:           itemName,
+				Recipe:         disp.Spec.Recipe,
+				Inputs:         inputs,
+				RepairAttempts: disp.Spec.RepairAttempts,
+			}},
+		},
+	}
+}
+
+func selectAgentSet(spec v1.WorkflowDispatchSpec, item map[string]any, boundSets map[string]int32) (string, bool) {
+	if spec.AgentSetField != "" {
+		requested := strings.TrimSpace(scalarString(item[spec.AgentSetField]))
+		if requested != "" && len(validation.IsDNS1123Subdomain(requested)) == 0 {
+			if boundSets[requested] > 0 {
+				return requested, true
+			}
+			if spec.FallbackToDefaultAgentSet != nil && !*spec.FallbackToDefaultAgentSet {
+				return "", false
+			}
+		}
+	}
+	return spec.DefaultAgentSet, true
+}
+
+func matchesSource(src v1.WorkflowDispatchSource, run *v1.WorkflowRun) bool {
+	if src.ScheduleName != "" {
+		for _, ref := range run.OwnerReferences {
+			if ref.Controller != nil && *ref.Controller && ref.Kind == "WorkflowSchedule" && ref.Name == src.ScheduleName {
+				return true
+			}
+		}
+		return false
+	}
+	if src.Selector != nil {
+		sel, err := metav1.LabelSelectorAsSelector(src.Selector)
+		if err != nil {
+			return false
+		}
+		return sel.Matches(labels.Set(run.Labels))
+	}
+	return false
+}
+
+func extractItems(run *v1.WorkflowRun, stepName, itemsField string) ([]map[string]any, error) {
+	for _, st := range run.Status.Steps {
+		if st.Name != stepName || st.Output == nil || len(st.Output.Raw) == 0 {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(st.Output.Raw, &obj); err != nil {
+			return nil, fmt.Errorf("decode step %q output: %w", stepName, err)
+		}
+		rawItems, ok := obj[itemsField]
+		if !ok {
+			return nil, fmt.Errorf("step %q output missing field %q", stepName, itemsField)
+		}
+		var items []map[string]any
+		if err := json.Unmarshal(rawItems, &items); err != nil {
+			return nil, fmt.Errorf("decode %q as object array: %w", itemsField, err)
+		}
+		return items, nil
+	}
+	return nil, fmt.Errorf("step %q has no JSON output", stepName)
+}
+
+func recordProcessedRun(disp *v1.WorkflowDispatch, run *v1.WorkflowRun, dispatched, skipped int32, now time.Time) {
+	disp.Status.DispatchedRuns++
+	disp.Status.LastSourceRun = &v1.WorkflowDispatchSourceRun{
+		RunName:     run.Name,
+		RunUID:      run.UID,
+		Dispatched:  dispatched,
+		Skipped:     skipped,
+		ProcessedAt: new(metav1.NewTime(now)),
+	}
+	disp.Status.ProcessedRunUIDs = append(disp.Status.ProcessedRunUIDs, run.UID)
+	if len(disp.Status.ProcessedRunUIDs) > maxProcessedRunUIDs {
+		disp.Status.ProcessedRunUIDs = disp.Status.ProcessedRunUIDs[len(disp.Status.ProcessedRunUIDs)-maxProcessedRunUIDs:]
+	}
+}
+
+func deterministicBacklogName(dispUID, runUID types.UID, idx int) string {
+	d := shortUID(string(dispUID))
+	r := shortUID(string(runUID))
+	return fmt.Sprintf("dispatch-%s-%s-%d", d, r, idx+1)
+}
+
+func shortUID(uid string) string {
+	clean := strings.ReplaceAll(strings.ToLower(uid), "-", "")
+	if len(clean) > 8 {
+		return clean[:8]
+	}
+	if clean == "" {
+		return "00000000"
+	}
+	return clean
+}
+
+func sanitizeItemName(raw, fallback string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = invalidDNSChars.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 63 {
+		s = strings.TrimRight(s[:63], "-")
+	}
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func scalarString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		raw, err := json.Marshal(x)
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	}
+}
+
+func boundedInputValue(v any) string {
+	var s string
+	switch x := v.(type) {
+	case []any:
+		parts := make([]string, 0, len(x))
+		allScalar := true
+		for _, elem := range x {
+			switch elem.(type) {
+			case string, float64, bool:
+				parts = append(parts, scalarString(elem))
+			default:
+				allScalar = false
+			}
+		}
+		if allScalar {
+			s = strings.Join(parts, ",")
+		} else {
+			s = scalarString(x)
+		}
+	default:
+		s = scalarString(v)
+	}
+	if len(s) > maxRecipeInputBytes {
+		return strings.ToValidUTF8(s[:maxRecipeInputBytes], "")
+	}
+	return s
+}
+
+func effectiveMaxConcurrent(spec v1.WorkflowDispatchSpec) int {
+	if spec.MaxConcurrent <= 0 {
+		return defaultMaxConcurrent
+	}
+	return int(spec.MaxConcurrent)
+}
+
+func validateDispatch(spec v1.WorkflowDispatchSpec) error {
+	if (spec.Source.ScheduleName != "") == (spec.Source.Selector != nil) {
+		return errors.New("source must set exactly one of scheduleName and selector")
+	}
+	if spec.Source.Selector != nil {
+		if _, err := metav1.LabelSelectorAsSelector(spec.Source.Selector); err != nil {
+			return fmt.Errorf("source.selector: %w", err)
+		}
+	}
+	if bad := validation.IsDNS1123Subdomain(spec.DefaultAgentSet); len(bad) != 0 {
+		return fmt.Errorf("defaultAgentSet: %s", strings.Join(bad, ", "))
+	}
+	hasRepo := spec.Repository != ""
+	hasBranch := spec.TargetBranch != ""
+	hasScope := spec.Scope != ""
+	if hasRepo != hasBranch {
+		return errors.New("repository and targetBranch must be set together")
+	}
+	if hasScope && hasRepo {
+		return errors.New("set at most one of scope and repository")
+	}
+	if spec.GitCredentialsSecretRef != nil && !hasRepo {
+		return errors.New("gitCredentialsSecretRef requires repository")
+	}
+	if hasScope && (len(spec.Scope) > 253 || !scopeKeyPattern.MatchString(spec.Scope)) {
+		return errors.New("scope must be a domain/path key without a scheme")
+	}
+	if hasRepo {
+		if _, err := change.RepositoryKey(spec.Repository); err != nil {
+			return err
+		}
+		if err := change.ValidateBranch(spec.TargetBranch); err != nil {
+			return err
+		}
+	}
+	if len(spec.Inputs)+len(spec.InputMappings) > 16 {
+		return errors.New("combined inputs and inputMappings must not exceed 16 entries")
+	}
+	return nil
+}
+
+func setReady(disp *v1.WorkflowDispatch, status metav1.ConditionStatus, reason, msg string) {
+	meta.SetStatusCondition(&disp.Status.Conditions, metav1.Condition{
+		Type:               v1.WorkflowDispatchConditionReady,
+		Status:             status,
+		Reason:             reason,
+		Message:            msg,
+		ObservedGeneration: disp.Generation,
+	})
+}

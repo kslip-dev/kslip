@@ -1,0 +1,35 @@
+apiVersion: slipway.dev/v1alpha1
+kind: WorkflowDispatch
+metadata:
+  name: leadership-fanout
+  namespace: team-a
+spec:
+  source:
+    scheduleName: leadership-loop
+    step: architect
+    itemsField: workItems
+  defaultAgentSet: core-eng
+  agentSetField: targetAgentSet
+  fallbackToDefaultAgentSet: true
+  dedupeKeyField: issueNumber
+  itemNameField: name
+  recipe:
+    name: feature-delivery-recipe-v1
+    key: recipe.yaml
+  inputs:
+    product: app
+  inputMappings:
+    title: title
+    issueNumber: issueNumber
+    instructions: instructions
+    writes: writes
+  repository: https://git.example.com/team/app.git
+  targetBranch: main
+  gitCredentialsSecretRef:
+    name: app-git-credentials
+    key: authorization-header
+  repairAttempts: 3
+  backlogTimeoutSeconds: 5400
+  maxConcurrent: 4
+  maxItemsPerRun: 6
+  historyLimit: 20
