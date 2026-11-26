@@ -57,6 +57,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&WorkflowBacklogList{},
 		&WorkflowSchedule{},
 		&WorkflowScheduleList{},
+		&WorkflowDispatch{},
+		&WorkflowDispatchList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

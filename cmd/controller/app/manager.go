@@ -42,6 +42,7 @@ import (
 	"github.com/tflynn3/slipway/internal/backlog"
 	"github.com/tflynn3/slipway/internal/change"
 	"github.com/tflynn3/slipway/internal/controller"
+	"github.com/tflynn3/slipway/internal/dispatch"
 	"github.com/tflynn3/slipway/internal/gitlimit"
 	"github.com/tflynn3/slipway/internal/kagent"
 	"github.com/tflynn3/slipway/internal/schedule"
@@ -230,6 +231,10 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	schedules := &schedule.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder}
 	if err := schedules.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register WorkflowSchedule reconciler: %w", err)
+	}
+	dispatches := &dispatch.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder}
+	if err := dispatches.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register WorkflowDispatch reconciler: %w", err)
 	}
 	if notices != nil {
 		return addNotifications(mgr, opts, notices)
