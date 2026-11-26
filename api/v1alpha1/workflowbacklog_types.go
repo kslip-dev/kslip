@@ -47,6 +47,8 @@ type WorkflowBacklogItem struct {
 	// +kubebuilder:validation:MaxProperties=16
 	Inputs map[string]WorkflowRecipeInput `json:"inputs,omitempty"`
 	// RepairAttempts limits retries after a verifier or step gate rejects a run.
+	// Runs that fail only because the target advanced (TargetAdvanced) are retried
+	// separately, up to twice this number, without spending the repair budget.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3

@@ -260,15 +260,41 @@ func (s backlogState) advanceAfterRun(
 			return ctrl.Result{}, nil
 		}
 		return s.plan(ctx, index+1, nil)
-	case repairableRejection(attempt.Reason) && len(current.Attempts) <= int(item.RepairAttempts):
+	case repairableRejection(attempt.Reason) && withinRepairBudget(current.Attempts, item.RepairAttempts):
 		return s.plan(ctx, index, current)
 	default:
 		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt, hasRepo))), nil
 	}
 }
 
+// Attempt reasons that let an item retry instead of pausing.
+const (
+	reasonVerificationRejected = "VerificationRejected"
+	reasonGateRejected         = "GateRejected"
+	reasonTargetAdvanced       = "TargetAdvanced"
+)
+
 func repairableRejection(reason string) bool {
-	return reason == "VerificationRejected" || reason == "GateRejected" || reason == "TargetAdvanced"
+	return reason == reasonVerificationRejected || reason == reasonGateRejected || reason == reasonTargetAdvanced
+}
+
+// withinRepairBudget reports whether an item may retry after a repairable rejection.
+// Only rejections of the candidate itself (VerificationRejected, GateRejected) spend
+// RepairAttempts. TargetAdvanced means the target branch moved under an otherwise
+// acceptable candidate; with several items landing in parallel it is routine and says
+// nothing about the candidate, so it draws on a separate allowance of twice the repair
+// budget. That still bounds the loop and keeps RepairAttempts=0 meaning "no retries".
+func withinRepairBudget(attempts []v1.WorkflowBacklogAttempt, repairAttempts int32) bool {
+	rejected, advanced := 0, 0
+	for _, a := range attempts {
+		switch a.Reason {
+		case reasonVerificationRejected, reasonGateRejected:
+			rejected++
+		case reasonTargetAdvanced:
+			advanced++
+		}
+	}
+	return rejected <= int(repairAttempts) && advanced <= 2*int(repairAttempts)
 }
 
 func outcomeMessage(attempt *v1.WorkflowBacklogAttempt, hasRepo bool) string {

@@ -124,8 +124,10 @@ spec:
                       - name
                       type: object
                     repairAttempts:
-                      description: RepairAttempts limits retries after a verifier
-                        or step gate rejects a run.
+                      description: |-
+                        RepairAttempts limits retries after a verifier or step gate rejects a run.
+                        Runs that fail only because the target advanced (TargetAdvanced) are retried
+                        separately, up to twice this number, without spending the repair budget.
                       format: int32
                       maximum: 3
                       minimum: 0
