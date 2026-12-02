@@ -22,5 +22,6 @@ advisory unless they ask not to be.
 
 ## Supported versions
 
-Security fixes are made on the `main` branch and included in the release that
-follows.
+Security fixes land on the `main` branch and ship in the release cut from
+`main`. See [RELEASES.md](RELEASES.md) for the versioning policy and release
+artifact verification instructions.

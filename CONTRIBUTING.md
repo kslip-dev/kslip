@@ -79,8 +79,9 @@ kslip does at that commit, and nothing else.
 - Keep history out of the documentation. Git records what changed and when.
 - Leave no markers for unfinished work in any file.
 
-These standards cover every Markdown file and the comments on API types, which
-become reference documentation. `make verify-docs` checks them.
+These standards cover every Markdown file (except [CHANGELOG.md](CHANGELOG.md),
+which records release history) and the comments on API types, which become
+reference documentation. `make verify-docs` checks them.
 
 ## Developer Certificate of Origin
 

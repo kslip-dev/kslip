@@ -1,0 +1,198 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate SemVer tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${TAG}"
+            exit 1
+          fi
+
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run full verification and vulnerability scan
+        run: make verify vulncheck
+
+  release:
+    name: Build, sign, and publish
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE_NAME: ghcr.io/kslip-dev/kslip
+      CHART_REGISTRY: oci://ghcr.io/kslip-dev/charts
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute release metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern=v{{version}}
+            type=semver,pattern=v{{major}}.{{minor}}
+
+      - name: Build and push multi-architecture controller image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+          sbom: true
+          provenance: mode=max
+
+      - name: Sign controller image with Cosign
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_NAME}@${IMAGE_DIGEST}"
+
+      - name: Attest controller image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: Package, push, and sign Helm chart
+        id: chart
+        env:
+          TAG: ${{ github.ref_name }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          make helm
+          chart_version="${TAG#v}"
+          mkdir -p dist
+          printf '%s' "${GHCR_TOKEN}" | bin/helm registry login "${REGISTRY}" --username "${GHCR_ACTOR}" --password-stdin
+          bin/helm package charts/kslip \
+            --version "${chart_version}" \
+            --app-version "${TAG}" \
+            --destination dist
+          push_output="$(bin/helm push "dist/kslip-${chart_version}.tgz" "${CHART_REGISTRY}" 2>&1)"
+          echo "${push_output}"
+          chart_digest="$(printf '%s\n' "${push_output}" | awk '/^Digest:/ {print $2}')"
+          if [ -z "${chart_digest}" ]; then
+            echo "Failed to extract OCI chart digest from helm push output"
+            exit 1
+          fi
+          cosign sign --yes "ghcr.io/kslip-dev/charts/kslip@${chart_digest}"
+          echo "version=${chart_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Render install manifest
+        env:
+          TAG: ${{ github.ref_name }}
+          CHART_VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          bin/helm template kslip "dist/kslip-${CHART_VERSION}.tgz" \
+            --namespace kslip-system --include-crds --kube-version 1.32.0 \
+            --set "image.repository=${IMAGE_NAME}" \
+            --set "image.tag=${TAG}" > dist/install.yaml
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/kslip-${{ github.ref_name }}.spdx.json
+
+      - name: Compute checksums and sign release files
+        env:
+          TAG: ${{ github.ref_name }}
+          CHART_VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum \
+            install.yaml \
+            "kslip-${CHART_VERSION}.tgz" \
+            "kslip-${TAG}.spdx.json" \
+            > checksums.txt
+          for asset in install.yaml "kslip-${CHART_VERSION}.tgz" "kslip-${TAG}.spdx.json" checksums.txt; do
+            cosign sign-blob --yes --bundle "${asset}.sigstore.json" "${asset}"
+          done
+
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/install.yaml
+            dist/kslip-${{ steps.chart.outputs.version }}.tgz
+            dist/kslip-${{ github.ref_name }}.spdx.json
+            dist/checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/install.yaml
+            dist/install.yaml.sigstore.json
+            dist/kslip-${{ steps.chart.outputs.version }}.tgz
+            dist/kslip-${{ steps.chart.outputs.version }}.tgz.sigstore.json
+            dist/kslip-${{ github.ref_name }}.spdx.json
+            dist/kslip-${{ github.ref_name }}.spdx.json.sigstore.json
+            dist/checksums.txt
+            dist/checksums.txt.sigstore.json

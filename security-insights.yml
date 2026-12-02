@@ -1,0 +1,86 @@
+header:
+  schema-version: 2.2.0
+  last-updated: '2026-12-02'
+  last-reviewed: '2026-12-02'
+  url: https://raw.githubusercontent.com/kslip-dev/kslip/main/security-insights.yml
+
+project:
+  name: kslip
+  homepage: https://kslip.dev
+  administrators:
+    - name: Tom Flynn
+      social: https://github.com/tflynn3
+      primary: true
+  documentation:
+    quickstart-guide: https://github.com/kslip-dev/kslip/blob/main/docs/install.md
+    detailed-guide: https://github.com/kslip-dev/kslip/blob/main/docs/README.md
+    code-of-conduct: https://github.com/kslip-dev/kslip/blob/main/CODE_OF_CONDUCT.md
+    release-process: https://github.com/kslip-dev/kslip/blob/main/RELEASES.md
+    support-policy: https://github.com/kslip-dev/kslip/blob/main/SECURITY.md
+    signature-verification: https://github.com/kslip-dev/kslip/blob/main/RELEASES.md#verify-release-artifacts
+  repositories:
+    - name: kslip
+      url: https://github.com/kslip-dev/kslip
+      comment: Core controller manager, CRDs, Helm chart, and documentation.
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/kslip-dev/kslip/blob/main/SECURITY.md
+    comment: Report vulnerabilities privately via GitHub Private Vulnerability Reporting.
+
+repository:
+  url: https://github.com/kslip-dev/kslip
+  status: active
+  bug-fixes-only: false
+  accepts-change-request: true
+  accepts-automated-change-request: true
+  core-team:
+    - name: Tom Flynn
+      social: https://github.com/tflynn3
+      primary: true
+  documentation:
+    contributing-guide: https://github.com/kslip-dev/kslip/blob/main/CONTRIBUTING.md
+    security-policy: https://github.com/kslip-dev/kslip/blob/main/SECURITY.md
+    governance: https://github.com/kslip-dev/kslip/blob/main/GOVERNANCE.md
+  license:
+    url: https://github.com/kslip-dev/kslip/blob/main/LICENSE
+    expression: Apache-2.0
+  release:
+    changelog: https://github.com/kslip-dev/kslip/blob/main/CHANGELOG.md
+    automated-pipeline: true
+    distribution-points:
+      - uri: https://github.com/kslip-dev/kslip/releases
+        comment: GitHub Releases (install manifests, SBOMs, checksums, and signatures)
+      - uri: oci://ghcr.io/kslip-dev/kslip
+        comment: Multi-architecture controller OCI image
+      - uri: oci://ghcr.io/kslip-dev/charts/kslip
+        comment: OCI Helm chart
+    license:
+      url: https://github.com/kslip-dev/kslip/blob/main/LICENSE
+      expression: Apache-2.0
+  security:
+    tools:
+      - name: CodeQL
+        type: SAST
+        integration:
+          adhoc: true
+          ci: true
+          release: false
+      - name: OpenSSF Scorecard
+        type: SAST
+        integration:
+          adhoc: true
+          ci: true
+          release: false
+      - name: govulncheck
+        type: SCA
+        integration:
+          adhoc: false
+          ci: true
+          release: false
+      - name: Dependabot
+        type: SCA
+        integration:
+          adhoc: true
+          ci: false
+          release: false

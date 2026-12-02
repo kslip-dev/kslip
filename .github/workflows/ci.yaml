@@ -23,8 +23,11 @@ jobs:
 
       - name: Check commit sign-offs
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          missing="$(git log --no-merges --grep='^Signed-off-by: ' --invert-grep --format='%h %s' "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}")"
+          missing="$(git log --no-merges --grep='^Signed-off-by: ' --invert-grep --format='%h %s' "${BASE_SHA}..${HEAD_SHA}")"
           if [ -n "${missing}" ]; then
             echo "Commits without a Signed-off-by trailer:"
             echo "${missing}"
@@ -32,12 +35,31 @@ jobs:
           fi
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Run every check
         run: make verify
+
+  vulncheck:
+    name: Vulnerability check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Scan Go dependencies with govulncheck
+        run: make vulncheck
 
   image:
     name: Build image

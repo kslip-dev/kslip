@@ -4,9 +4,25 @@ description: A Kubernetes control plane for teams of AI agents that build softwa
 type: application
 version: 0.0.0
 appVersion: "0.0.0"
+kubeVersion: ">=1.32.0-0"
 home: https://github.com/kslip-dev/kslip
 sources:
   - https://github.com/kslip-dev/kslip
 keywords:
   - agents
+  - ai
   - controller
+  - kagent
+  - kubernetes
+maintainers:
+  - name: Tom Flynn
+    url: https://github.com/tflynn3
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/kslip-dev/kslip/blob/main/docs/README.md
+    - name: Releases
+      url: https://github.com/kslip-dev/kslip/blob/main/RELEASES.md
+    - name: Security
+      url: https://github.com/kslip-dev/kslip/blob/main/SECURITY.md

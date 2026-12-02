@@ -62,10 +62,25 @@ config:
     idleTtl: 0s
 ```
 
-## Build the image
+## Install from a published release
 
-Build the controller image and push it to a
-registry the cluster pulls from:
+Install the published OCI Helm chart from GitHub Container Registry:
+
+```sh
+helm upgrade --install kslip oci://ghcr.io/kslip-dev/charts/kslip \
+  --version 0.1.0 \
+  --namespace kslip-system --create-namespace
+```
+
+To verify the image and chart signatures before installing, see
+[RELEASES.md](../RELEASES.md#verify-release-artifacts). Each GitHub Release
+also attaches a rendered `install.yaml` manifest for clusters managed without
+Helm.
+
+## Build and install from source
+
+To build the controller image from source and push it to a registry the cluster
+pulls from:
 
 ```sh
 make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/kslip IMAGE_TAG=1.0.0
@@ -74,7 +89,7 @@ make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/kslip IMAGE_
 `make docker-buildx` builds and pushes the image for every platform in
 `PLATFORMS`, which defaults to `linux/amd64,linux/arm64`.
 
-## Install the chart
+Then install the local chart:
 
 ```sh
 make install IMAGE_REPOSITORY=registry.example.com/kslip IMAGE_TAG=1.0.0
@@ -182,7 +197,7 @@ without a ServiceAccount token or the controller's Git credentials.
 Use the namespace's workload and network controls for verifier Pods and
 limit Job creation and Job status writes to trusted identities.
 The verifier's Git remote needs read access from that environment.
-The [pub/sub example](concepts/workflowbacklog.md#use-the-go-pubsub-recipe)
+The [pub/sub example](concepts/workflowbacklog.md#run-a-repository-backed-backlog)
 uses the same verifier contract.
 
 ### Configure Git for changes
@@ -268,6 +283,10 @@ kubectl create clusterrolebinding prometheus-kslip-metrics \
 
 The endpoint presents a self-signed certificate unless the controller manager is
 given one with `--metrics-cert-dir`.
+
+| Build metric | What it measures |
+|---|---|
+| `kslip_build_info` | Constant gauge set to `1` with `version`, `commit`, and `go_version` labels. |
 
 | Git metric | What it measures |
 |---|---|

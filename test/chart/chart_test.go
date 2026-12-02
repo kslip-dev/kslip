@@ -102,8 +102,8 @@ func helmTemplate(set ...string) (*bytes.Buffer, string, error) {
 	if helm == "" {
 		helm = "helm"
 	}
-	args := make([]string, 0, 5+2*len(set))
-	args = append(args, "template", release, chartPath, "--namespace", namespace)
+	args := make([]string, 0, 7+2*len(set))
+	args = append(args, "template", release, chartPath, "--namespace", namespace, "--kube-version", "1.32.0")
 	for _, value := range set {
 		args = append(args, "--set", value)
 	}
@@ -155,6 +155,13 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 			"imagePullSecrets[0].name=registry",
 			"serviceAccount.annotations.owner=agents",
 		},
+		"pod disruption budget and network policy": {
+			"controller.replicas=2",
+			"controller.callback.enabled=true",
+			"controller.podDisruptionBudget.enabled=true",
+			"controller.networkPolicy.enabled=true",
+			"controller.networkPolicy.callbackPeers[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name=kagent",
+		},
 	}
 	for name, set := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -174,7 +181,7 @@ func TestDefaultRendering(t *testing.T) {
 	objects := render(t)
 
 	container := controllerContainer(g, objects)
-	g.Expect(container["image"]).To(Equal("kslip:0.0.0"))
+	g.Expect(container["image"]).To(Equal("ghcr.io/kslip-dev/kslip:0.0.0"))
 	memory, _, err := unstructured.NestedString(container, "resources", "limits", "memory")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(memory).To(Equal("1Gi"))
@@ -396,4 +403,79 @@ func TestRenderedObjectsDoNotExistInTheCluster(t *testing.T) {
 		err := kube.Get(context.Background(), client.ObjectKeyFromObject(object), existing)
 		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s %s: %v", object.GetKind(), object.GetName(), err)
 	}
+}
+
+func TestPodDisruptionBudget(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(find(render(t), "PodDisruptionBudget", "kslip-controller")).To(BeNil())
+
+	objects := render(t, "controller.podDisruptionBudget.enabled=true")
+	pdb := find(objects, "PodDisruptionBudget", "kslip-controller")
+	g.Expect(pdb).NotTo(BeNil())
+	minAvailable, found, err := unstructured.NestedInt64(pdb.Object, "spec", "minAvailable")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(minAvailable).To(Equal(int64(1)))
+
+	_, stderr, err := helmTemplate(
+		"controller.podDisruptionBudget.enabled=true",
+		"controller.podDisruptionBudget.minAvailable=1",
+		"controller.podDisruptionBudget.maxUnavailable=1",
+	)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(stderr).To(ContainSubstring("mutually exclusive"))
+}
+
+func TestServiceMonitor(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(find(render(t), "ServiceMonitor", "kslip-controller")).To(BeNil())
+
+	disabled := render(t, "controller.metrics.enabled=false", "controller.metrics.serviceMonitor.enabled=true")
+	g.Expect(find(disabled, "ServiceMonitor", "kslip-controller")).To(BeNil())
+
+	objects := render(t,
+		"controller.metrics.serviceMonitor.enabled=true",
+		"controller.metrics.serviceMonitor.additionalLabels.release=prometheus",
+		"controller.metrics.serviceMonitor.interval=30s",
+		"controller.metrics.serviceMonitor.scrapeTimeout=10s",
+		"controller.metrics.serviceMonitor.insecureSkipVerify=false",
+	)
+	sm := find(objects, "ServiceMonitor", "kslip-controller")
+	g.Expect(sm).NotTo(BeNil())
+	g.Expect(sm.GetAPIVersion()).To(Equal("monitoring.coreos.com/v1"))
+	g.Expect(sm.GetLabels()).To(HaveKeyWithValue("release", "prometheus"))
+	endpoints, found, err := unstructured.NestedSlice(sm.Object, "spec", "endpoints")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(endpoints).To(HaveLen(1))
+	ep := endpoints[0].(map[string]any)
+	g.Expect(ep["port"]).To(Equal("https"))
+	g.Expect(ep["scheme"]).To(Equal("https"))
+	g.Expect(ep["interval"]).To(Equal("30s"))
+	g.Expect(ep["scrapeTimeout"]).To(Equal("10s"))
+	g.Expect(ep["tlsConfig"]).To(Equal(map[string]any{"insecureSkipVerify": false}))
+}
+
+func TestNetworkPolicy(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(find(render(t), "NetworkPolicy", "kslip-controller")).To(BeNil())
+
+	objects := render(t,
+		"controller.networkPolicy.enabled=true",
+		"controller.callback.enabled=true",
+		"controller.networkPolicy.metricsPeers[0].namespaceSelector.matchLabels.role=monitoring",
+	)
+	np := find(objects, "NetworkPolicy", "kslip-controller")
+	g.Expect(np).NotTo(BeNil())
+	ingress, found, err := unstructured.NestedSlice(np.Object, "spec", "ingress")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(ingress).To(HaveLen(3))
+}
+
+func TestValuesSchemaRejectsInvalidValues(t *testing.T) {
+	g := NewWithT(t)
+	_, stderr, err := helmTemplate("image.pullPolicy=Bogus")
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
 }

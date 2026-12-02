@@ -17,6 +17,7 @@
 | [Seat dispatch](concepts/dispatch.md) | How to send work to a seat and read its outcome. |
 | [PathLease](concepts/pathlease.md) | A claim on repository paths: patterns, conflicts, modes and the life of a lease. |
 | [Change](concepts/change.md) | How planner and builder seats take a request through to Git commits. |
+| [Verifier](concepts/verifier.md) | A cluster-scoped, digest-pinned verification Job image registered by operators. |
 | [WorkflowRun](concepts/workflowrun.md) | How to sequence agent groups, validate handoffs, and land a tested Git commit. |
 | [WorkflowBacklog](concepts/workflowbacklog.md) | How to reuse recipes and run an ordered queue of workflows, with optional Git checkpointing. |
 | [WorkflowSchedule](concepts/workflowschedule.md) | How to run recurring or continuous recipe loops with cooldowns, backoff, history pruning, and output carry-forward. |

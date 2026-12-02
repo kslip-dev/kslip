@@ -16,7 +16,11 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `api/v1alpha1` | The `kslip.dev/v1alpha1` API types. |
 | `cmd/controller` | Entry point of the controller manager. |
 | `cmd/controller/app` | The controller manager's options and assembly. |
-| `internal/controller` | The reconcilers. |
+| `internal/controller` | The AgentClaim, AgentSet, and PathLease reconcilers. |
+| `internal/backlog` | The WorkflowBacklog reconciler and recipe expansion. |
+| `internal/dispatch` | The WorkflowDispatch reconciler and backlog fan-out. |
+| `internal/schedule` | The WorkflowSchedule reconciler and loop state machine. |
+| `internal/gitlimit` | Shared per-repository and global Git concurrency limiter. |
 | `internal/pathset` | Path patterns and whether two of them can describe a common path. |
 | `internal/kagent` | kslip's clients for kagent Sessions and A2A tasks. |
 | `internal/kagent/fake` | In-memory kagent APIs for tests. |
@@ -204,6 +208,8 @@ end-to-end tests. `make verify` fails when:
 - a linter or the formatter reports a problem;
 - `go.mod` or `go.sum` is not tidy;
 - a generated file differs from what `make generate manifests` produces;
+- a Go source file or shell script is missing the Apache 2.0 header;
+- a compiled Go dependency uses an unapproved license;
 - the documentation breaks the
   [documentation standards](../CONTRIBUTING.md#documentation-standards);
 - the chart fails `helm lint --strict`;

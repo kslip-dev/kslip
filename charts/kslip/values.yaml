@@ -5,7 +5,7 @@ fullnameOverride: ""
 
 image:
   # Image repository holding the kslip controller.
-  repository: kslip
+  repository: ghcr.io/kslip-dev/kslip
   # Image tag. Defaults to the chart appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -44,6 +44,17 @@ controller:
     # authenticates and authorizes for GET on /metrics.
     enabled: true
     port: 8443
+    serviceMonitor:
+      # Create a Prometheus Operator ServiceMonitor for the metrics endpoint.
+      enabled: false
+      # Additional labels added to the ServiceMonitor.
+      additionalLabels: {}
+      # Scrape interval. Empty uses the Prometheus default.
+      interval: ""
+      # Scrape timeout. Empty uses the Prometheus default.
+      scrapeTimeout: ""
+      # Skip TLS certificate verification for self-signed metrics certificates.
+      insecureSkipVerify: true
   # Additional command-line arguments for the controller manager.
   extraArgs: []
   # Trusted verifier names and their image references pinned by SHA-256 digest.
@@ -61,6 +72,24 @@ controller:
     jwksURL: ""
     # Expected issuer when verifying signed notices.
     issuer: ""
+  podDisruptionBudget:
+    # Create a PodDisruptionBudget for the controller manager.
+    enabled: false
+    # Minimum number or percentage of available controller replicas.
+    minAvailable: 1
+    # Maximum number or percentage of unavailable controller replicas.
+    # Mutually exclusive with minAvailable.
+    maxUnavailable: null
+  networkPolicy:
+    # Create an ingress NetworkPolicy restricting traffic to the controller's
+    # declared ports.
+    enabled: false
+    # Optional NetworkPolicyPeer list allowed to scrape the metrics port.
+    # Empty allows any caller to reach the metrics port.
+    metricsPeers: []
+    # Optional NetworkPolicyPeer list allowed to call the callback port.
+    # Empty allows any caller to reach the callback port.
+    callbackPeers: []
   resources:
     limits:
       cpu: 500m

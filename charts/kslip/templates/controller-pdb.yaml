@@ -1,0 +1,24 @@
+{{- $pdb := .Values.controller.podDisruptionBudget }}
+{{- if $pdb.enabled }}
+{{- if and (ne $pdb.minAvailable nil) (ne $pdb.maxUnavailable nil) }}
+{{- fail "controller.podDisruptionBudget.minAvailable and maxUnavailable are mutually exclusive" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kslip.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kslip.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  {{- if ne $pdb.minAvailable nil }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- end }}
+  {{- if ne $pdb.maxUnavailable nil }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kslip.controller.selectorLabels" . | nindent 6 }}
+{{- end }}

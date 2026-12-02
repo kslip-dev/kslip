@@ -19,6 +19,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 
 	// Load every Kubernetes client auth plugin so the manager can reach any cluster.
@@ -31,11 +32,18 @@ import (
 )
 
 func main() {
+	var showVersion bool
+	flag.BoolVar(&showVersion, "version", false, "Print version information and exit.")
 	opts := app.NewOptions()
 	opts.AddFlags(flag.CommandLine)
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
+
+	if showVersion {
+		fmt.Println(app.BuildInfo())
+		return
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 	log := ctrl.Log.WithName("setup")
@@ -46,7 +54,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Info("Starting manager")
+	info := app.BuildInfo()
+	log.Info("Starting manager", "version", info.Version, "commit", info.Commit)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error(err, "Failed to run manager")
 		os.Exit(1)

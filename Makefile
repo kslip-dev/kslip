@@ -1,7 +1,14 @@
 # Image the build targets produce and the chart installs.
-IMAGE_REPOSITORY ?= kslip
+IMAGE_REPOSITORY ?= ghcr.io/kslip-dev/kslip
 IMAGE_TAG ?= dev
 IMG ?= $(IMAGE_REPOSITORY):$(IMAGE_TAG)
+
+# Build metadata embedded into the controller binary.
+VERSION ?= $(IMAGE_TAG)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+VERSION_PKG := github.com/kslip-dev/kslip/cmd/controller/app
+LDFLAGS := -s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildDate=$(BUILD_DATE)
 
 # Platforms docker-buildx builds for.
 PLATFORMS ?= linux/amd64,linux/arm64
@@ -80,18 +87,30 @@ verify-generated: controller-gen ## Check that generated code, CRDs, RBAC rules 
 verify-docs: ## Check documentation against the documentation standards.
 	hack/verify-docs.sh
 
+.PHONY: verify-boilerplate
+verify-boilerplate: ## Check that every Go source file and shell script carries the Apache 2.0 header.
+	hack/verify-boilerplate.sh
+
+.PHONY: verify-licenses
+verify-licenses: ## Check that every compiled Go dependency uses an approved permissive license.
+	hack/verify-licenses.sh
+
 .PHONY: verify-chart
 verify-chart: helm ## Lint the Helm chart.
 	"$(HELM)" lint --strict charts/kslip
 
 .PHONY: verify
-verify: lint verify-mod verify-generated verify-docs verify-chart test ## Run every check a change must pass.
+verify: lint verify-mod verify-generated verify-boilerplate verify-licenses verify-docs verify-chart test ## Run every check a change must pass.
+
+.PHONY: vulncheck
+vulncheck: build govulncheck ## Scan the compiled controller binary for known vulnerabilities.
+	"$(GOVULNCHECK)" -mode=binary bin/kslip-controller
 
 ##@ Build
 
 .PHONY: build
 build: ## Build the controller binary into bin/.
-	go build -o bin/kslip-controller ./cmd/controller
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/kslip-controller ./cmd/controller
 
 # Arguments `make run` passes to the controller manager.
 ARGS ?=
@@ -102,10 +121,15 @@ run: ## Run the controller manager against the cluster in the current kubeconfig
 
 .PHONY: docker-build
 docker-build: ## Build the image for the local platform.
-	$(CONTAINER_TOOL) build -t $(IMG) .
+	$(CONTAINER_TOOL) build \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		-t $(IMG) .
 
 .PHONY: test-image
 test-image: docker-build ## Check the kslip and Git binaries in the image.
+	$(CONTAINER_TOOL) run --rm $(IMG) --version
 	$(CONTAINER_TOOL) run --rm $(IMG) --metrics-bind-address=0 --help
 	$(CONTAINER_TOOL) run --rm --entrypoint git $(IMG) --version
 
@@ -115,12 +139,16 @@ docker-push: ## Push the image.
 
 .PHONY: docker-buildx
 docker-buildx: ## Build the image for every platform in PLATFORMS and push it.
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) -t $(IMG) .
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		-t $(IMG) .
 
 .PHONY: build-installer
 build-installer: helm ## Render the chart into dist/install.yaml.
 	mkdir -p dist
-	"$(HELM)" template $(RELEASE) charts/kslip --namespace $(NAMESPACE) --include-crds \
+	"$(HELM)" template $(RELEASE) charts/kslip --namespace $(NAMESPACE) --include-crds --kube-version 1.32.0 \
 		--set image.repository=$(IMAGE_REPOSITORY) --set image.tag=$(IMAGE_TAG) > dist/install.yaml
 
 ##@ Deployment
@@ -173,6 +201,7 @@ GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 HELM ?= $(LOCALBIN)/helm
+GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 
 # Where the kagent CRDs used by the integration tests are generated.
 KAGENT_CRDS ?= $(LOCALBIN)/crds/kagent
@@ -184,6 +213,7 @@ GOLANGCI_LINT_VERSION ?= v2.15.0
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v3.22.1
 KIND_VERSION ?= v0.33.0
+GOVULNCHECK_VERSION ?= v1.10.0
 # The kagent release the end-to-end cluster installs is the one go.mod pins:
 # kagent publishes its charts and images for a commit as 0.0.0-alpha.g<commit>.
 KAGENT_VERSION ?= $(shell go list -m -f '{{.Version}}' github.com/kagent-dev/kagent/go | sed -E 's/^v0\.0\.0-[0-9]{14}-([0-9a-f]{12})$$/0.0.0-alpha.g\1/')
@@ -215,6 +245,11 @@ setup-envtest: envtest ## Download the test control plane binaries into bin/.
 helm: $(HELM) ## Install Helm into bin/.
 $(HELM): $(LOCALBIN)
 	$(call go-install-tool,$(HELM),helm.sh/helm/v3/cmd/helm,$(HELM_VERSION))
+
+.PHONY: govulncheck
+govulncheck: $(GOVULNCHECK) ## Install govulncheck into bin/.
+$(GOVULNCHECK): $(LOCALBIN)
+	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 
 .PHONY: kind
 kind: $(KIND) ## Install kind into bin/.

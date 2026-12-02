@@ -1,7 +1,11 @@
 # kslip
 
+[![CI](https://github.com/kslip-dev/kslip/actions/workflows/ci.yaml/badge.svg)](https://github.com/kslip-dev/kslip/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 kslip is a Kubernetes control plane for teams of AI agents working together.
-It runs on [kagent](https://kagent.dev) and Agent Substrate.
+It runs on Kubernetes 1.32+ with [kagent](https://kagent.dev) (`api.kagent.dev/v1alpha3`)
+and Agent Substrate.
 
 kagent defines an agent as a Kubernetes resource and runs each conversation
 with it as a Session, which is not a Kubernetes resource. kslip adds the
@@ -16,10 +20,11 @@ resources a team of agents needs on top.
 | [`Assignment`](docs/concepts/dispatch.md) | Work queued for a seat, with its progress and outcome. |
 | [`Change`](docs/concepts/change.md) | A request that planner and builder seats turn into Git commits. |
 | [`PathLease`](docs/concepts/pathlease.md) | A claim on the repository paths a piece of work changes and depends on. kslip orders or holds back work whose paths conflict. |
-| [`Verifier`](docs/install.md#register-verifier-images) | A cluster-scoped, digest-pinned verification Job image that operators register and update dynamically without restarting the controller. |
+| [`Verifier`](docs/concepts/verifier.md) | A cluster-scoped, digest-pinned verification Job image that operators register and update dynamically without restarting the controller. |
 | [`WorkflowRun`](docs/concepts/workflowrun.md) | A graph of agent steps with result handoffs, gates, and optional Git landing. |
 | [`WorkflowBacklog`](docs/concepts/workflowbacklog.md) | An ordered list of recipe runs with a shared deadline and optional Git checkpoint. |
 | [`WorkflowSchedule`](docs/concepts/workflowschedule.md) | A recurring or continuous recipe loop with cooldowns, failure backoff, history pruning, and output carry-forward. |
+| [`WorkflowDispatch`](docs/concepts/workflowdispatch.md) | An event-driven fan-out that turns structured `WorkflowRun` step outputs into parallel `WorkflowBacklog` runs across target `AgentSet`s. |
 
 ```yaml
 apiVersion: kslip.dev/v1alpha1
@@ -62,6 +67,10 @@ spec:
 - [Maintainers](MAINTAINERS.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
 - [Security policy](SECURITY.md)
+- [Releases](RELEASES.md)
+- [Changelog](CHANGELOG.md)
+- [Adopters](ADOPTERS.md)
+- [Issues and discussions](https://github.com/kslip-dev/kslip/issues)
 
 ## License
 

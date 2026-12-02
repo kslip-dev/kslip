@@ -51,11 +51,14 @@ report() {
   fi
 }
 
-# Documentation is every Markdown file, plus the comments that become API
-# reference text.
+# Documentation is every Markdown file (except CHANGELOG.md, which records
+# release history and dates), plus the comments that become API reference text.
 docs=()
 while IFS= read -r file; do
-  docs+=("${file}")
+  case "${file}" in
+    CHANGELOG.md) ;;
+    *) docs+=("${file}") ;;
+  esac
 done < <(git ls-files --cached --others --exclude-standard -- '*.md' 'api/*.go')
 
 if [[ ${#docs[@]} -gt 0 ]]; then
