@@ -5,7 +5,8 @@ type: application
 version: 0.0.0
 appVersion: "0.0.0"
 kubeVersion: ">=1.32.0-0"
-home: https://github.com/kslip-dev/kslip
+home: https://kslip.dev
+icon: https://kslip.dev/favicon.svg
 sources:
   - https://github.com/kslip-dev/kslip
 keywords:
