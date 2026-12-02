@@ -1,4 +1,4 @@
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: Verifier
 metadata:
   name: slo-probe

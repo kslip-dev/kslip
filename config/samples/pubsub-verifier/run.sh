@@ -9,10 +9,10 @@ trap 'rm -rf "$scratch"' EXIT
 cd "$scratch"
 
 if ! git init -q --template= ||
-   ! git -c http.followRedirects=false fetch -q --no-tags -- "$SLIPWAY_REPOSITORY" "refs/heads/$SLIPWAY_CANDIDATE_BRANCH" ||
-   ! test "$(git rev-parse FETCH_HEAD)" = "$SLIPWAY_CANDIDATE_COMMIT" ||
-   ! git merge-base --is-ancestor "$SLIPWAY_BASE_COMMIT" "$SLIPWAY_CANDIDATE_COMMIT" ||
-   ! git checkout -q --detach "$SLIPWAY_CANDIDATE_COMMIT"; then
+   ! git -c http.followRedirects=false fetch -q --no-tags -- "$KSLIP_REPOSITORY" "refs/heads/$KSLIP_CANDIDATE_BRANCH" ||
+   ! test "$(git rev-parse FETCH_HEAD)" = "$KSLIP_CANDIDATE_COMMIT" ||
+   ! git merge-base --is-ancestor "$KSLIP_BASE_COMMIT" "$KSLIP_CANDIDATE_COMMIT" ||
+   ! git checkout -q --detach "$KSLIP_CANDIDATE_COMMIT"; then
   report "could not check out the exact candidate on its recorded base"
   exit 2
 fi

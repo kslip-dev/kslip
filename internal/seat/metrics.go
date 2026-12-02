@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -22,7 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
@@ -40,33 +40,33 @@ const (
 )
 
 // WorkflowStepReadyAtAnnotation carries readiness from a WorkflowRun to its Assignment.
-const WorkflowStepReadyAtAnnotation = "slipway.dev/workflow-step-ready-at"
+const WorkflowStepReadyAtAnnotation = "kslip.dev/workflow-step-ready-at"
 
 var (
 	notifications = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "slipway_seat_notifications_total",
+		Name: "kslip_seat_notifications_total",
 		Help: "Valid kagent notifications by intake outcome.",
 	}, []string{outcomeLabel})
 	notificationReconciles = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "slipway_seat_notification_reconciles_total",
+		Name: "kslip_seat_notification_reconciles_total",
 		Help: "Seat reconciliations that consumed a pending kagent notification.",
 	})
 	taskReads = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "slipway_seat_task_reads_total",
+		Name: "kslip_seat_task_reads_total",
 		Help: "Task observations by notification availability and their effect on Assignment status.",
 	}, []string{"source", outcomeLabel})
 	dispatchLatency = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_assignment_dispatch_latency_seconds",
+		Name:    "kslip_assignment_dispatch_latency_seconds",
 		Help:    "Time from Assignment creation to the first observed kagent task recorded on the Assignment.",
 		Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200},
 	})
 	workflowDispatchLatency = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_workflow_step_dispatch_latency_seconds",
+		Name:    "kslip_workflow_step_dispatch_latency_seconds",
 		Help:    "Time from an agent workflow step becoming runnable to its first kagent task ID being recorded.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200},
 	})
 	sendDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "slipway_assignment_send_duration_seconds",
+		Name:    "kslip_assignment_send_duration_seconds",
 		Help:    "Time spent sending an opening message or reply through the kagent gateway.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30},
 	}, []string{"kind", outcomeLabel})

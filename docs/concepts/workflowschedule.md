@@ -60,5 +60,5 @@ kubectl --namespace team-a apply -f config/samples/workflowschedule-continuous.y
 `status` reports `observedGeneration`, total `cycles`, `activeRun`,
 `lastScheduledTime`, `nextRunTime`, `lastPublishedCommit`, `lastRun`, and the
 `Ready` condition (`Running`, `Scheduled`, `Suspended`, `Completed`,
-`InvalidSchedule`, or `InvalidRecipe`). Slipway emits Kubernetes Events on
+`InvalidSchedule`, or `InvalidRecipe`). kslip emits Kubernetes Events on
 `CycleStarted`, `CycleSucceeded`, and `CycleFailed`.

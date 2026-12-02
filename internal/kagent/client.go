@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -44,7 +44,7 @@ const (
 	DefaultTimeout = 30 * time.Second
 )
 
-// Config locates the kagent control plane and identifies Slipway to it.
+// Config locates the kagent control plane and identifies kslip to it.
 type Config struct {
 	// APIURL is the kagent API endpoint: a scheme and authority, such as
 	// http://kagent-controller.kagent.svc.cluster.local:8083. An https
@@ -62,7 +62,7 @@ type Config struct {
 	Timeout time.Duration
 }
 
-// AddFlags registers the flags that locate kagent and identify Slipway to
+// AddFlags registers the flags that locate kagent and identify kslip to
 // it, using the current field values as defaults.
 func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.APIURL, "kagent-api-url", c.APIURL,
@@ -158,7 +158,7 @@ func (c *Client) Revert(ctx context.Context, id string) (*Session, error) {
 	return fromAPI(response.GetSession()), nil
 }
 
-// fromAPI reduces a kagent Session to what Slipway acts on.
+// fromAPI reduces a kagent Session to what kslip acts on.
 func fromAPI(session *apiv1.Session) *Session {
 	result := &Session{
 		ID:            session.GetId(),
@@ -211,7 +211,7 @@ func classify(operation string, err error) error {
 	return fmt.Errorf("%s: %w: %s", operation, outcome, status.Convert(err).Message())
 }
 
-// identity attaches Slipway's identity to every call.
+// identity attaches kslip's identity to every call.
 type identity struct {
 	tokenFile string
 	userID    string

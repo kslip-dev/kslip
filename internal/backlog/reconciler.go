@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -32,13 +32,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 const (
-	backlogFinalizer = "slipway.dev/workflowbacklog"
-	runFinalizer     = "slipway.dev/backlog-run"
+	backlogFinalizer = "kslip.dev/workflowbacklog"
+	runFinalizer     = "kslip.dev/backlog-run"
 	reconcileSoon    = time.Millisecond
 	waitInterval     = 5 * time.Second
 )
@@ -56,10 +56,10 @@ type backlogState struct {
 
 var errStopping = errors.New("backlog is stopping")
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowbacklogs,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowbacklogs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowbacklogs/finalizers,verbs=update
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=create
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowbacklogs,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowbacklogs/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowbacklogs/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=create
 
 // SetupWithManager watches backlogs and their owned WorkflowRuns.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {

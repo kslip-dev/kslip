@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/tflynn3/slipway/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/kagent"
 )
 
 // Options configures the controller manager.
@@ -48,7 +48,7 @@ type Options struct {
 	// EnableHTTP2 allows HTTP/2 on the metrics endpoint.
 	EnableHTTP2 bool
 
-	// Kagent locates the kagent control plane and identifies Slipway to it.
+	// Kagent locates the kagent control plane and identifies kslip to it.
 	Kagent kagent.Config
 	// SessionResyncPeriod is how often the Session of each AgentClaim is read
 	// again.

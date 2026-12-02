@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -31,7 +31,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/tflynn3/slipway/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/kagent/fake"
 )
 
 var agent = types.NamespacedName{Namespace: "team", Name: "builder"}
@@ -216,10 +216,10 @@ func TestIdentity(t *testing.T) {
 
 	t.Run("user ID", func(t *testing.T) {
 		g := NewWithT(t)
-		server, client := serve(t, func(cfg *Config) { cfg.UserID = "slipway@example.com" })
+		server, client := serve(t, func(cfg *Config) { cfg.UserID = "kslip@example.com" })
 		_, err := client.Create(ctx, agent, "request-1", "team/seat")
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(last(server).UserID).To(Equal("slipway@example.com"))
+		g.Expect(last(server).UserID).To(Equal("kslip@example.com"))
 		g.Expect(last(server).Authorization).To(BeEmpty())
 	})
 

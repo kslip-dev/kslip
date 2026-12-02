@@ -6,7 +6,7 @@ out objects from a step's JSON array output into parallel
 [AgentSet](agentset.md) without an external polling loop.
 
 It pairs with [WorkflowSchedule](workflowschedule.md) so a continuous planning
-or leadership loop can produce parallel work streams while Slipway dispatches,
+or leadership loop can produce parallel work streams while kslip dispatches,
 deduplicates, bounds concurrency, and coordinates overlapping writes through
 [PathLeases](pathlease.md).
 
@@ -53,6 +53,6 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 
 `status` reports `observedGeneration`, `activeBacklogs`, `dispatchedRuns`,
 `dispatchedItems`, bounded `processedRunUIDs`, `lastSourceRun`, and the `Ready`
-condition (`Watching`, `AtCapacity`, `Suspended`, or `InvalidDispatch`). Slipway
+condition (`Watching`, `AtCapacity`, `Suspended`, or `InvalidDispatch`). kslip
 emits Kubernetes Events on `BacklogDispatched`, `ItemSkipped`, and
 `SourceProcessed`.

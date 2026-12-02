@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -32,7 +32,7 @@ import (
 
 	. "github.com/onsi/gomega"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 func TestRepositoryKey(t *testing.T) {
@@ -69,7 +69,7 @@ func TestRepositoryKey(t *testing.T) {
 
 func TestValidateBranch(t *testing.T) {
 	g := NewWithT(t)
-	for _, branch := range []string{"main", "team/release-1.2", "slipway/work-7"} {
+	for _, branch := range []string{"main", "team/release-1.2", "kslip/work-7"} {
 		g.Expect(ValidateBranch(branch)).To(Succeed())
 	}
 	for _, branch := range []string{"", "HEAD", "--force", "main:other", "bad/../main", "main~1", "a.lock", "a//b", "@{-1}"} {
@@ -316,8 +316,8 @@ func newGitFixture(t testing.TB) *gitFixture {
 	f := &gitFixture{t: t, root: root, work: filepath.Join(root, "work"), bare: filepath.Join(root, "repo.git")}
 	f.git(root, "init", "--initial-branch=main", f.work)
 	f.git(root, "init", "--bare", "--initial-branch=main", f.bare)
-	f.git(f.work, "config", "user.name", "Slipway Test")
-	f.git(f.work, "config", "user.email", "slipway@example.com")
+	f.git(f.work, "config", "user.name", "kslip Test")
+	f.git(f.work, "config", "user.email", "kslip@example.com")
 	f.git(f.bare, "config", "http.receivepack", "true")
 	f.git(f.work, "commit", "--allow-empty", "-m", "Initial commit")
 	f.git(f.work, "push", f.bare, "HEAD:refs/heads/main")

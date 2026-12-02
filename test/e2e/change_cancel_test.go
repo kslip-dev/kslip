@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -27,7 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 func TestCancelChange(t *testing.T) {
@@ -50,9 +50,9 @@ func TestCancelChange(t *testing.T) {
 		script.finishFirst()
 	})
 
-	work := &slipwayv1alpha1.Change{
-		Namespace: set.Namespace, GenerateName: "slipway-e2e-cancel-",
-		Spec: slipwayv1alpha1.ChangeSpec{
+	work := &kslipv1alpha1.Change{
+		Namespace: set.Namespace, GenerateName: "kslip-e2e-cancel-",
+		Spec: kslipv1alpha1.ChangeSpec{
 			AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
 			Repository: git.url, BaseBranch: changeBase, Request: script.request, Timeout: "12m",
 		},
@@ -62,21 +62,21 @@ func TestCancelChange(t *testing.T) {
 
 	t.Log("The first builder pushes its branch and keeps working.")
 	g.Eventually(script.first).WithTimeout(5*time.Minute).Should(BeClosed(), "%s", served.log())
-	firstAssignment := &slipwayv1alpha1.Assignment{}
+	firstAssignment := &kslipv1alpha1.Assignment{}
 	assignmentKey := client.ObjectKey{Namespace: work.Namespace, Name: "change-" + string(work.UID) + "-01-00"}
 	var leases []string
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, workKey, work)).To(Succeed())
-		g.Expect(work.Status.Phase).To(Equal(slipwayv1alpha1.ChangeBuilding), "%+v", work.Status)
+		g.Expect(work.Status.Phase).To(Equal(kslipv1alpha1.ChangeBuilding), "%+v", work.Status)
 		g.Expect(work.Status.Tasks).To(HaveLen(2))
 		g.Expect(kube.Get(ctx, assignmentKey, firstAssignment)).To(Succeed())
-		g.Expect(firstAssignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentRunning), "%+v", firstAssignment.Status)
+		g.Expect(firstAssignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentRunning), "%+v", firstAssignment.Status)
 		g.Expect(firstAssignment.Status.TaskID).NotTo(BeEmpty())
 		leases = []string{work.Status.Tasks[0].Lease, work.Status.Tasks[1].Lease}
 		for _, name := range leases {
-			lease := &slipwayv1alpha1.PathLease{}
+			lease := &kslipv1alpha1.PathLease{}
 			g.Expect(kube.Get(ctx, client.ObjectKey{Namespace: work.Namespace, Name: name}, lease)).To(Succeed())
-			g.Expect(lease.Status.Phase).To(Equal(slipwayv1alpha1.PathLeaseHeld))
+			g.Expect(lease.Status.Phase).To(Equal(kslipv1alpha1.PathLeaseHeld))
 		}
 	}).Should(Succeed())
 	g.Expect(changeTaskState(g, firstAssignment.Status)).To(BeElementOf(a2a.TaskStateSubmitted, a2a.TaskStateWorking))
@@ -90,13 +90,13 @@ func TestCancelChange(t *testing.T) {
 	}).Should(Succeed())
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, workKey, work)).To(Succeed())
-		g.Expect(work.Status.Phase).To(Equal(slipwayv1alpha1.ChangeCanceled), "%+v, model: %s", work.Status, served.log())
+		g.Expect(work.Status.Phase).To(Equal(kslipv1alpha1.ChangeCanceled), "%+v, model: %s", work.Status, served.log())
 	}).Should(Succeed())
 	g.Expect(kube.Get(ctx, assignmentKey, firstAssignment)).To(Succeed())
-	g.Expect(firstAssignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentCanceled), "%+v", firstAssignment.Status)
+	g.Expect(firstAssignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentCanceled), "%+v", firstAssignment.Status)
 	g.Expect(changeTaskState(g, firstAssignment.Status)).To(Equal(a2a.TaskStateCanceled))
 	for _, name := range leases {
-		err := kube.Get(ctx, client.ObjectKey{Namespace: work.Namespace, Name: name}, &slipwayv1alpha1.PathLease{})
+		err := kube.Get(ctx, client.ObjectKey{Namespace: work.Namespace, Name: name}, &kslipv1alpha1.PathLease{})
 		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "lease %q: %v", name, err)
 	}
 	g.Expect(git.tip(g, changeBase)).To(Equal(git.seed))
@@ -106,7 +106,7 @@ func TestCancelChange(t *testing.T) {
 	}
 }
 
-func changeTaskState(g Gomega, assignment slipwayv1alpha1.AssignmentStatus) a2a.TaskState {
+func changeTaskState(g Gomega, assignment kslipv1alpha1.AssignmentStatus) a2a.TaskState {
 	request, cancel := call()
 	defer cancel()
 	session, err := gateway.A2A.ForSession(request, assignment.SessionID)

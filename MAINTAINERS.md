@@ -1,4 +1,4 @@
-# Slipway maintainers
+# kslip maintainers
 
 [GOVERNANCE.md](GOVERNANCE.md) describes what maintainers do and how they are
 added and removed.

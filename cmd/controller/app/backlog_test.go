@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -32,9 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/backlog"
-	"github.com/tflynn3/slipway/internal/testenv"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/backlog"
+	"github.com/kslip-dev/kslip/internal/testenv"
 )
 
 func TestBacklogRecoversCreatedRunAndUsesThePublishedCheckpoint(t *testing.T) {
@@ -148,7 +148,7 @@ func TestBacklogRepairsAfterGateRejectedWithReviewerDiagnostic(t *testing.T) {
 			{
 				Name:   "build",
 				Phase:  v1.WorkflowStepSucceeded,
-				Output: &apiextensionsv1.JSON{Raw: []byte(`{"candidateBranch":"slipway/1","commit":"` + rejected + `"}`)},
+				Output: &apiextensionsv1.JSON{Raw: []byte(`{"candidateBranch":"kslip/1","commit":"` + rejected + `"}`)},
 			},
 			{
 				Name:    "review",

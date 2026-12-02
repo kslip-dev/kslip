@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -23,18 +23,18 @@ import (
 // Labels an AgentSet puts on the AgentClaims it creates.
 const (
 	// LabelAgentSetName holds the name of the AgentSet a claim belongs to.
-	LabelAgentSetName = "slipway.dev/agentset-name"
+	LabelAgentSetName = "kslip.dev/agentset-name"
 	// LabelClaimGroup holds the name of the claim's group in its AgentSet.
-	LabelClaimGroup = "slipway.dev/claim-group"
+	LabelClaimGroup = "kslip.dev/claim-group"
 	// LabelClaimIndex holds the claim's position in its group, counted from
 	// zero.
-	LabelClaimIndex = "slipway.dev/claim-index"
+	LabelClaimIndex = "kslip.dev/claim-index"
 )
 
 // ClaimTemplateMetadata is the metadata an AgentSet gives each AgentClaim of
 // a group.
 type ClaimTemplateMetadata struct {
-	// Labels added to each claim. The labels Slipway sets on a claim, which
+	// Labels added to each claim. The labels kslip sets on a claim, which
 	// name its set, group and index, take precedence over these.
 	// +optional
 	Labels map[string]string `json:"labels,omitempty"`
@@ -158,7 +158,7 @@ type AgentSetStatus struct {
 // claims, keeps them as declared, and deletes them with itself.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=slipway
+// +kubebuilder:resource:categories=kslip
 // +kubebuilder:printcolumn:name="Claims",type="integer",JSONPath=".status.replicas"
 // +kubebuilder:printcolumn:name="Bound",type="integer",JSONPath=".status.boundReplicas"
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"

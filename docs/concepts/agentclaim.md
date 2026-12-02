@@ -13,7 +13,7 @@ and when the Session is lost the claim binds to another, so the seat itself
 never goes away.
 
 ```yaml
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: AgentClaim
 metadata:
   name: builder
@@ -64,7 +64,7 @@ builder   builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
 | `SessionRecovering` | `False` | The Session's runtime crashed and is being restored to its last snapshot. |
 | `SessionLost` | `False` | The Session is gone or beyond recovery, and the claim is replacing it. |
 | `KagentUnavailable` | `False` | A call to kagent failed and is retried. |
-| `KagentAccessDenied` | `False` | kagent rejected Slipway's credentials. |
+| `KagentAccessDenied` | `False` | kagent rejected kslip's credentials. |
 
 `RevisionCurrent` is `True` while the Session pins the Agent's latest successful
 revision.
@@ -81,14 +81,14 @@ revision.
 
 ### Binding
 
-A claim binds as soon as its Agent has a successful revision. Slipway asks
+A claim binds as soon as its Agent has a successful revision. kslip asks
 kagent for a Session, records it in `status.session`, and sets the phase to
 `Bound`. A claim created before its Agent stays `Pending` and binds when the
 Agent is ready.
 
 ### Recovery
 
-When a Session's runtime crashes, Slipway asks kagent to restore it to its last
+When a Session's runtime crashes, kslip asks kagent to restore it to its last
 snapshot. The claim keeps the same Session and its conversation. Work that was
 in flight at the crash is lost.
 
@@ -115,7 +115,7 @@ files in the runtime of the Session it replaces, are deleted with that Session.
 kagent keeps a Session on the revision it was created with. Editing an Agent
 therefore changes nothing for a bound seat until the seat rebinds.
 
-- `Always` rebinds the seat to the latest revision. Slipway waits until the
+- `Always` rebinds the seat to the latest revision. kslip waits until the
   Session has no active turn or admitted [Assignment](dispatch.md). An
   admitted Assignment keeps its Session while waiting for a reply. Queued
   Assignments use the Session that is bound when they are admitted.
@@ -125,7 +125,7 @@ therefore changes nothing for a bound seat until the seat rebinds.
 ### Deletion
 
 Deleting a claim deletes its Session, ending any active turn. The claim carries
-the `slipway.dev/session` finalizer until kagent confirms the deletion, so it
+the `kslip.dev/session` finalizer until kagent confirms the deletion, so it
 remains while kagent is unreachable.
 
 Deleting a claim and creating it again is the way to reset a seat to an empty
@@ -138,7 +138,7 @@ A seat is addressed over A2A, at its Agent's endpoint in kagent, with
 `status.session.id` as the context ID.
 
 kagent accepts messages for a Session only from the identity that created it.
-For every claim that identity is the one Slipway presents to kagent, described
+For every claim that identity is the one kslip presents to kagent, described
 in the [installation guide](../install.md#identity).
 
 ## Events
@@ -149,7 +149,7 @@ in the [installation guide](../install.md#identity).
 | `Rebinding` | Normal or Warning | The claim replaces its Session. Normal for a revision change, Warning for a loss. |
 | `SessionRecovered` | Normal | A crashed Session is restored. |
 | `KagentUnavailable` | Warning | A call to kagent fails. |
-| `KagentAccessDenied` | Warning | kagent rejects Slipway's credentials. |
+| `KagentAccessDenied` | Warning | kagent rejects kslip's credentials. |
 
 The [binding architecture](../architecture/binding.md) explains how the
 controller implements this.

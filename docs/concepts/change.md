@@ -24,13 +24,13 @@ The [sample AgentSet](../../config/samples/agentset.yaml)
 uses one `planner` and two `builder` seats.
 
 Use the kagent Harness for the planner. The chart publishes the
-planner schema in the `slipway-change-plan` ConfigMap under `plan.json`.
+planner schema in the `kslip-change-plan` ConfigMap under `plan.json`.
 When the planner Agent is in another namespace, create a ConfigMap with the
-[same schema](../../charts/slipway/files/change-plan.json) in that namespace.
+[same schema](../../charts/kslip/files/change-plan.json) in that namespace.
 
 ```sh
-kubectl --namespace team-a create configmap slipway-change-plan \
-  --from-file=plan.json=charts/slipway/files/change-plan.json
+kubectl --namespace team-a create configmap kslip-change-plan \
+  --from-file=plan.json=charts/kslip/files/change-plan.json
 ```
 
 Reference the schema from the planner Agent's inline template.
@@ -40,7 +40,7 @@ spec:
   template:
     inline:
       outputSchemaFrom:
-        name: slipway-change-plan
+        name: kslip-change-plan
         key: plan.json
 ```
 
@@ -67,16 +67,16 @@ kubectl --namespace team-a get change cart-rounding --watch
 kubectl --namespace team-a get change cart-rounding -o yaml
 ```
 
-Use an HTTP or HTTPS Git remote. Slipway compares leases within a namespace
+Use an HTTP or HTTPS Git remote. kslip compares leases within a namespace
 using a lowercase hostname, any nondefault port, and the repository path
-with a trailing slash and terminal `.git` removed. Slipway lowercases the
+with a trailing slash and terminal `.git` removed. kslip lowercases the
 path on `github.com` and preserves it on other hosts.
 
 The Change has 45 minutes to start and finish planning and building. Set
 `spec.timeout` to a positive Go duration string up to `2h` to change the limit.
 When the deadline passes, the controller starts cleanup. Set `spec.cancel`
 to `true` to request cancellation and keep the outcome on the resource.
-By default, Slipway stops unfinished assignments before releasing their leases. Set
+By default, kslip stops unfinished assignments before releasing their leases. Set
 `spec.keepSeatWork` to `true` to let those assignments continue.
 If an assignment needs input or authorization, the Change reports a failure.
 An assignment kept by `spec.keepSeatWork` gives its caller up to five minutes

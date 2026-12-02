@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -22,7 +22,7 @@ import (
 	"errors"
 )
 
-// TaskState is the state of a task as far as Slipway acts on it.
+// TaskState is the state of a task as far as kslip acts on it.
 type TaskState string
 
 const (
@@ -60,7 +60,7 @@ func (s TaskState) Waiting() bool {
 // allow. Test for it with errors.Is.
 var ErrInvalid = errors.New("kagent rejected the message")
 
-// Task is the part of a kagent task Slipway reads.
+// Task is the part of a kagent task kslip reads.
 type Task struct {
 	// ID identifies the task.
 	ID string

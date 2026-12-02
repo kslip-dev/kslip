@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -210,7 +210,7 @@ func writeCompletion(w http.ResponseWriter, stream bool, payload map[string]any,
 		w.Header().Set("Content-Type", "application/json")
 		payload["role"] = "assistant"
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "chatcmpl-slipway-e2e", "object": "chat.completion", "created": 1, "model": modelName,
+			"id": "chatcmpl-kslip-e2e", "object": "chat.completion", "created": 1, "model": modelName,
 			"choices": []any{map[string]any{
 				"index": 0, "finish_reason": reason, "message": payload,
 			}},
@@ -226,7 +226,7 @@ func writeCompletion(w http.ResponseWriter, stream bool, payload map[string]any,
 	flusher, _ := w.(http.Flusher)
 	chunk := func(delta map[string]any, finish any) {
 		data, _ := json.Marshal(map[string]any{
-			"id": "chatcmpl-slipway-e2e", "object": "chat.completion.chunk", "created": 1, "model": modelName,
+			"id": "chatcmpl-kslip-e2e", "object": "chat.completion.chunk", "created": 1, "model": modelName,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
 		})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)

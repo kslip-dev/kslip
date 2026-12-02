@@ -1,0 +1,19 @@
+{{- if .Values.controller.callback.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kslip.callback.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kslip.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kslip.controller.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: callback
+      protocol: TCP
+{{- end }}

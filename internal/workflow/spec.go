@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -33,8 +33,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	kubejson "sigs.k8s.io/json"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 const (
@@ -319,7 +319,7 @@ func compileSchema(raw []byte) (*jsonschema.Schema, error) {
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft7)
 	compiler.UseLoader(offlineSchemaLoader{})
-	const resource = "urn:slipway:workflow-output"
+	const resource = "urn:kslip:workflow-output"
 	if err := compiler.AddResource(resource, document); err != nil {
 		return nil, err
 	}

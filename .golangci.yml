@@ -57,6 +57,6 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/tflynn3/slipway
+        - github.com/kslip-dev/kslip
   exclusions:
     generated: lax

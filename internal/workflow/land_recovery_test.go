@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -34,8 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 func TestRecoverLandingAfterTargetChanges(t *testing.T) {
@@ -46,8 +46,8 @@ func TestRecoverLandingAfterTargetChanges(t *testing.T) {
 		return recoveryGit(t, bare, args...)
 	}
 	git("init", "--bare")
-	git("config", "user.name", "Slipway Test")
-	git("config", "user.email", "slipway@example.com")
+	git("config", "user.name", "kslip Test")
+	git("config", "user.email", "kslip@example.com")
 	git("config", "http.receivepack", "true")
 	tree := git("mktree")
 	original := git("commit-tree", tree, "-m", "original")

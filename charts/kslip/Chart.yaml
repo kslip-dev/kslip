@@ -1,0 +1,12 @@
+apiVersion: v2
+name: kslip
+description: A Kubernetes control plane for teams of AI agents that build software together.
+type: application
+version: 0.0.0
+appVersion: "0.0.0"
+home: https://github.com/kslip-dev/kslip
+sources:
+  - https://github.com/kslip-dev/kslip
+keywords:
+  - agents
+  - controller

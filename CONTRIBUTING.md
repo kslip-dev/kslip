@@ -1,4 +1,4 @@
-# Contributing to Slipway
+# Contributing to kslip
 
 Contributions of every kind are welcome: bug reports, design discussion,
 documentation, tests and code.
@@ -68,7 +68,7 @@ it. Nothing in an API is reserved for later use.
 ## Documentation standards
 
 Documentation describes the system as it is. A reader at any commit learns what
-Slipway does at that commit, and nothing else.
+kslip does at that commit, and nothing else.
 
 - Write in the present tense.
 - Describe behavior that exists. Leave out intentions, plans and anything that
@@ -84,7 +84,7 @@ become reference documentation. `make verify-docs` checks them.
 
 ## Developer Certificate of Origin
 
-Slipway requires the [Developer Certificate of Origin](https://developercertificate.org/)
+kslip requires the [Developer Certificate of Origin](https://developercertificate.org/)
 (DCO) on every commit. By signing off, you certify that you wrote the change or
 otherwise have the right to submit it under the project's license.
 

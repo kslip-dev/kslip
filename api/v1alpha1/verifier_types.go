@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -48,7 +48,7 @@ type VerifierSpec struct {
 // images dynamically without restarting the controller or allowing namespace
 // users to modify verifier images.
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Cluster,categories=slipway
+// +kubebuilder:resource:scope=Cluster,categories=kslip
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".spec.image"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type Verifier struct {

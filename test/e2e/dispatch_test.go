@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -27,7 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
@@ -42,14 +42,14 @@ func TestDispatch(t *testing.T) {
 	claim := newClaim(t, g, agent)
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound), "conditions: %+v", claim.Status.Conditions)
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound), "conditions: %+v", claim.Status.Conditions)
 		g.Expect(claim.Status.Session).NotTo(BeNil())
 	}).Should(Succeed())
 	sessionID := claim.Status.Session.ID
-	assign := func(question string) *slipwayv1alpha1.Assignment {
-		assignment := &slipwayv1alpha1.Assignment{
-			Namespace: claim.Namespace, GenerateName: "slipway-e2e-assignment-",
-			Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: question},
+	assign := func(question string) *kslipv1alpha1.Assignment {
+		assignment := &kslipv1alpha1.Assignment{
+			Namespace: claim.Namespace, GenerateName: "kslip-e2e-assignment-",
+			Spec: kslipv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: question},
 		}
 		createChangeObject(t, g, assignment)
 		return assignment
@@ -63,11 +63,11 @@ func TestDispatch(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		return tasks.Tasks
 	}
-	result := func(assignment *slipwayv1alpha1.Assignment, answer string) slipwayv1alpha1.AssignmentStatus {
+	result := func(assignment *kslipv1alpha1.Assignment, answer string) kslipv1alpha1.AssignmentStatus {
 		key := client.ObjectKeyFromObject(assignment)
 		g.Eventually(func(g Gomega) {
 			g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
-			g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentSucceeded), "%+v, model: %s", assignment.Status, served.log())
+			g.Expect(assignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentSucceeded), "%+v, model: %s", assignment.Status, served.log())
 		}).WithTimeout(3 * time.Minute).Should(Succeed())
 		g.Expect(assignment.Status.SessionID).To(Equal(sessionID))
 		g.Expect(assignment.Status.Text).To(ContainSubstring(answer))
@@ -82,7 +82,7 @@ func TestDispatch(t *testing.T) {
 	second := assign(secondDispatchQuestion)
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(second), second)).To(Succeed())
-		g.Expect(second.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentPending))
+		g.Expect(second.Status.Phase).To(Equal(kslipv1alpha1.AssignmentPending))
 	}).WithTimeout(20 * time.Second).Should(Succeed())
 
 	running := listTasks()
@@ -99,7 +99,7 @@ func TestDispatch(t *testing.T) {
 	}).Should(Succeed())
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(canceled), canceled)).To(Succeed())
-		g.Expect(canceled.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentCanceled))
+		g.Expect(canceled.Status.Phase).To(Equal(kslipv1alpha1.AssignmentCanceled))
 		g.Expect(canceled.Status.TaskID).To(BeEmpty())
 	}).Should(Succeed())
 

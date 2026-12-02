@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -26,7 +26,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 func TestValidateWorkflowGraph(t *testing.T) {
@@ -234,7 +234,7 @@ func TestResolvePlannerPathsAndLandingSelectors(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	statuses := []v1.WorkflowStepStatus{
 		{Name: "plan", Phase: v1.WorkflowStepSucceeded, Output: jsonValue(`{"directoryReads":["docs/**"],"directoryWrites":["lib/**"]}`)},
-		{Name: "frontend", Phase: v1.WorkflowStepSucceeded, Output: jsonValue(`{"pushedTo":"slipway/unique"}`)},
+		{Name: "frontend", Phase: v1.WorkflowStepSucceeded, Output: jsonValue(`{"pushedTo":"kslip/unique"}`)},
 		{Name: "qa", Phase: v1.WorkflowStepSucceeded, Output: jsonValue(`{"testedCommit":"` + commit + `"}`)},
 	}
 	step := v1.WorkflowStep{Name: "publish", Land: &v1.WorkflowLandStep{
@@ -246,7 +246,7 @@ func TestResolvePlannerPathsAndLandingSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.repositoryKey != "github.com/acme/checkout" || got.candidateBranch != "slipway/unique" || got.commit != commit ||
+	if got.repositoryKey != "github.com/acme/checkout" || got.candidateBranch != "kslip/unique" || got.commit != commit ||
 		!slices.Equal(got.reads, []v1.PathPattern{"docs/**"}) || !slices.Equal(got.writes, []v1.PathPattern{"lib/**"}) {
 		t.Fatalf("resolved landing = %+v", got)
 	}

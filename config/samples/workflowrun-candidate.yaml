@@ -1,4 +1,4 @@
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: WorkflowRun
 metadata:
   name: checkout-rounding-candidate
@@ -11,7 +11,7 @@ spec:
         group: backend
         instructions: |
           Work in https://git.example.com/team/checkout.git. Branch from main
-          to slipway/<run.uid>. Update checkout rounding in backend/, commit,
+          to kslip/<run.uid>. Update checkout rounding in backend/, commit,
           and push the candidate branch. Return its name in candidateBranch
           and the full SHA of the pushed commit in commit as strict JSON.
       output:

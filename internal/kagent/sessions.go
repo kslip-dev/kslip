@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package kagent is Slipway's view of the kagent control plane: the Session
-// operations Slipway performs and the outcomes it distinguishes.
+// Package kagent is kslip's view of the kagent control plane: the Session
+// operations kslip performs and the outcomes it distinguishes.
 package kagent
 
 import (
@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// SessionState is the condition of a Session as far as Slipway acts on it.
+// SessionState is the condition of a Session as far as kslip acts on it.
 type SessionState string
 
 const (
@@ -46,7 +46,7 @@ const (
 	SessionDeleted SessionState = "Deleted"
 )
 
-// Session is the part of a kagent Session Slipway reads.
+// Session is the part of a kagent Session kslip reads.
 type Session struct {
 	// ID identifies the Session and is the A2A context ID of its conversation.
 	ID string

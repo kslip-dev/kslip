@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command slipway-controller runs the Slipway controller manager.
+// Command kslip-controller runs the kslip controller manager.
 package main
 
 import (
@@ -27,7 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"github.com/tflynn3/slipway/cmd/controller/app"
+	"github.com/kslip-dev/kslip/cmd/controller/app"
 )
 
 func main() {

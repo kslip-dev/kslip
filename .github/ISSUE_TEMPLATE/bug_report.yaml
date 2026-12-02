@@ -26,7 +26,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Slipway version or commit
+      label: kslip version or commit
     validations:
       required: true
   - type: input

@@ -1,0 +1,292 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workflowbacklogs.kslip.dev
+spec:
+  group: kslip.dev
+  names:
+    categories:
+    - kslip
+    kind: WorkflowBacklog
+    listKind: WorkflowBacklogList
+    plural: workflowbacklogs
+    singular: workflowbacklog
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.targetBranch
+      name: Target
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: WorkflowBacklog runs a finite ordered list of recipes under one
+          deadline.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: WorkflowBacklogSpec declares an ordered queue of recipe runs.
+            properties:
+              agentSet:
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: agentSet is immutable
+                  rule: self == oldSelf
+              cancel:
+                default: false
+                description: Cancel stops the active run and leaves confirmed progress
+                  in the record.
+                type: boolean
+              gitCredentialsSecretRef:
+                description: |-
+                  GitCredentialsSecretRef names a Secret in the backlog's namespace holding
+                  an HTTP Authorization header for this repository.
+                properties:
+                  key:
+                    default: authorization-header
+                    description: |-
+                      Key selects the Secret data entry holding the complete HTTP
+                      Authorization header. Defaults to authorization-header.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name of the Secret.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: gitCredentialsSecretRef is immutable
+                  rule: self == oldSelf
+              items:
+                description: Items executes in order.
+                items:
+                  description: WorkflowBacklogItem instantiates one recipe in order.
+                  properties:
+                    inputs:
+                      additionalProperties:
+                        description: WorkflowRecipeInput is a bounded string supplied
+                          to the recipe.
+                        maxLength: 1024
+                        type: string
+                      description: Inputs supplies the named recipe parameters.
+                      maxProperties: 16
+                      type: object
+                    name:
+                      description: Name identifies this item in backlog status.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    recipe:
+                      description: WorkflowRecipeReference selects a recipe document
+                        in an immutable ConfigMap.
+                      properties:
+                        key:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - key
+                      - name
+                      type: object
+                    repairAttempts:
+                      description: |-
+                        RepairAttempts limits retries after a verifier or step gate rejects a run.
+                        Runs that fail only because the target advanced (TargetAdvanced) are retried
+                        separately, up to twice this number, without spending the repair budget.
+                      format: int32
+                      maximum: 3
+                      minimum: 0
+                      type: integer
+                  required:
+                  - name
+                  - recipe
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: items are immutable
+                  rule: self == oldSelf
+              repository:
+                description: Repository is an optional HTTP or HTTPS Git remote shared
+                  by repository-backed recipes.
+                maxLength: 1024
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: repository is immutable
+                  rule: self == oldSelf
+              scope:
+                description: |-
+                  Scope identifies an optional non-Git resource domain shared by the
+                  backlog's recipes for hierarchical PathLease coordination.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$
+                type: string
+                x-kubernetes-validations:
+                - message: scope is immutable
+                  rule: self == oldSelf
+              targetBranch:
+                description: TargetBranch names the Git branch advanced by repository-backed
+                  recipes.
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: targetBranch is immutable
+                  rule: self == oldSelf
+              timeoutSeconds:
+                description: TimeoutSeconds bounds the whole backlog, including retries
+                  and waits.
+                format: int32
+                maximum: 86400
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: timeoutSeconds is immutable
+                  rule: self == oldSelf
+            required:
+            - agentSet
+            - items
+            - timeoutSeconds
+            type: object
+            x-kubernetes-validations:
+            - message: cancellation cannot be withdrawn
+              rule: '!oldSelf.cancel || self.cancel'
+            - message: set repository with targetBranch
+              rule: has(self.repository)==has(self.targetBranch)
+            - message: set at most one of scope and repository
+              rule: '!(has(self.scope)&&has(self.repository))'
+            - message: credentials need repo
+              rule: '!has(self.gitCredentialsSecretRef)||has(self.repository)'
+            - message: scope is immutable
+              rule: has(self.scope)==has(oldSelf.scope)
+            - message: repository is immutable
+              rule: has(self.repository)==has(oldSelf.repository)
+            - message: targetBranch is immutable
+              rule: has(self.targetBranch)==has(oldSelf.targetBranch)
+            - message: immutable
+              rule: has(self.gitCredentialsSecretRef)==has(oldSelf.gitCredentialsSecretRef)
+          status:
+            description: WorkflowBacklogStatus records progress and any confirmed
+              Git checkpoint.
+            properties:
+              baseCommit:
+                description: BaseCommit is the initial target SHA observed by the
+                  first attempt.
+                type: string
+              deadline:
+                format: date-time
+                type: string
+              items:
+                items:
+                  description: WorkflowBacklogItemStatus records recipe provenance
+                    and attempts for an item.
+                  properties:
+                    attempts:
+                      items:
+                        description: WorkflowBacklogAttempt identifies one child WorkflowRun
+                          and its observed outcome.
+                        properties:
+                          candidateCommit:
+                            type: string
+                          landedCommit:
+                            type: string
+                          message:
+                            type: string
+                          phase:
+                            description: WorkflowRunPhase records the lifecycle of
+                              a run.
+                            enum:
+                            - Pending
+                            - Running
+                            - Stopping
+                            - Succeeded
+                            - Failed
+                            - Canceled
+                            type: string
+                          reason:
+                            type: string
+                          runName:
+                            type: string
+                          runUID:
+                            description: |-
+                              UID is a type that holds unique ID values, including UUIDs.  Because we
+                              don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                              intent and helps make sure that UIDs and names do not get conflated.
+                            type: string
+                        required:
+                        - runName
+                        type: object
+                      maxItems: 4
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    name:
+                      type: string
+                    recipeDigest:
+                      description: RecipeDigest identifies the recipe document selected
+                        for all attempts.
+                      type: string
+                  required:
+                  - attempts
+                  - name
+                  - recipeDigest
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
+              lastPublishedCommit:
+                description: LastPublishedCommit is the last confirmed landing by
+                  this backlog.
+                type: string
+              message:
+                type: string
+              phase:
+                type: string
+              reason:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

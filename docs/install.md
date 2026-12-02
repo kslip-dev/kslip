@@ -1,6 +1,6 @@
-# Install Slipway
+# Install kslip
 
-Slipway installs with a Helm chart into a namespace of its own, on a cluster
+kslip installs with a Helm chart into a namespace of its own, on a cluster
 that runs kagent.
 
 ## Requirements
@@ -22,8 +22,8 @@ Helm is installed into `bin/` by the `make` targets that need it.
 
 ### Identity
 
-Slipway creates every Session under one identity, and kagent lets only that
-identity send work to those Sessions. Choose how Slipway identifies itself.
+kslip creates every Session under one identity, and kagent lets only that
+identity send work to those Sessions. Choose how kslip identifies itself.
 
 **ServiceAccount authentication.** kagent verifies Kubernetes ServiceAccount
 tokens issued for the `kagent-invocation` audience once an authority is
@@ -37,13 +37,13 @@ config:
         authority: kubernetes
 ```
 
-The Slipway chart mounts a token for that audience by default. Slipway's
-identity in kagent is then its ServiceAccount, `slipway` in the
-`slipway-system` namespace.
+The kslip chart mounts a token for that audience by default. kslip's
+identity in kagent is then its ServiceAccount, `kslip` in the
+`kslip-system` namespace.
 
 **No authentication.** A kagent installation in `insecure` mode accepts the
-identity a caller names. Set the Slipway chart values
-`kagent.auth.userID` to the identity Slipway uses, and
+identity a caller names. Set the kslip chart values
+`kagent.auth.userID` to the identity kslip uses, and
 `kagent.auth.serviceAccountToken` to `false`.
 
 ### Session expiration
@@ -68,7 +68,7 @@ Build the controller image and push it to a
 registry the cluster pulls from:
 
 ```sh
-make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/slipway IMAGE_TAG=1.0.0
+make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/kslip IMAGE_TAG=1.0.0
 ```
 
 `make docker-buildx` builds and pushes the image for every platform in
@@ -77,12 +77,12 @@ make docker-build docker-push IMAGE_REPOSITORY=registry.example.com/slipway IMAG
 ## Install the chart
 
 ```sh
-make install IMAGE_REPOSITORY=registry.example.com/slipway IMAGE_TAG=1.0.0
+make install IMAGE_REPOSITORY=registry.example.com/kslip IMAGE_TAG=1.0.0
 ```
 
-This runs `helm upgrade --install` for a release named `slipway` in the
-`slipway-system` namespace, creating the namespace if it is missing. Set
-`RELEASE` and `NAMESPACE` to change either. The chart installs the Slipway
+This runs `helm upgrade --install` for a release named `kslip` in the
+`kslip-system` namespace, creating the namespace if it is missing. Set
+`RELEASE` and `NAMESPACE` to change either. The chart installs the kslip
 CustomResourceDefinitions with the release.
 
 The chart reaches kagent at
@@ -91,18 +91,18 @@ kagent release named `kagent` in the `kagent` namespace. To use another
 address, or to pass other chart values, call Helm directly:
 
 ```sh
-bin/helm upgrade --install slipway charts/slipway \
-  --namespace slipway-system --create-namespace \
-  --set image.repository=registry.example.com/slipway \
+bin/helm upgrade --install kslip charts/kslip \
+  --namespace kslip-system --create-namespace \
+  --set image.repository=registry.example.com/kslip \
   --set image.tag=1.0.0 \
   --set kagent.apiURL=http://kagent-controller.agents.svc.cluster.local:8083
 ```
 
 Use the full DNS name of the kagent controller Service. The
-[chart README](../charts/slipway/README.md) lists every value.
+[chart README](../charts/kslip/README.md) lists every value.
 
 Helm installs CustomResourceDefinitions on the first install. When upgrading,
-apply the Slipway schemas first. `--force-conflicts` transfers ownership of
+apply the kslip schemas first. `--force-conflicts` transfers ownership of
 changed schema fields from the manager that installed them.
 
 ```sh
@@ -149,7 +149,7 @@ verifier images dynamically without restarting the controller (as in
 [config/samples/verifier.yaml](../config/samples/verifier.yaml)):
 
 ```yaml
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: Verifier
 metadata:
   name: go-pubsub
@@ -159,7 +159,7 @@ spec:
   defaultTimeoutSeconds: 300
 ```
 
-Slipway looks up a `Verifier` resource matching the step's `verifier` name
+kslip looks up a `Verifier` resource matching the step's `verifier` name
 first and falls back to the static Helm value `controller.verifiers` (or
 `--verifiers` JSON flag) when no matching `Verifier` exists:
 
@@ -169,9 +169,9 @@ controller:
     go-pubsub: "registry.example.com/team/go-pubsub-verifier@sha256:<digest>"
 ```
 
-The image entrypoint receives `SLIPWAY_REPOSITORY`, `SLIPWAY_TARGET_BRANCH`,
-`SLIPWAY_BASE_COMMIT`, `SLIPWAY_CANDIDATE_BRANCH`, and
-`SLIPWAY_CANDIDATE_COMMIT`. It verifies the checkout identity and runs the
+The image entrypoint receives `KSLIP_REPOSITORY`, `KSLIP_TARGET_BRANCH`,
+`KSLIP_BASE_COMMIT`, `KSLIP_CANDIDATE_BRANCH`, and
+`KSLIP_CANDIDATE_COMMIT`. It verifies the checkout identity and runs the
 required suite. Exit zero means the required checks passed. Exit one means
 the candidate failed. Other exits and Jobs that cannot complete are
 infrastructure errors. For a rejection, write a short diagnostic to
@@ -217,7 +217,7 @@ controller:
     - name: GIT_CONFIG_VALUE_0
       valueFrom:
         secretKeyRef:
-          name: slipway-git
+          name: kslip-git
           key: authorization-header
 ```
 
@@ -230,18 +230,18 @@ and landing.
 ## Check the installation
 
 ```sh
-kubectl --namespace slipway-system rollout status deployment/slipway-controller
+kubectl --namespace kslip-system rollout status deployment/kslip-controller
 ```
 
 The controller manager is ready when its readiness probe passes. With more than
-one replica, the replica holding the `controller.slipway.dev` Lease is the
+one replica, the replica holding the `controller.kslip.dev` Lease is the
 active one:
 
 ```sh
-kubectl --namespace slipway-system get lease controller.slipway.dev
+kubectl --namespace kslip-system get lease controller.kslip.dev
 ```
 
-To check that Slipway reaches kagent, create a claim for an Agent that exists
+To check that kslip reaches kagent, create a claim for an Agent that exists
 and watch it bind:
 
 ```sh
@@ -255,14 +255,14 @@ A claim that stays `Pending` reports the reason in its `Bound` condition.
 ## Metrics
 
 The controller manager serves Prometheus metrics over HTTPS on port `8443`,
-exposed by the `slipway-controller-metrics` Service. It asks the Kubernetes API
+exposed by the `kslip-controller-metrics` Service. It asks the Kubernetes API
 server to authenticate each caller and to authorize it for `get` on the
 `/metrics` path, so a scraper needs a ServiceAccount bound to the
-`slipway-metrics-reader` ClusterRole:
+`kslip-metrics-reader` ClusterRole:
 
 ```sh
-kubectl create clusterrolebinding prometheus-slipway-metrics \
-  --clusterrole=slipway-metrics-reader \
+kubectl create clusterrolebinding prometheus-kslip-metrics \
+  --clusterrole=kslip-metrics-reader \
   --serviceaccount=monitoring:prometheus
 ```
 
@@ -271,8 +271,8 @@ given one with `--metrics-cert-dir`.
 
 | Git metric | What it measures |
 |---|---|
-| `slipway_git_slot_attempts_total` | Attempts to acquire a Git slot, by operation and `acquired` or `busy` result. An operation can make several attempts across reconcile passes. |
-| `slipway_git_slot_hold_duration_seconds` | Distribution of seconds each acquired operation occupies a slot. The hold includes Kubernetes checks and Git work performed while the slot is held. |
+| `kslip_git_slot_attempts_total` | Attempts to acquire a Git slot, by operation and `acquired` or `busy` result. An operation can make several attempts across reconcile passes. |
+| `kslip_git_slot_hold_duration_seconds` | Distribution of seconds each acquired operation occupies a slot. The hold includes Kubernetes checks and Git work performed while the slot is held. |
 
 The operation labels are `change_merge`, `change_readback`, `workflow_land`
 and `workflow_readback`. Measure acquisition wait as elapsed time from work
@@ -281,11 +281,11 @@ histogram show contention and occupancy.
 
 | Queue metric | What it measures |
 |---|---|
-| `slipway_seat_selection_candidates` | Bound seats supplied to each idle-seat selection. |
-| `slipway_seat_selection_assignment_lists` | Live Assignment list requests attempted by each selection. |
-| `slipway_seat_selection_duration_seconds` | Selection time including those list requests. |
-| `slipway_pathlease_group_size` | Live leases in each evaluated repository queue. |
-| `slipway_pathlease_pairs_compared` | Lease pairs compared in each completed queue evaluation. |
+| `kslip_seat_selection_candidates` | Bound seats supplied to each idle-seat selection. |
+| `kslip_seat_selection_assignment_lists` | Live Assignment list requests attempted by each selection. |
+| `kslip_seat_selection_duration_seconds` | Selection time including those list requests. |
+| `kslip_pathlease_group_size` | Live leases in each evaluated repository queue. |
+| `kslip_pathlease_pairs_compared` | Lease pairs compared in each completed queue evaluation. |
 
 Read queue sizes and comparisons alongside the PathLease reconcile duration
 and throughput. Use the seat selection time with the Assignment list count
@@ -295,7 +295,7 @@ Set `controller.metrics.enabled=false` to turn the endpoint off.
 
 ## Uninstall
 
-Delete every AgentClaim first, so that Slipway deletes their Sessions while it
+Delete every AgentClaim first, so that kslip deletes their Sessions while it
 is still running:
 
 ```sh

@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -32,13 +32,13 @@ import (
 	"syscall"
 	"time"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
-	baseRef     = "refs/slipway/base"
-	taskRef     = "refs/slipway/task"
-	gitRemote   = "slipway-source"
+	baseRef     = "refs/kslip/base"
+	taskRef     = "refs/kslip/task"
+	gitRemote   = "kslip-source"
 	pushTimeout = 10 * time.Second
 	// PushSettleTime allows a remote to apply a push after the local process exits.
 	PushSettleTime = 10 * time.Second
@@ -184,7 +184,7 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 	if a.CheckLease == nil {
 		return MergeResult{}, errors.New("merge requires a lease check")
 	}
-	dir, err := os.MkdirTemp("", "slipway-merge-")
+	dir, err := os.MkdirTemp("", "kslip-merge-")
 	if err != nil {
 		return MergeResult{}, fmt.Errorf("create Git scratch directory: %w", err)
 	}
@@ -360,7 +360,7 @@ func (a *GitMerger) readLanding(ctx context.Context, in MergeInput, allowMissing
 	if !ValidCommit(in.Commit) {
 		return "", false, errors.New("invalid merge commit")
 	}
-	dir, err := os.MkdirTemp("", "slipway-merge-")
+	dir, err := os.MkdirTemp("", "kslip-merge-")
 	if err != nil {
 		return "", false, fmt.Errorf("create Git scratch directory: %w", err)
 	}

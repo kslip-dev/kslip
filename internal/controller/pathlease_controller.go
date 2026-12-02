@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -38,18 +38,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/pathset"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/pathset"
 )
 
 var (
 	pathLeaseGroupSize = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_pathlease_group_size",
+		Name:    "kslip_pathlease_group_size",
 		Help:    "Number of live PathLeases in each repository group evaluated.",
 		Buckets: prometheus.ExponentialBuckets(1, 2, 12),
 	})
 	pathLeasePairsCompared = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_pathlease_pairs_compared",
+		Name:    "kslip_pathlease_pairs_compared",
 		Help:    "Number of lease pairs compared in each completed repository group evaluation.",
 		Buckets: prometheus.ExponentialBuckets(1, 4, 12),
 	})
@@ -75,8 +75,8 @@ type PathLeaseReconciler struct {
 	Now func() time.Time
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=pathleases,verbs=get;list;watch
-// +kubebuilder:rbac:groups=slipway.dev,resources=pathleases/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=pathleases,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kslip.dev,resources=pathleases/status,verbs=get;update;patch
 
 // Reconcile decides the leases of one repository in one namespace.
 func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -84,7 +84,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if reader == nil {
 		reader = r.Client
 	}
-	list := &slipwayv1alpha1.PathLeaseList{}
+	list := &kslipv1alpha1.PathLeaseList{}
 	err := reader.List(ctx, list, client.InNamespace(req.Namespace), client.MatchingFields{"spec.repository": req.Name})
 	if err != nil {
 		return ctrl.Result{}, err
@@ -109,7 +109,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			continue
 		}
 		expiry := lease.ExpiresAt()
-		if lease.Status.Phase == slipwayv1alpha1.PathLeaseExpired || !now.Before(expiry) {
+		if lease.Status.Phase == kslipv1alpha1.PathLeaseExpired || !now.Before(expiry) {
 			if err := r.report(ctx, lease, expiredStatus(lease)); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -136,8 +136,8 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 			// Either lease being Exclusive holds the later one back. Two
 			// Ordered leases proceed together and merge in order.
-			if later.lease.Spec.Mode == slipwayv1alpha1.PathLeaseExclusive ||
-				earlier.lease.Spec.Mode == slipwayv1alpha1.PathLeaseExclusive {
+			if later.lease.Spec.Mode == kslipv1alpha1.PathLeaseExclusive ||
+				earlier.lease.Spec.Mode == kslipv1alpha1.PathLeaseExclusive {
 				waitingFor = append(waitingFor, earlier.lease.Name)
 			} else {
 				mergeAfter = append(mergeAfter, earlier.lease.Name)
@@ -163,7 +163,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{RequeueAfter: max(nextExpiry.Sub(now), time.Millisecond)}, nil
 }
 
-func compareLeaseQueue(a, b slipwayv1alpha1.PathLease) int {
+func compareLeaseQueue(a, b kslipv1alpha1.PathLease) int {
 	switch {
 	case a.Status.QueuePosition != 0 && b.Status.QueuePosition != 0:
 		return cmp.Compare(a.Status.QueuePosition, b.Status.QueuePosition)
@@ -185,12 +185,12 @@ func compareLeaseQueue(a, b slipwayv1alpha1.PathLease) int {
 
 // claimedPaths is a lease with its patterns parsed.
 type claimedPaths struct {
-	lease         *slipwayv1alpha1.PathLease
+	lease         *kslipv1alpha1.PathLease
 	writes, reads []pathset.Pattern
 }
 
-func newClaimedPaths(lease *slipwayv1alpha1.PathLease) (*claimedPaths, error) {
-	parse := func(patterns []slipwayv1alpha1.PathPattern) ([]pathset.Pattern, error) {
+func newClaimedPaths(lease *kslipv1alpha1.PathLease) (*claimedPaths, error) {
+	parse := func(patterns []kslipv1alpha1.PathPattern) ([]pathset.Pattern, error) {
 		parsed := make([]pathset.Pattern, 0, len(patterns))
 		for _, pattern := range patterns {
 			one, err := pathset.Parse(string(pattern))
@@ -221,58 +221,58 @@ func (c *claimedPaths) conflictsWith(other *claimedPaths) bool {
 		pathset.AnyIntersect(c.reads, other.writes)
 }
 
-func expiredStatus(lease *slipwayv1alpha1.PathLease) slipwayv1alpha1.PathLeaseStatus {
-	status := slipwayv1alpha1.PathLeaseStatus{
+func expiredStatus(lease *kslipv1alpha1.PathLease) kslipv1alpha1.PathLeaseStatus {
+	status := kslipv1alpha1.PathLeaseStatus{
 		ObservedGeneration: lease.Generation,
 		QueuePosition:      lease.Status.QueuePosition,
-		Phase:              slipwayv1alpha1.PathLeaseExpired,
+		Phase:              kslipv1alpha1.PathLeaseExpired,
 		Conditions:         slices.Clone(lease.Status.Conditions),
 	}
 	message := "The lease was not renewed in time"
-	setCondition(&status.Conditions, lease.Generation, slipwayv1alpha1.PathLeaseConditionHeld, metav1.ConditionFalse,
-		slipwayv1alpha1.ReasonLeaseExpired, message)
-	setCondition(&status.Conditions, lease.Generation, slipwayv1alpha1.PathLeaseConditionMergeReady, metav1.ConditionFalse,
-		slipwayv1alpha1.ReasonLeaseExpired, message)
+	setCondition(&status.Conditions, lease.Generation, kslipv1alpha1.PathLeaseConditionHeld, metav1.ConditionFalse,
+		kslipv1alpha1.ReasonLeaseExpired, message)
+	setCondition(&status.Conditions, lease.Generation, kslipv1alpha1.PathLeaseConditionMergeReady, metav1.ConditionFalse,
+		kslipv1alpha1.ReasonLeaseExpired, message)
 	return status
 }
 
-func liveStatus(lease *slipwayv1alpha1.PathLease, waitingFor, mergeAfter []string) slipwayv1alpha1.PathLeaseStatus {
-	status := slipwayv1alpha1.PathLeaseStatus{
+func liveStatus(lease *kslipv1alpha1.PathLease, waitingFor, mergeAfter []string) kslipv1alpha1.PathLeaseStatus {
+	status := kslipv1alpha1.PathLeaseStatus{
 		ObservedGeneration: lease.Generation,
 		QueuePosition:      lease.Status.QueuePosition,
-		Phase:              slipwayv1alpha1.PathLeaseHeld,
+		Phase:              kslipv1alpha1.PathLeaseHeld,
 		WaitingFor:         waitingFor,
 		MergeAfter:         mergeAfter,
 		Conditions:         slices.Clone(lease.Status.Conditions),
 	}
 	held := func(conditionStatus metav1.ConditionStatus, reason, message string) {
-		setCondition(&status.Conditions, lease.Generation, slipwayv1alpha1.PathLeaseConditionHeld, conditionStatus, reason, message)
+		setCondition(&status.Conditions, lease.Generation, kslipv1alpha1.PathLeaseConditionHeld, conditionStatus, reason, message)
 	}
 	mergeReady := func(conditionStatus metav1.ConditionStatus, reason, message string) {
-		setCondition(&status.Conditions, lease.Generation, slipwayv1alpha1.PathLeaseConditionMergeReady, conditionStatus, reason, message)
+		setCondition(&status.Conditions, lease.Generation, kslipv1alpha1.PathLeaseConditionMergeReady, conditionStatus, reason, message)
 	}
 
 	if len(waitingFor) > 0 {
-		status.Phase = slipwayv1alpha1.PathLeasePending
-		held(metav1.ConditionFalse, slipwayv1alpha1.ReasonWaitingForEarlierLeases,
+		status.Phase = kslipv1alpha1.PathLeasePending
+		held(metav1.ConditionFalse, kslipv1alpha1.ReasonWaitingForEarlierLeases,
 			"Waiting for earlier leases on the same paths: "+strings.Join(waitingFor, ", "))
-		mergeReady(metav1.ConditionFalse, slipwayv1alpha1.ReasonLeaseNotHeld, "The lease is not held")
+		mergeReady(metav1.ConditionFalse, kslipv1alpha1.ReasonLeaseNotHeld, "The lease is not held")
 		return status
 	}
-	held(metav1.ConditionTrue, slipwayv1alpha1.ReasonLeaseHeld, "No earlier lease keeps this one waiting")
+	held(metav1.ConditionTrue, kslipv1alpha1.ReasonLeaseHeld, "No earlier lease keeps this one waiting")
 	if len(mergeAfter) > 0 {
-		mergeReady(metav1.ConditionFalse, slipwayv1alpha1.ReasonEarlierLeasesMergeFirst,
+		mergeReady(metav1.ConditionFalse, kslipv1alpha1.ReasonEarlierLeasesMergeFirst,
 			"The work of earlier leases on the same paths merges first: "+strings.Join(mergeAfter, ", "))
 		return status
 	}
-	mergeReady(metav1.ConditionTrue, slipwayv1alpha1.ReasonNoEarlierConflicts, "No earlier lease on the same paths remains")
+	mergeReady(metav1.ConditionTrue, kslipv1alpha1.ReasonNoEarlierConflicts, "No earlier lease on the same paths remains")
 	return status
 }
 
 // report stores a lease's status when it changed, and publishes the change
 // of phase.
 func (r *PathLeaseReconciler) report(
-	ctx context.Context, lease *slipwayv1alpha1.PathLease, status slipwayv1alpha1.PathLeaseStatus,
+	ctx context.Context, lease *kslipv1alpha1.PathLease, status kslipv1alpha1.PathLeaseStatus,
 ) error {
 	if equality.Semantic.DeepEqual(lease.Status, status) {
 		return nil
@@ -286,12 +286,12 @@ func (r *PathLeaseReconciler) report(
 		return nil
 	}
 	switch status.Phase {
-	case slipwayv1alpha1.PathLeaseHeld:
+	case kslipv1alpha1.PathLeaseHeld:
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeNormal, "Held", "Hold", "The lease is held")
-	case slipwayv1alpha1.PathLeasePending:
+	case kslipv1alpha1.PathLeasePending:
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeNormal, "Waiting", "Wait",
 			"Waiting for earlier leases on the same paths: %s", strings.Join(status.WaitingFor, ", "))
-	case slipwayv1alpha1.PathLeaseExpired:
+	case kslipv1alpha1.PathLeaseExpired:
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeWarning, "Expired", "Expire", "The lease was not renewed in time")
 	}
 	return nil
@@ -306,7 +306,7 @@ func (r *PathLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Every lease event concerns the lease's whole group. A lease's own
 	// status writes say nothing the reconciler acts on.
 	group := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
-		lease := object.(*slipwayv1alpha1.PathLease)
+		lease := object.(*kslipv1alpha1.PathLease)
 		return []reconcile.Request{{Namespace: lease.Namespace, Name: lease.Spec.Repository}}
 	})
 	specChanges := predicate.Funcs{
@@ -317,6 +317,6 @@ func (r *PathLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("pathlease").
-		Watches(&slipwayv1alpha1.PathLease{}, group, builder.WithPredicates(specChanges)).
+		Watches(&kslipv1alpha1.PathLease{}, group, builder.WithPredicates(specChanges)).
 		Complete(r)
 }

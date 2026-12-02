@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -27,7 +27,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/tflynn3/slipway/internal/gitlimit"
+	"github.com/kslip-dev/kslip/internal/gitlimit"
 )
 
 func TestGitSlotMetrics(t *testing.T) {
@@ -159,14 +159,14 @@ func readGitSlotMetrics(t *testing.T, operation gitlimit.Operation) gitSlotCount
 				continue
 			}
 			switch family.GetName() {
-			case "slipway_git_slot_attempts_total":
+			case "kslip_git_slot_attempts_total":
 				switch result {
 				case "busy":
 					counts.busy = metric.GetCounter().GetValue()
 				case "acquired":
 					counts.acquired = metric.GetCounter().GetValue()
 				}
-			case "slipway_git_slot_hold_duration_seconds":
+			case "kslip_git_slot_hold_duration_seconds":
 				counts.holds = metric.GetHistogram().GetSampleCount()
 			}
 		}

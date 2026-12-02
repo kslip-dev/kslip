@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -48,7 +48,7 @@ const (
 // Receiver takes kagent's notices that a task settled, and wakes the reconciler
 // for the seat the task belongs to.
 //
-// A notice is a hint. The reconciler reads the task from kagent under Slipway's
+// A notice is a hint. The reconciler reads the task from kagent under kslip's
 // own identity before it acts, so a forged notice costs one read and changes
 // nothing.
 type Receiver struct {

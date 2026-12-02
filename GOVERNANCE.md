@@ -1,6 +1,6 @@
-# Slipway governance
+# kslip governance
 
-This document describes how the Slipway project is run and how decisions are
+This document describes how the kslip project is run and how decisions are
 made.
 
 ## Principles

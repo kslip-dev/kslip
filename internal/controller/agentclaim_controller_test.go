@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -36,9 +36,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/kagent/fake"
-	"github.com/tflynn3/slipway/internal/testenv"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/testenv"
 )
 
 const (
@@ -56,7 +56,7 @@ type seat struct {
 	g         Gomega
 	namespace string
 	agent     *kagentv1alpha3.Agent
-	claim     *slipwayv1alpha1.AgentClaim
+	claim     *kslipv1alpha1.AgentClaim
 }
 
 // newSeat creates a namespace for one test and removes the test's claim when
@@ -80,7 +80,7 @@ func newSeat(t *testing.T) *seat {
 		err := kube.Delete(ctx, s.claim)
 		g.Expect(client.IgnoreNotFound(err)).To(Succeed())
 		g.Eventually(func() bool {
-			return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &slipwayv1alpha1.AgentClaim{}))
+			return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &kslipv1alpha1.AgentClaim{}))
 		}).Should(BeTrue(), "claim is removed")
 	})
 	return s
@@ -127,9 +127,9 @@ func (s *seat) reviseAgent(agent *kagentv1alpha3.Agent, revision string) {
 }
 
 // withClaim creates a claim named seat for the Agent named builder.
-func (s *seat) withClaim(policy slipwayv1alpha1.RebindPolicy) *seat {
+func (s *seat) withClaim(policy kslipv1alpha1.RebindPolicy) *seat {
 	s.t.Helper()
-	claim := &slipwayv1alpha1.AgentClaim{}
+	claim := &kslipv1alpha1.AgentClaim{}
 	claim.Namespace, claim.Name = s.namespace, "seat"
 	claim.Spec.AgentRef.Name = "builder"
 	claim.Spec.RebindPolicy = policy
@@ -139,8 +139,8 @@ func (s *seat) withClaim(policy slipwayv1alpha1.RebindPolicy) *seat {
 }
 
 // read returns the claim as stored.
-func (s *seat) read(g Gomega) *slipwayv1alpha1.AgentClaim {
-	claim := &slipwayv1alpha1.AgentClaim{}
+func (s *seat) read(g Gomega) *kslipv1alpha1.AgentClaim {
+	claim := &kslipv1alpha1.AgentClaim{}
 	g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), claim)).To(Succeed())
 	return claim
 }
@@ -151,7 +151,7 @@ func (s *seat) bound() string {
 	var id string
 	s.g.Eventually(func(g Gomega) {
 		claim := s.read(g)
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(claim.Status.Session).NotTo(BeNil())
 		id = claim.Status.Session.ID
 	}).Should(Succeed())
@@ -165,7 +165,7 @@ func (s *seat) boundToAnother(previous string) string {
 	var id string
 	s.g.Eventually(func(g Gomega) {
 		claim := s.read(g)
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(claim.Status.Session).NotTo(BeNil())
 		g.Expect(claim.Status.Session.ID).NotTo(Equal(previous))
 		id = claim.Status.Session.ID
@@ -216,15 +216,15 @@ func TestClaimBindsToASession(t *testing.T) {
 	id := s.bound()
 
 	claim := s.read(s.g)
-	s.g.Expect(claim.Spec.RebindPolicy).To(Equal(slipwayv1alpha1.RebindAlways), "the policy defaults to Always")
-	s.g.Expect(claim.Finalizers).To(ContainElement(slipwayv1alpha1.AgentClaimFinalizer))
+	s.g.Expect(claim.Spec.RebindPolicy).To(Equal(kslipv1alpha1.RebindAlways), "the policy defaults to Always")
+	s.g.Expect(claim.Finalizers).To(ContainElement(kslipv1alpha1.AgentClaimFinalizer))
 	s.g.Expect(claim.Status.Bindings).To(BeEquivalentTo(1))
 	s.g.Expect(claim.Status.ObservedGeneration).To(Equal(claim.Generation))
-	s.g.Expect(claim.Status.Session).To(Equal(&slipwayv1alpha1.BoundSession{
+	s.g.Expect(claim.Status.Session).To(Equal(&kslipv1alpha1.BoundSession{
 		ID: id, Revision: "rev-1", AgentUID: string(s.agent.UID),
 	}))
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionTrue, slipwayv1alpha1.ReasonSessionReady)
-	s.condition(slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue, slipwayv1alpha1.ReasonRevisionCurrent)
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionTrue, kslipv1alpha1.ReasonSessionReady)
+	s.condition(kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue, kslipv1alpha1.ReasonRevisionCurrent)
 	s.event("Bound")
 
 	s.g.Expect(kagentAPI.Live()).To(ContainElement(id))
@@ -236,12 +236,12 @@ func TestClaimBindsToASession(t *testing.T) {
 
 func TestClaimWaitsForItsAgent(t *testing.T) {
 	s := newSeat(t).withClaim("")
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotFound)
-	s.g.Expect(s.read(s.g).Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimPending))
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotFound)
+	s.g.Expect(s.read(s.g).Status.Phase).To(Equal(kslipv1alpha1.AgentClaimPending))
 	s.g.Expect(s.read(s.g).Status.Bindings).To(BeZero(), "nothing is requested before the Agent exists")
 
 	s.withAgent("")
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotReady)
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotReady)
 	s.g.Expect(s.read(s.g).Status.Bindings).To(BeZero(), "nothing is requested before the Agent has a revision")
 
 	s.setRevision("rev-1")
@@ -269,12 +269,12 @@ func TestClaimRepeatsARequestWhoseResponseWasLost(t *testing.T) {
 	claim := s.read(s.g)
 	s.g.Expect(kagentAPI.Live()).To(ConsistOf(id), "the Session created before the response was lost is the one bound")
 	s.g.Expect(claim.Status.Bindings).To(BeEquivalentTo(1))
-	s.event(slipwayv1alpha1.ReasonKagentUnavailable)
+	s.event(kslipv1alpha1.ReasonKagentUnavailable)
 }
 
 func TestClaimMovesPastASpentRequest(t *testing.T) {
 	s := newSeat(t).withAgent("").withClaim("")
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotReady)
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotReady)
 
 	// The claim's first request number belongs to a Session that is deleted,
 	// as it does when the Session was created and deleted without ever being
@@ -310,7 +310,7 @@ func TestClaimRecoversACrashedSession(t *testing.T) {
 
 	s.g.Consistently(func(g Gomega) {
 		claim := s.read(g)
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(claim.Status.Session.ID).To(Equal(id), "a recovered Session stays bound")
 		g.Expect(claim.Status.Bindings).To(BeEquivalentTo(1))
 	}).Should(Succeed())
@@ -339,7 +339,7 @@ func TestClaimReplacesAFailedSession(t *testing.T) {
 }
 
 func TestClaimFollowsTheAgentToANewRevision(t *testing.T) {
-	s := newSeat(t).withAgent("rev-1").withClaim(slipwayv1alpha1.RebindAlways)
+	s := newSeat(t).withAgent("rev-1").withClaim(kslipv1alpha1.RebindAlways)
 	first := s.bound()
 
 	s.setRevision("rev-2")
@@ -351,7 +351,7 @@ func TestClaimFollowsTheAgentToANewRevision(t *testing.T) {
 	deleted := calls("DeleteSession", first)
 	s.g.Expect(deleted).NotTo(BeEmpty())
 	s.g.Expect(deleted[0].Force).To(BeFalse(), "a Session replaced for a revision change is not interrupted")
-	s.condition(slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue, slipwayv1alpha1.ReasonRevisionCurrent)
+	s.condition(kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue, kslipv1alpha1.ReasonRevisionCurrent)
 
 	s.g.Consistently(func(g Gomega) {
 		g.Expect(s.read(g).Status.Bindings).To(BeEquivalentTo(2), "the claim rebinds once per revision")
@@ -359,15 +359,15 @@ func TestClaimFollowsTheAgentToANewRevision(t *testing.T) {
 }
 
 func TestClaimWaitsForAnActiveTurnBeforeChangingRevision(t *testing.T) {
-	s := newSeat(t).withAgent("rev-1").withClaim(slipwayv1alpha1.RebindAlways)
+	s := newSeat(t).withAgent("rev-1").withClaim(kslipv1alpha1.RebindAlways)
 	first := s.bound()
 
 	kagentAPI.SetBusy(first, true)
 	s.setRevision("rev-2")
-	s.condition(slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse, slipwayv1alpha1.ReasonRebindWaitingForIdle)
+	s.condition(kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse, kslipv1alpha1.ReasonRebindWaitingForIdle)
 	s.g.Consistently(func(g Gomega) {
 		claim := s.read(g)
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound), "the claim stays usable while its turn runs")
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound), "the claim stays usable while its turn runs")
 		g.Expect(claim.Status.Session.ID).To(Equal(first))
 	}).Should(Succeed())
 
@@ -378,14 +378,14 @@ func TestClaimWaitsForAnActiveTurnBeforeChangingRevision(t *testing.T) {
 }
 
 func TestClaimStaysOnItsRevisionWhenPolicyIsOnLoss(t *testing.T) {
-	s := newSeat(t).withAgent("rev-1").withClaim(slipwayv1alpha1.RebindOnLoss)
+	s := newSeat(t).withAgent("rev-1").withClaim(kslipv1alpha1.RebindOnLoss)
 	first := s.bound()
 
 	s.setRevision("rev-2")
-	s.condition(slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse, slipwayv1alpha1.ReasonRevisionPinned)
+	s.condition(kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse, kslipv1alpha1.ReasonRevisionPinned)
 	s.g.Consistently(func(g Gomega) {
 		claim := s.read(g)
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(claim.Status.Session.ID).To(Equal(first))
 		g.Expect(claim.Status.Session.Revision).To(Equal("rev-1"))
 	}).Should(Succeed())
@@ -402,8 +402,8 @@ func TestClaimReplacesTheSessionOfARecreatedAgent(t *testing.T) {
 	first := s.bound()
 
 	s.g.Expect(kube.Delete(ctx, s.agent)).To(Succeed())
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotFound)
-	s.g.Expect(s.read(s.g).Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimPending))
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotFound)
+	s.g.Expect(s.read(s.g).Status.Phase).To(Equal(kslipv1alpha1.AgentClaimPending))
 
 	s.withAgent("rev-1")
 	second := s.boundToAnother(first)
@@ -415,7 +415,7 @@ func TestClaimReportsDeniedAccess(t *testing.T) {
 	kagentAPI.FailNext(codes.PermissionDenied)
 	s := newSeat(t).withAgent("rev-1").withClaim("")
 
-	s.event(slipwayv1alpha1.ReasonKagentAccessDenied)
+	s.event(kslipv1alpha1.ReasonKagentAccessDenied)
 	s.bound()
 }
 
@@ -426,7 +426,7 @@ func TestDeletingAClaimDeletesItsSession(t *testing.T) {
 
 	s.g.Expect(kube.Delete(ctx, s.claim)).To(Succeed())
 	s.g.Eventually(func() bool {
-		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &slipwayv1alpha1.AgentClaim{}))
+		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &kslipv1alpha1.AgentClaim{}))
 	}).Should(BeTrue())
 
 	s.g.Expect(kagentAPI.Live()).To(BeEmpty())
@@ -442,18 +442,18 @@ func TestDeletingAClaimWaitsForKagent(t *testing.T) {
 	kagentAPI.FailNext(codes.Unavailable)
 	s.g.Expect(kube.Delete(ctx, s.claim)).To(Succeed())
 	s.g.Eventually(func() bool {
-		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &slipwayv1alpha1.AgentClaim{}))
+		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &kslipv1alpha1.AgentClaim{}))
 	}).Should(BeTrue())
 	s.g.Expect(kagentAPI.Live()).NotTo(ContainElement(id), "the claim is held until its Session is deleted")
 }
 
 func TestDeletingAnUnboundClaimNeedsNoSession(t *testing.T) {
 	s := newSeat(t).withClaim("")
-	s.condition(slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotFound)
+	s.condition(kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotFound)
 
 	s.g.Expect(kube.Delete(ctx, s.claim)).To(Succeed())
 	s.g.Eventually(func() bool {
-		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &slipwayv1alpha1.AgentClaim{}))
+		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), &kslipv1alpha1.AgentClaim{}))
 	}).Should(BeTrue())
 }
 
@@ -473,7 +473,7 @@ func TestResetSessionIDReplacesSession(t *testing.T) {
 	first := s.bound()
 
 	claim := s.read(s.g)
-	claim.Spec.ResetPolicy = slipwayv1alpha1.ResetOnFailure
+	claim.Spec.ResetPolicy = kslipv1alpha1.ResetOnFailure
 	s.g.Expect(kube.Update(ctx, claim)).To(Succeed())
 
 	s.g.Eventually(func() error {
@@ -492,14 +492,14 @@ func TestResetSessionIDReplacesSession(t *testing.T) {
 
 func TestClaimValidation(t *testing.T) {
 	s := newSeat(t)
-	for name, mutate := range map[string]func(*slipwayv1alpha1.AgentClaim){
-		"empty Agent name":      func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.AgentRef.Name = "" },
-		"unknown rebind policy": func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.RebindPolicy = "Never" },
-		"unknown reset policy":  func(claim *slipwayv1alpha1.AgentClaim) { claim.Spec.ResetPolicy = "Always" },
+	for name, mutate := range map[string]func(*kslipv1alpha1.AgentClaim){
+		"empty Agent name":      func(claim *kslipv1alpha1.AgentClaim) { claim.Spec.AgentRef.Name = "" },
+		"unknown rebind policy": func(claim *kslipv1alpha1.AgentClaim) { claim.Spec.RebindPolicy = "Never" },
+		"unknown reset policy":  func(claim *kslipv1alpha1.AgentClaim) { claim.Spec.ResetPolicy = "Always" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
-			claim := &slipwayv1alpha1.AgentClaim{}
+			claim := &kslipv1alpha1.AgentClaim{}
 			claim.Namespace, claim.GenerateName = s.namespace, "invalid-"
 			claim.Spec.AgentRef.Name = "builder"
 			mutate(claim)

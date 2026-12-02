@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -25,7 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 func TestSeatMeasuresDispatchAndTaskReadOutcomes(t *testing.T) {
@@ -36,9 +36,9 @@ func TestSeatMeasuresDispatchAndTaskReadOutcomes(t *testing.T) {
 		work.Annotations = map[string]string{WorkflowStepReadyAtAnnotation: time.Now().Add(-time.Second).Format(time.RFC3339Nano)}
 	})
 
-	const dispatchMetric = "slipway_assignment_dispatch_latency_seconds"
-	const workflowMetric = "slipway_workflow_step_dispatch_latency_seconds"
-	const sendMetric = "slipway_assignment_send_duration_seconds"
+	const dispatchMetric = "kslip_assignment_dispatch_latency_seconds"
+	const workflowMetric = "kslip_workflow_step_dispatch_latency_seconds"
+	const sendMetric = "kslip_assignment_send_duration_seconds"
 	beforeDispatch := histogramSamples(t, dispatchMetric, nil)
 	beforeWorkflow := histogramSamples(t, workflowMetric, nil)
 	openingSuccess := map[string]string{"kind": "opening", outcomeLabel: "success"}

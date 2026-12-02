@@ -45,7 +45,7 @@ kubectl --namespace team-a get workflowrun checkout-rounding -o yaml
 A run supports up to 32 steps. Each step has a unique name and lists its
 prerequisites in `dependsOn`. To pass a result, use `inputsFrom` to assign
 a local input name to a top-level JSON field from a direct or transitive
-prerequisite. Slipway appends the run name, UID, and resolved inputs to the
+prerequisite. kslip appends the run name, UID, and resolved inputs to the
 instructions as labeled JSON context. The sample uses the run UID to name a
 candidate branch.
 
@@ -56,11 +56,11 @@ If concurrent runs choose the same seat, the [Assignment queue](dispatch.md)
 serializes their work.
 
 When a step supplies data to another step or has an output contract, have
-the agent return a strict JSON object. Slipway reads structured assignment
+the agent return a strict JSON object. kslip reads structured assignment
 data first and accepts a complete JSON object from the text response when
 structured data is absent. Use `output.schemaFrom` with a ConfigMap
 `name` and `key` in the run's namespace to share a Draft-07 JSON Schema
-with kagent. Slipway copies referenced schemas into run status before it
+with kagent. kslip copies referenced schemas into run status before it
 dispatches any work. Edits to the ConfigMap affect the validation contract
 of runs that start after the edit. Use `output.schema` with an inline
 Draft-07 schema for a workflow-specific contract. Each step declares at
@@ -87,7 +87,7 @@ these fields against the schema. External CI reads the Git remote to confirm
 that the branch tip matches the reported SHA before verifying that exact
 commit. The Git server can require the trusted CI check on the target
 branch through [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging).
-External promotion runs outside Slipway's PathLease ordering and
+External promotion runs outside kslip's PathLease ordering and
 leased-path enforcement.
 
 ## Land a candidate
@@ -120,7 +120,7 @@ compare-and-swap, the controller checks the latest target before retrying
 the same candidate. A divergent target reports `TargetAdvanced`. An absent
 target branch reports `TargetMissing`. The candidate branch and QA result
 remain available for inspection. Landing-time leases
-coordinate publication with other Slipway writers, while builds and QA can
+coordinate publication with other kslip writers, while builds and QA can
 overlap. Each repository lands independently. A later failure leaves any
 earlier landing in place.
 
@@ -129,12 +129,12 @@ earlier landing in place.
 Use `spec.lease` to coordinate non-Git workflows over arbitrary hierarchical
 resource paths (for example, `scope: prod/payments`,
 `reads: [config/global/**]`, `writes: [rings/canary/services/checkout]`).
-Slipway acquires a [PathLease](pathlease.md) under `spec.lease.scope` before
+kslip acquires a [PathLease](pathlease.md) under `spec.lease.scope` before
 dispatching steps, defaults `mode` to `Exclusive` so overlapping mutations
 serialize safely, and releases the lease when the run settles.
 
 Set `spec.repositoryLease` to claim static read and write paths for a Git
-repository and target branch. Slipway waits until the lease is held before
+repository and target branch. kslip waits until the lease is held before
 it dispatches the graph. The controller records the live target SHA under
 that lease and supplies it to each agent. Set `baseCommit` on the lease to
 require a specific starting target. Use `mode: Exclusive` to hold back an
@@ -150,23 +150,23 @@ its own `timeoutSeconds`, which defaults to 600 and is capped by the run
 deadline.
 
 - **Candidate verification (Git):** Set `candidateBranch` and `commit` alongside
-  `spec.repositoryLease`. The Job receives `SLIPWAY_REPOSITORY`,
-  `SLIPWAY_TARGET_BRANCH`, `SLIPWAY_BASE_COMMIT`, `SLIPWAY_CANDIDATE_BRANCH`,
-  and `SLIPWAY_CANDIDATE_COMMIT` and tests the exact candidate on the recorded
+  `spec.repositoryLease`. The Job receives `KSLIP_REPOSITORY`,
+  `KSLIP_TARGET_BRANCH`, `KSLIP_BASE_COMMIT`, `KSLIP_CANDIDATE_BRANCH`,
+  and `KSLIP_CANDIDATE_COMMIT` and tests the exact candidate on the recorded
   base.
 - **General verification (non-Git):** Omit `candidateBranch` and `commit` to run
   an independent Job without a repository lease (for example, an SLO probe,
   rollout check, or bug reproducer, as in the
   [rollout check sample](../../config/samples/workflowrun-rollout-check.yaml)).
-  Supply static `verify.params` and upstream `inputsFrom` fields. Slipway passes
-  `SLIPWAY_RUN_NAME`, `SLIPWAY_RUN_UID`, `SLIPWAY_STEP_NAME`, a compact JSON
-  object in `SLIPWAY_INPUTS`, `SLIPWAY_PARAM_<NAME>` for each static parameter,
-  and `SLIPWAY_INPUT_<NAME>` for each scalar dependency input.
+  Supply static `verify.params` and upstream `inputsFrom` fields. kslip passes
+  `KSLIP_RUN_NAME`, `KSLIP_RUN_UID`, `KSLIP_STEP_NAME`, a compact JSON
+  object in `KSLIP_INPUTS`, `KSLIP_PARAM_<NAME>` for each static parameter,
+  and `KSLIP_INPUT_<NAME>` for each scalar dependency input.
 
 A `land` step in a run with a repository lease uses the run-wide write
 paths. Omit the landing step's separate read and write fields in that case.
 Set `land.verification` to the name of a successful verifier dependency to
-require evidence for the exact candidate and base. By default Slipway fails the
+require evidence for the exact candidate and base. By default kslip fails the
 landing with `TargetAdvanced` if the target changed after the base was recorded.
 Set `land.allowDisjointRebase: true` to replay the verified candidate onto the
 live target when every target commit since `BaseCommit` touches only paths

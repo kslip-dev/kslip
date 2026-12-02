@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -25,7 +25,7 @@ import (
 	"strings"
 )
 
-const gitSuccess = "slipway-git-ok"
+const gitSuccess = "kslip-git-ok"
 
 func (s *changeScript) serve(m *model, w http.ResponseWriter, r *http.Request, request chatRequest, prompt string) bool {
 	if !strings.Contains(prompt, s.url) {
@@ -53,7 +53,7 @@ func (s *changeScript) serve(m *model, w http.ResponseWriter, r *http.Request, r
 // The rebase can restore a checkout from the pushed work in a new Session.
 func (s *changeScript) build(m *model, w http.ResponseWriter, r *http.Request, request chatRequest, prompt string) {
 	branch := promptField(prompt, "Task branch")
-	if !strings.HasPrefix(branch, "slipway/") || promptField(prompt, "Base branch") != changeBase {
+	if !strings.HasPrefix(branch, "kslip/") || promptField(prompt, "Base branch") != changeBase {
 		m.scriptError(w, fmt.Sprintf("unexpected branch in %q", prompt))
 		return
 	}
@@ -69,14 +69,14 @@ func (s *changeScript) build(m *model, w http.ResponseWriter, r *http.Request, r
 			return
 		}
 	}
-	directory := shellWord("build-" + strings.TrimPrefix(branch, "slipway/"))
+	directory := shellWord("build-" + strings.TrimPrefix(branch, "kslip/"))
 	operation := "build"
 	command := buildCommand(s.url, directory, branch, isFirst)
 	if isRebase {
 		operation = "rebase"
 		command = rebaseCommand(s.url, directory, branch, promptField(prompt, "Base commit"))
 	}
-	id := "call_slipway_" + operation
+	id := "call_kslip_" + operation
 	for _, message := range request.Messages {
 		if message.Role != "tool" || message.ToolCallID != id {
 			continue
@@ -119,8 +119,8 @@ func buildCommand(repository, directory, branch string, first bool) string {
 	return fmt.Sprintf(`set -eu
 git clone --branch %s %s %s
 cd %s
-git config user.name "Slipway Test"
-git config user.email slipway@example.com
+git config user.name "kslip Test"
+git config user.email kslip@example.com
 git switch -c %s
 mkdir -p docs
 echo %s > %s
@@ -135,8 +135,8 @@ func rebaseCommand(repository, directory, branch, baseCommit string) string {
 	return fmt.Sprintf(`set -eu
 if [ ! -d %s/.git ]; then git clone --branch %s %s %s; fi
 cd %s
-git config user.name "Slipway Test"
-git config user.email slipway@example.com
+git config user.name "kslip Test"
+git config user.email kslip@example.com
 git fetch origin %s
 git rebase %s
 git push --force-with-lease origin %s

@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -37,13 +37,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/gitlimit"
-	"github.com/tflynn3/slipway/internal/seat"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/gitlimit"
+	"github.com/kslip-dev/kslip/internal/seat"
 )
 
 const (
-	changeFinalizer      = "slipway.dev/change"
+	changeFinalizer      = "kslip.dev/change"
 	changeNameAnnotation = v1.ChangeNameAnnotation
 	changeUIDAnnotation  = v1.ChangeUIDAnnotation
 	renewInterval        = time.Minute
@@ -83,11 +83,11 @@ type changeRun struct {
 	now        time.Time
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=changes,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=changes/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=changes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=slipway.dev,resources=assignments,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=pathleases,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=kslip.dev,resources=changes,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=changes/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=changes/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=assignments,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=pathleases,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 
 // Reconcile advances one Change. Each external operation can be rediscovered
@@ -319,7 +319,7 @@ func (run changeRun) plan(ctx context.Context) (ctrl.Result, error) {
 	for i, task := range tasks {
 		suffix := fmt.Sprintf("%s-%02d", change.UID, i+1)
 		change.Status.Tasks[i] = v1.ChangeTaskStatus{
-			Plan: task, Branch: "slipway/" + suffix,
+			Plan: task, Branch: "kslip/" + suffix,
 			Lease: "change-" + suffix, Phase: v1.ChangeTaskPending,
 		}
 	}

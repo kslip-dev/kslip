@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -43,10 +43,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/kagent"
-	"github.com/tflynn3/slipway/internal/kagent/fake"
-	"github.com/tflynn3/slipway/internal/testenv"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/testenv"
 )
 
 var cfg *rest.Config
@@ -192,12 +192,12 @@ func TestAssignmentSelectorExcludesTerminalResults(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	claimName := "selector-seat"
 	var queued string
-	for _, phase := range []slipwayv1alpha1.AssignmentPhase{
-		"", slipwayv1alpha1.AssignmentSucceeded, slipwayv1alpha1.AssignmentFailed, slipwayv1alpha1.AssignmentCanceled,
+	for _, phase := range []kslipv1alpha1.AssignmentPhase{
+		"", kslipv1alpha1.AssignmentSucceeded, kslipv1alpha1.AssignmentFailed, kslipv1alpha1.AssignmentCanceled,
 	} {
-		work := &slipwayv1alpha1.Assignment{
+		work := &kslipv1alpha1.Assignment{
 			Namespace: "default", GenerateName: "selector-work-",
-			Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claimName, Text: "Check dispatch selector."},
+			Spec: kslipv1alpha1.AssignmentSpec{ClaimName: claimName, Text: "Check dispatch selector."},
 		}
 		g.Expect(kube.Create(ctx, work)).To(Succeed())
 		t.Cleanup(func() { _ = kube.Delete(context.Background(), work) })
@@ -212,7 +212,7 @@ func TestAssignmentSelectorExcludesTerminalResults(t *testing.T) {
 	selector, err := fields.ParseSelector("spec.claimName=" + claimName +
 		",status.phase!=Succeeded,status.phase!=Failed,status.phase!=Canceled")
 	g.Expect(err).NotTo(HaveOccurred())
-	listed := &slipwayv1alpha1.AssignmentList{}
+	listed := &kslipv1alpha1.AssignmentList{}
 	g.Expect(kube.List(ctx, listed, client.InNamespace("default"), client.MatchingFieldsSelector{Selector: selector})).To(Succeed())
 	g.Expect(listed.Items).To(ConsistOf(HaveField("Name", queued)))
 }
@@ -241,15 +241,15 @@ func TestManagerDispatchesAssignmentAndRecordsItsOutcome(t *testing.T) {
 	opts.CallbackURL = "http://" + opts.CallbackBindAddress
 	start(t, opts)
 
-	claim := &slipwayv1alpha1.AgentClaim{}
+	claim := &kslipv1alpha1.AgentClaim{}
 	claim.Namespace, claim.GenerateName = agent.Namespace, "assignment-seat-"
 	claim.Spec.AgentRef.Name = agent.Name
 	g.Expect(kube.Create(ctx, claim)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), claim) })
 
-	assignment := &slipwayv1alpha1.Assignment{
+	assignment := &kslipv1alpha1.Assignment{
 		Namespace: agent.Namespace, GenerateName: "test-task-",
-		Spec: slipwayv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: "Run the tests."},
+		Spec: kslipv1alpha1.AssignmentSpec{ClaimName: claim.Name, Text: "Run the tests."},
 	}
 	g.Expect(kube.Create(ctx, assignment)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), assignment) })
@@ -263,7 +263,7 @@ func TestManagerDispatchesAssignmentAndRecordsItsOutcome(t *testing.T) {
 	server.Settle(taskID, a2a.TaskStateInputRequired, "Which suite?")
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
-		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentInputRequired))
+		g.Expect(assignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentInputRequired))
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
 	server.SetAgent(client.ObjectKeyFromObject(agent), string(agent.UID), "rev-2")
@@ -272,25 +272,25 @@ func TestManagerDispatchesAssignmentAndRecordsItsOutcome(t *testing.T) {
 	claimKey := client.ObjectKeyFromObject(claim)
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, claimKey, claim)).To(Succeed())
-		current := meta.FindStatusCondition(claim.Status.Conditions, slipwayv1alpha1.AgentClaimConditionRevisionCurrent)
+		current := meta.FindStatusCondition(claim.Status.Conditions, kslipv1alpha1.AgentClaimConditionRevisionCurrent)
 		g.Expect(current).NotTo(BeNil())
-		g.Expect(current.Reason).To(Equal(slipwayv1alpha1.ReasonRebindWaitingForIdle))
+		g.Expect(current.Reason).To(Equal(kslipv1alpha1.ReasonRebindWaitingForIdle))
 		g.Expect(claim.Status.Session).NotTo(BeNil())
 		g.Expect(claim.Status.Session.ID).To(Equal(sessionID))
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
-	assignment.Spec.Reply = &slipwayv1alpha1.AssignmentReply{ID: "unit-suite", Text: "Run the unit tests."}
+	assignment.Spec.Reply = &kslipv1alpha1.AssignmentReply{ID: "unit-suite", Text: "Run the unit tests."}
 	g.Expect(kube.Update(ctx, assignment)).To(Succeed())
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
-		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentRunning))
+		g.Expect(assignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentRunning))
 		g.Expect(assignment.Status.SessionID).To(Equal(sessionID))
 		g.Expect(assignment.Status.TaskID).To(Equal(taskID))
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 	server.Settle(taskID, a2a.TaskStateCompleted, "All tests pass.")
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, key, assignment)).To(Succeed())
-		g.Expect(assignment.Status.Phase).To(Equal(slipwayv1alpha1.AssignmentSucceeded))
+		g.Expect(assignment.Status.Phase).To(Equal(kslipv1alpha1.AssignmentSucceeded))
 		g.Expect(assignment.Status.Text).To(Equal("All tests pass."))
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 	g.Eventually(func(g Gomega) {
@@ -376,14 +376,14 @@ func TestOptionsFlags(t *testing.T) {
 		"--metrics-cert-dir=/certs",
 		"--health-probe-bind-address=:9000",
 		"--leader-elect",
-		"--leader-election-namespace=slipway-system",
+		"--leader-election-namespace=kslip-system",
 		"--enable-http2",
 		"--kagent-api-url=http://kagent-controller.kagent.svc.cluster.local:8083",
-		"--kagent-token-file=/var/run/secrets/slipway.dev/kagent/token",
-		"--kagent-user-id=slipway@example.com",
+		"--kagent-token-file=/var/run/secrets/kslip.dev/kagent/token",
+		"--kagent-user-id=kslip@example.com",
 		"--session-resync-period=30s",
 		"--callback-bind-address=:9090",
-		"--callback-url=http://slipway-callback.slipway-system.svc:8080",
+		"--callback-url=http://kslip-callback.kslip-system.svc:8080",
 		"--callback-jwks-url=http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		"--callback-issuer=kagent",
 	})).To(Succeed())
@@ -393,16 +393,16 @@ func TestOptionsFlags(t *testing.T) {
 		MetricsCertDir:          "/certs",
 		HealthProbeBindAddress:  ":9000",
 		LeaderElect:             true,
-		LeaderElectionNamespace: "slipway-system",
+		LeaderElectionNamespace: "kslip-system",
 		EnableHTTP2:             true,
 		Kagent: kagent.Config{
 			APIURL:    "http://kagent-controller.kagent.svc.cluster.local:8083",
-			TokenFile: "/var/run/secrets/slipway.dev/kagent/token",
-			UserID:    "slipway@example.com",
+			TokenFile: "/var/run/secrets/kslip.dev/kagent/token",
+			UserID:    "kslip@example.com",
 		},
 		SessionResyncPeriod: 30 * time.Second,
 		CallbackBindAddress: ":9090",
-		CallbackURL:         "http://slipway-callback.slipway-system.svc:8080",
+		CallbackURL:         "http://kslip-callback.kslip-system.svc:8080",
 		CallbackKeysURL:     "http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		CallbackIssuer:      "kagent",
 	}))

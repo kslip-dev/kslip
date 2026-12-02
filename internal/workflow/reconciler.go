@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -39,16 +39,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/gitlimit"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/gitlimit"
 )
 
 const (
-	runFinalizer       = "slipway.dev/workflowrun"
+	runFinalizer       = "kslip.dev/workflowrun"
 	waitInterval       = 5 * time.Second
 	reconcileSoon      = time.Millisecond
 	maxMessage         = 1024
-	leaseRunAnnotation = "slipway.dev/workflow-run"
+	leaseRunAnnotation = "kslip.dev/workflow-run"
 )
 
 // Reconciler advances a run from durable step results and side-effect intents.
@@ -73,9 +73,9 @@ type runState struct {
 
 var errRunStopping = errors.New("workflow is stopping")
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
 
 // Reconcile advances one run and persists observable progress.

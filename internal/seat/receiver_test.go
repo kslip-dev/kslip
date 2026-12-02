@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	controllerURL = "http://slipway-controller.slipway-system.svc.cluster.local:8080"
+	controllerURL = "http://kslip-controller.kslip-system.svc.cluster.local:8080"
 	noticeURL     = controllerURL + "/a2a/callbacks/team-a/checkout-builder-0"
 )
 

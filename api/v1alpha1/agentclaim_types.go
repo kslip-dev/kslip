@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -21,7 +21,7 @@ import (
 )
 
 // AgentClaimFinalizer holds an AgentClaim until its Session is deleted.
-const AgentClaimFinalizer = "slipway.dev/session"
+const AgentClaimFinalizer = "kslip.dev/session"
 
 // AgentReference names a kagent Agent in the namespace of the object that
 // holds the reference.
@@ -133,7 +133,7 @@ const (
 	ReasonSessionLost = "SessionLost"
 	// ReasonKagentUnavailable: a call to kagent failed and is retried.
 	ReasonKagentUnavailable = "KagentUnavailable"
-	// ReasonKagentAccessDenied: kagent rejected Slipway's credentials.
+	// ReasonKagentAccessDenied: kagent rejected kslip's credentials.
 	ReasonKagentAccessDenied = "KagentAccessDenied"
 	// ReasonRevisionCurrent: the Session pins the Agent's latest successful
 	// revision.
@@ -236,7 +236,7 @@ func (s *AgentClaimStatus) PendingReset() bool {
 // claim reaches the same seat for as long as the claim exists.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=slipway
+// +kubebuilder:resource:categories=kslip
 // +kubebuilder:printcolumn:name="Agent",type="string",JSONPath=".spec.agentRef.name"
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Session",type="string",JSONPath=".status.session.id"

@@ -31,7 +31,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The cluster's images, the kagent CLI build and the Slipway image build
+      # The cluster's images, the kagent CLI build and the kslip image build
       # together need more disk than the runner has free. These toolchains
       # come with the runner and the tests use none of them.
       - name: Free disk space
@@ -44,7 +44,7 @@ jobs:
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: Create the cluster with kagent and Slipway
+      - name: Create the cluster with kagent and kslip
         run: make e2e-up
 
       - name: Run the end-to-end tests

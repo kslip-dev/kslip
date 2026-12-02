@@ -1,0 +1,118 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kslip-controller
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - api.kagent.dev
+  resources:
+  - agents
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - kslip.dev
+  resources:
+  - agentclaims
+  - assignments
+  - workflowbacklogs
+  - workflowruns
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kslip.dev
+  resources:
+  - agentclaims/finalizers
+  - agentsets/finalizers
+  - assignments/finalizers
+  - changes/finalizers
+  - workflowbacklogs/finalizers
+  - workflowruns/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - kslip.dev
+  resources:
+  - agentclaims/status
+  - agentsets/status
+  - assignments/status
+  - changes/status
+  - pathleases/status
+  - workflowbacklogs/status
+  - workflowdispatches/status
+  - workflowruns/status
+  - workflowschedules/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - kslip.dev
+  resources:
+  - agentsets
+  - verifiers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kslip.dev
+  resources:
+  - changes
+  - workflowdispatches
+  - workflowschedules
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kslip.dev
+  resources:
+  - pathleases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch

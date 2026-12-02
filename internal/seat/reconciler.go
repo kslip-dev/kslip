@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -46,8 +46,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/kagent"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/kagent"
 )
 
 const (
@@ -85,9 +85,9 @@ type Reconciler struct {
 	Notices         *NoticeQueue
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=assignments,verbs=get;list;watch;update;patch;delete
-// +kubebuilder:rbac:groups=slipway.dev,resources=assignments/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=assignments/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=assignments,verbs=get;list;watch;update;patch;delete
+// +kubebuilder:rbac:groups=kslip.dev,resources=assignments/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=assignments/finalizers,verbs=update
 
 // Reconcile reads the queue for one AgentClaim. The claim's status serializes
 // admission with Session replacement and identifies the reserved binding.
@@ -98,19 +98,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		readSource = readAfterNotification
 	}
 	reader := r.reader()
-	queue := &slipwayv1alpha1.AssignmentList{}
+	queue := &kslipv1alpha1.AssignmentList{}
 	if err := reader.List(ctx, queue, client.InNamespace(request.Namespace),
 		client.MatchingFieldsSelector{Selector: queueSelector(request.Name)}); err != nil {
 		return ctrl.Result{}, err
 	}
-	claim := &slipwayv1alpha1.AgentClaim{}
+	claim := &kslipv1alpha1.AgentClaim{}
 	if err := reader.Get(ctx, request.NamespacedName, claim); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		claim = nil
 	}
-	slices.SortFunc(queue.Items, func(a, b slipwayv1alpha1.Assignment) int {
+	slices.SortFunc(queue.Items, func(a, b kslipv1alpha1.Assignment) int {
 		if age := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); age != 0 {
 			return age
 		}
@@ -122,7 +122,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 
 	// Finish queued cancellations and recover admitted work even when a claim
 	// has been deleted or its binding is gone.
-	var first *slipwayv1alpha1.Assignment
+	var first *kslipv1alpha1.Assignment
 	for i := range queue.Items {
 		work := &queue.Items[i]
 		if work == active {
@@ -132,7 +132,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 			return r.stop(ctx, work, now, reason)
 		}
 		if work.Status.Phase == "" {
-			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentPending, "Queued", "")
+			return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentPending, "Queued", "")
 		}
 		if first == nil {
 			first = work
@@ -146,7 +146,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		// Admission can commit after the queue list. Read the reservation's
 		// object separately before clearing it, so another owner cannot
 		// discard a live reservation based on that older list.
-		work := &slipwayv1alpha1.Assignment{}
+		work := &kslipv1alpha1.Assignment{}
 		reservation := claim.Status.ActiveAssignment
 		err := reader.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: reservation.Name}, work)
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -165,16 +165,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 }
 
 func shouldResetSession(
-	claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, found bool, sessionID string,
+	claim *kslipv1alpha1.AgentClaim, work *kslipv1alpha1.Assignment, found bool, sessionID string,
 ) bool {
 	if claim.Status.Session == nil || claim.Status.Session.ID != sessionID {
 		return false
 	}
 	switch claim.Spec.ResetPolicy {
-	case slipwayv1alpha1.ResetAfterAssignment:
+	case kslipv1alpha1.ResetAfterAssignment:
 		return true
-	case slipwayv1alpha1.ResetOnFailure:
-		return !found || work.Status.Phase != slipwayv1alpha1.AssignmentSucceeded
+	case kslipv1alpha1.ResetOnFailure:
+		return !found || work.Status.Phase != kslipv1alpha1.AssignmentSucceeded
 	default:
 		return false
 	}
@@ -186,13 +186,13 @@ func queueSelector(claim string) fields.Selector {
 
 func nonterminalAssignments() fields.Selector {
 	return fields.AndSelectors(
-		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentSucceeded)),
-		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentFailed)),
-		fields.OneTermNotEqualSelector(phaseField, string(slipwayv1alpha1.AssignmentCanceled)),
+		fields.OneTermNotEqualSelector(phaseField, string(kslipv1alpha1.AssignmentSucceeded)),
+		fields.OneTermNotEqualSelector(phaseField, string(kslipv1alpha1.AssignmentFailed)),
+		fields.OneTermNotEqualSelector(phaseField, string(kslipv1alpha1.AssignmentCanceled)),
 	)
 }
 
-func reservedAssignment(claim *slipwayv1alpha1.AgentClaim, queue []slipwayv1alpha1.Assignment) *slipwayv1alpha1.Assignment {
+func reservedAssignment(claim *kslipv1alpha1.AgentClaim, queue []kslipv1alpha1.Assignment) *kslipv1alpha1.Assignment {
 	if claim == nil || claim.Status.ActiveAssignment == nil {
 		return nil
 	}
@@ -206,7 +206,7 @@ func reservedAssignment(claim *slipwayv1alpha1.AgentClaim, queue []slipwayv1alph
 	return nil
 }
 
-func stopReason(claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time) string {
+func stopReason(claim *kslipv1alpha1.AgentClaim, work *kslipv1alpha1.Assignment, now time.Time) string {
 	if work.Status.StopReason != "" {
 		return work.Status.StopReason
 	}
@@ -236,15 +236,15 @@ func stopReason(claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignm
 // stop keeps the reservation until kagent confirms cancellation. When an
 // opening send has no task ID yet, recover it only in the selected Session.
 func (r *Reconciler) stop(
-	ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time, reason string,
+	ctx context.Context, work *kslipv1alpha1.Assignment, now time.Time, reason string,
 ) (ctrl.Result, error) {
 	if reason == "" {
 		reason = "SessionLost"
 	}
 	waiting := kagent.TaskState(reason).Waiting()
-	if work.Status.SessionID != "" && work.Status.Phase != slipwayv1alpha1.AssignmentStopping {
+	if work.Status.SessionID != "" && work.Status.Phase != kslipv1alpha1.AssignmentStopping {
 		work.Status.StopReason = reason
-		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentStopping, reason, "")
+		return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentStopping, reason, "")
 	}
 	task, stopped, err := r.stopTask(ctx, work, now)
 	if err != nil {
@@ -253,7 +253,7 @@ func (r *Reconciler) stop(
 			if waiting && work.Status.Message != "" {
 				detail = work.Status.Message
 			}
-			err = errors.Join(err, r.status(ctx, work, slipwayv1alpha1.AssignmentStopping,
+			err = errors.Join(err, r.status(ctx, work, kslipv1alpha1.AssignmentStopping,
 				"StopUnconfirmed", detail))
 		}
 		return ctrl.Result{}, err
@@ -276,7 +276,7 @@ func (r *Reconciler) stop(
 	return changed(), r.status(ctx, work, phase, reason, message)
 }
 
-func (r *Reconciler) stopTask(ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time) (*kagent.Task, bool, error) {
+func (r *Reconciler) stopTask(ctx context.Context, work *kslipv1alpha1.Assignment, now time.Time) (*kagent.Task, bool, error) {
 	id, session := work.Status.TaskID, work.Status.SessionID
 	if id == "" {
 		if work.Status.SendUntil == nil {
@@ -312,46 +312,46 @@ func (r *Reconciler) stopTask(ctx context.Context, work *slipwayv1alpha1.Assignm
 	return task, true, nil
 }
 
-func stopOutcome(reason string) (slipwayv1alpha1.AssignmentPhase, string) {
+func stopOutcome(reason string) (kslipv1alpha1.AssignmentPhase, string) {
 	switch reason {
 	case stopRequested:
-		return slipwayv1alpha1.AssignmentCanceled, "The assignment was canceled"
+		return kslipv1alpha1.AssignmentCanceled, "The assignment was canceled"
 	case stopDeadline:
-		return slipwayv1alpha1.AssignmentFailed, "The assignment reached its deadline"
+		return kslipv1alpha1.AssignmentFailed, "The assignment reached its deadline"
 	case stopInputDeadline:
-		return slipwayv1alpha1.AssignmentFailed, "The assignment did not receive input or authorization in time"
+		return kslipv1alpha1.AssignmentFailed, "The assignment did not receive input or authorization in time"
 	case stopWorkflowLost:
-		return slipwayv1alpha1.AssignmentFailed, "The owning WorkflowRun is no longer available"
+		return kslipv1alpha1.AssignmentFailed, "The owning WorkflowRun is no longer available"
 	case stopWorkflowStopped:
-		return slipwayv1alpha1.AssignmentFailed, "The owning WorkflowRun does not allow dispatch"
+		return kslipv1alpha1.AssignmentFailed, "The owning WorkflowRun does not allow dispatch"
 	case string(kagent.TaskInputRequired), string(kagent.TaskAuthRequired):
-		return slipwayv1alpha1.AssignmentFailed, "The assignment stopped because it needed an answer"
+		return kslipv1alpha1.AssignmentFailed, "The assignment stopped because it needed an answer"
 	case "ReplyRejected":
-		return slipwayv1alpha1.AssignmentFailed, "kagent rejected the reply"
+		return kslipv1alpha1.AssignmentFailed, "kagent rejected the reply"
 	default:
-		return slipwayv1alpha1.AssignmentFailed, "The seat lost its selected Session"
+		return kslipv1alpha1.AssignmentFailed, "The seat lost its selected Session"
 	}
 }
 
-func (r *Reconciler) admit(ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment) (ctrl.Result, error) {
+func (r *Reconciler) admit(ctx context.Context, claim *kslipv1alpha1.AgentClaim, work *kslipv1alpha1.Assignment) (ctrl.Result, error) {
 	switch {
 	case work == nil:
 		return ctrl.Result{}, nil
-	case claim == nil, !claim.DeletionTimestamp.IsZero(), claim.Status.Phase != slipwayv1alpha1.AgentClaimBound,
+	case claim == nil, !claim.DeletionTimestamp.IsZero(), claim.Status.Phase != kslipv1alpha1.AgentClaimBound,
 		claim.Status.Session == nil, claim.Status.Replacing, claim.Status.PendingReset():
 		return poll(), nil
 	}
-	if controllerutil.AddFinalizer(work, slipwayv1alpha1.AssignmentFinalizer) {
+	if controllerutil.AddFinalizer(work, kslipv1alpha1.AssignmentFinalizer) {
 		return changed(), r.Update(ctx, work)
 	}
-	claim.Status.ActiveAssignment = &slipwayv1alpha1.SeatAssignment{
+	claim.Status.ActiveAssignment = &kslipv1alpha1.SeatAssignment{
 		Name: work.Name, UID: string(work.UID), SessionID: claim.Status.Session.ID,
 	}
 	return changed(), r.Status().Update(ctx, claim)
 }
 
 func (r *Reconciler) advance(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, work *slipwayv1alpha1.Assignment, now time.Time, readSource string,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, work *kslipv1alpha1.Assignment, now time.Time, readSource string,
 ) (ctrl.Result, error) {
 	if reason := stopReason(claim, work, now); reason != "" {
 		return r.stop(ctx, work, now, reason)
@@ -359,21 +359,21 @@ func (r *Reconciler) advance(
 	if work.Status.SessionID == "" {
 		work.Status.ClaimUID = string(claim.UID)
 		work.Status.SessionID = claim.Status.ActiveAssignment.SessionID
-		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentSending, "Admitted", "")
+		return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentSending, "Admitted", "")
 	}
-	if work.Status.Phase == slipwayv1alpha1.AssignmentSending {
+	if work.Status.Phase == kslipv1alpha1.AssignmentSending {
 		return r.send(ctx, work, now)
 	}
-	if work.Status.Phase == slipwayv1alpha1.AssignmentInputRequired || work.Status.Phase == slipwayv1alpha1.AssignmentAuthRequired {
+	if work.Status.Phase == kslipv1alpha1.AssignmentInputRequired || work.Status.Phase == kslipv1alpha1.AssignmentAuthRequired {
 		if reply := work.Spec.Reply; reply != nil && reply.ID != work.Status.LastReplyID {
 			work.Status.SendingReply = reply.DeepCopy()
 			work.Status.InputDeadline = nil
-			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentSending, "Replying", "")
+			return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentSending, "Replying", "")
 		}
 	}
 	task, err := r.Tasks.Get(ctx, work.Status.SessionID, work.Status.TaskID)
 	if errors.Is(err, kagent.ErrNotFound) {
-		err := r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The task is no longer available")
+		err := r.status(ctx, work, kslipv1alpha1.AssignmentFailed, "TaskLost", "The task is no longer available")
 		recordTaskRead(readSource, readLost, err)
 		return changed(), err
 	}
@@ -387,7 +387,7 @@ func (r *Reconciler) advance(
 // send records an attempt before opening the task. A failed or interrupted
 // attempt retries with the same message and the same Session even after a
 // controller restart or a revision change.
-func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment, now time.Time) (ctrl.Result, error) {
+func (r *Reconciler) send(ctx context.Context, work *kslipv1alpha1.Assignment, now time.Time) (ctrl.Result, error) {
 	if until := work.Status.SendUntil; until != nil && now.Before(until.Time) {
 		return ctrl.Result{RequeueAfter: min(pollInterval, until.Sub(now))}, nil
 	}
@@ -423,15 +423,15 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 	recordSend(started, message.TaskID != "", err)
 	switch {
 	case errors.Is(err, kagent.ErrNotFound):
-		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "TaskLost", "The selected Session or task is no longer available")
+		return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentFailed, "TaskLost", "The selected Session or task is no longer available")
 	case errors.Is(err, kagent.ErrInvalid):
 		if work.Status.SendingReply != nil {
 			// The task could have ended while accepting the reply. Read its
 			// actual outcome before letting another assignment use the seat.
 			work.Status.StopReason = "ReplyRejected"
-			return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentStopping, "ReplyRejected", "kagent rejected the reply")
+			return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentStopping, "ReplyRejected", "kagent rejected the reply")
 		}
-		return changed(), r.status(ctx, work, slipwayv1alpha1.AssignmentFailed, "SendRejected", "kagent rejected the assignment")
+		return changed(), r.status(ctx, work, kslipv1alpha1.AssignmentFailed, "SendRejected", "kagent rejected the assignment")
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -445,14 +445,14 @@ func (r *Reconciler) send(ctx context.Context, work *slipwayv1alpha1.Assignment,
 
 // workflowCutoff checks the live owner before a queued Assignment sends work.
 func (r *Reconciler) workflowCutoff(
-	ctx context.Context, work *slipwayv1alpha1.Assignment,
+	ctx context.Context, work *kslipv1alpha1.Assignment,
 ) (time.Time, string, error) {
 	owner := metav1.GetControllerOfNoCopy(work)
 	if owner == nil || owner.Kind != "WorkflowRun" ||
-		schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).Group != slipwayv1alpha1.GroupVersion.Group {
+		schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).Group != kslipv1alpha1.GroupVersion.Group {
 		return time.Time{}, "", nil
 	}
-	run := &slipwayv1alpha1.WorkflowRun{}
+	run := &kslipv1alpha1.WorkflowRun{}
 	key := client.ObjectKey{Namespace: work.Namespace, Name: owner.Name}
 	err := r.reader().Get(ctx, key, run)
 	switch {
@@ -462,11 +462,11 @@ func (r *Reconciler) workflowCutoff(
 		return time.Time{}, "", fmt.Errorf("read owning WorkflowRun %s: %w", key, err)
 	case run.UID != owner.UID:
 		return time.Time{}, stopWorkflowLost, nil
-	case run.Spec.Cancel || !run.DeletionTimestamp.IsZero() || run.Status.Phase == slipwayv1alpha1.WorkflowRunCanceled:
+	case run.Spec.Cancel || !run.DeletionTimestamp.IsZero() || run.Status.Phase == kslipv1alpha1.WorkflowRunCanceled:
 		return time.Time{}, stopRequested, nil
 	case run.Status.Deadline != nil && !time.Now().Before(run.Status.Deadline.Time):
 		return time.Time{}, stopDeadline, nil
-	case run.Status.Phase != slipwayv1alpha1.WorkflowRunRunning || run.Status.Deadline == nil:
+	case run.Status.Phase != kslipv1alpha1.WorkflowRunRunning || run.Status.Deadline == nil:
 		return time.Time{}, stopWorkflowStopped, nil
 	default:
 		if run.Spec.RepositoryLease != nil {
@@ -478,8 +478,8 @@ func (r *Reconciler) workflowCutoff(
 	}
 }
 
-func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *slipwayv1alpha1.WorkflowRun) (string, error) {
-	lease := &slipwayv1alpha1.PathLease{}
+func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *kslipv1alpha1.WorkflowRun) (string, error) {
+	lease := &kslipv1alpha1.PathLease{}
 	key := client.ObjectKey{Namespace: run.Namespace, Name: run.RepositoryLeaseName()}
 	err := r.reader().Get(ctx, key, lease)
 	switch {
@@ -489,9 +489,9 @@ func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *slip
 		return "", fmt.Errorf("read workflow repository lease: %w", err)
 	case run.Status.RepositoryLeaseUID == "" || lease.UID != run.Status.RepositoryLeaseUID || lease.Spec.Holder != key.Name:
 		return stopWorkflowStopped, nil
-	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == slipwayv1alpha1.PathLeaseExpired || !time.Now().Before(lease.ExpiresAt()):
+	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == kslipv1alpha1.PathLeaseExpired || !time.Now().Before(lease.ExpiresAt()):
 		return stopWorkflowStopped, nil
-	case lease.Status.Phase != slipwayv1alpha1.PathLeaseHeld || lease.Status.ObservedGeneration != lease.Generation:
+	case lease.Status.Phase != kslipv1alpha1.PathLeaseHeld || lease.Status.ObservedGeneration != lease.Generation:
 		return "", errors.New("waiting for current workflow repository lease decision")
 	default:
 		return "", nil
@@ -499,7 +499,7 @@ func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *slip
 }
 
 func (r *Reconciler) observe(
-	ctx context.Context, work *slipwayv1alpha1.Assignment, task *kagent.Task, readSource string,
+	ctx context.Context, work *kslipv1alpha1.Assignment, task *kagent.Task, readSource string,
 ) (ctrl.Result, error) {
 	previous := work.Status.DeepCopy()
 	work.Status.TaskID = task.ID
@@ -512,7 +512,7 @@ func (r *Reconciler) observe(
 		work.Status.InputDeadline = nil
 	case work.Spec.CancelOnWait:
 		work.Status.StopReason = string(task.State)
-		work.Status.Phase = slipwayv1alpha1.AssignmentStopping
+		work.Status.Phase = kslipv1alpha1.AssignmentStopping
 	case work.Status.InputDeadline == nil && work.Spec.InputTimeoutSeconds != nil && *work.Spec.InputTimeoutSeconds > 0:
 		duration := time.Duration(*work.Spec.InputTimeoutSeconds) * time.Second
 		work.Status.InputDeadline = new(metav1.NewTime(time.Now().Add(duration)))
@@ -536,7 +536,7 @@ func (r *Reconciler) observe(
 	return changed(), err
 }
 
-func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
+func setResult(work *kslipv1alpha1.Assignment, task *kagent.Task) {
 	work.Status.Text = shorten(task.Text, maxResultText)
 	work.Status.Data = ""
 	data := task.Data
@@ -553,7 +553,7 @@ func setResult(work *slipwayv1alpha1.Assignment, task *kagent.Task) {
 	if err == nil && len(encoded) <= maxEncodedData {
 		work.Status.Data = string(data)
 	} else if task.State == kagent.TaskCompleted {
-		work.Status.Phase = slipwayv1alpha1.AssignmentFailed
+		work.Status.Phase = kslipv1alpha1.AssignmentFailed
 		work.Status.Reason = "ResultTooLarge"
 		work.Status.Message = "The structured result exceeds the Assignment limit"
 	}
@@ -573,25 +573,25 @@ func assignmentMessage(task *kagent.Task) string {
 	return ""
 }
 
-func phaseFor(state kagent.TaskState) slipwayv1alpha1.AssignmentPhase {
+func phaseFor(state kagent.TaskState) kslipv1alpha1.AssignmentPhase {
 	switch state {
 	case kagent.TaskCompleted:
-		return slipwayv1alpha1.AssignmentSucceeded
+		return kslipv1alpha1.AssignmentSucceeded
 	case kagent.TaskFailed, kagent.TaskRejected:
-		return slipwayv1alpha1.AssignmentFailed
+		return kslipv1alpha1.AssignmentFailed
 	case kagent.TaskCanceled:
-		return slipwayv1alpha1.AssignmentCanceled
+		return kslipv1alpha1.AssignmentCanceled
 	case kagent.TaskInputRequired:
-		return slipwayv1alpha1.AssignmentInputRequired
+		return kslipv1alpha1.AssignmentInputRequired
 	case kagent.TaskAuthRequired:
-		return slipwayv1alpha1.AssignmentAuthRequired
+		return kslipv1alpha1.AssignmentAuthRequired
 	default:
-		return slipwayv1alpha1.AssignmentRunning
+		return kslipv1alpha1.AssignmentRunning
 	}
 }
 
 func (r *Reconciler) status(
-	ctx context.Context, work *slipwayv1alpha1.Assignment, phase slipwayv1alpha1.AssignmentPhase, reason, message string,
+	ctx context.Context, work *kslipv1alpha1.Assignment, phase kslipv1alpha1.AssignmentPhase, reason, message string,
 ) error {
 	previous := work.Status.Phase
 	work.Status.Phase, work.Status.Reason, work.Status.Message = phase, reason, message
@@ -606,14 +606,14 @@ func (r *Reconciler) status(
 	return nil
 }
 
-func syncAssignmentCondition(work *slipwayv1alpha1.Assignment) {
+func syncAssignmentCondition(work *kslipv1alpha1.Assignment) {
 	work.Status.ObservedGeneration = work.Generation
 	condStatus := metav1.ConditionFalse
-	if work.Status.Phase == slipwayv1alpha1.AssignmentSucceeded {
+	if work.Status.Phase == kslipv1alpha1.AssignmentSucceeded {
 		condStatus = metav1.ConditionTrue
 	}
 	meta.SetStatusCondition(&work.Status.Conditions, metav1.Condition{
-		Type:               slipwayv1alpha1.AssignmentConditionReady,
+		Type:               kslipv1alpha1.AssignmentConditionReady,
 		Status:             condStatus,
 		Reason:             conditionReason(work.Status.Reason, string(work.Status.Phase)),
 		Message:            work.Status.Message,
@@ -621,7 +621,7 @@ func syncAssignmentCondition(work *slipwayv1alpha1.Assignment) {
 	})
 }
 
-func (r *Reconciler) recordAssignmentTransition(work *slipwayv1alpha1.Assignment, previous slipwayv1alpha1.AssignmentPhase) {
+func (r *Reconciler) recordAssignmentTransition(work *kslipv1alpha1.Assignment, previous kslipv1alpha1.AssignmentPhase) {
 	if r.Recorder == nil || previous == work.Status.Phase {
 		return
 	}
@@ -631,13 +631,13 @@ func (r *Reconciler) recordAssignmentTransition(work *slipwayv1alpha1.Assignment
 		detail = fmt.Sprintf("Assignment entered phase %s", work.Status.Phase)
 	}
 	switch work.Status.Phase {
-	case slipwayv1alpha1.AssignmentSucceeded:
+	case kslipv1alpha1.AssignmentSucceeded:
 		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "Complete", "%s", detail)
-	case slipwayv1alpha1.AssignmentFailed:
+	case kslipv1alpha1.AssignmentFailed:
 		r.Recorder.Eventf(work, nil, corev1.EventTypeWarning, reason, "Fail", "%s", detail)
-	case slipwayv1alpha1.AssignmentCanceled:
+	case kslipv1alpha1.AssignmentCanceled:
 		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "Cancel", "%s", detail)
-	case slipwayv1alpha1.AssignmentInputRequired, slipwayv1alpha1.AssignmentAuthRequired:
+	case kslipv1alpha1.AssignmentInputRequired, kslipv1alpha1.AssignmentAuthRequired:
 		r.Recorder.Eventf(work, nil, corev1.EventTypeNormal, reason, "WaitForInput", "%s", detail)
 	}
 }
@@ -690,7 +690,7 @@ func shorten(text string, limit int) string {
 	return text[:limit]
 }
 
-func (r *Reconciler) callbackURL(work *slipwayv1alpha1.Assignment) string {
+func (r *Reconciler) callbackURL(work *kslipv1alpha1.Assignment) string {
 	if r.CallbackBaseURL == "" {
 		return ""
 	}
@@ -710,8 +710,8 @@ func (r *Reconciler) reader() client.Reader {
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	queue := ctrl.NewControllerManagedBy(mgr).
 		Named("assignment").
-		For(&slipwayv1alpha1.AgentClaim{}).
-		Watches(&slipwayv1alpha1.Assignment{}, handler.EnqueueRequestsFromMapFunc(claimOf)).
+		For(&kslipv1alpha1.AgentClaim{}).
+		Watches(&kslipv1alpha1.Assignment{}, handler.EnqueueRequestsFromMapFunc(claimOf)).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 32,
 			RateLimiter:             workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, time.Minute),
@@ -726,6 +726,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func claimOf(_ context.Context, object client.Object) []reconcile.Request {
-	work := object.(*slipwayv1alpha1.Assignment)
+	work := object.(*kslipv1alpha1.Assignment)
 	return []reconcile.Request{{Namespace: work.Namespace, Name: work.Spec.ClaimName}}
 }

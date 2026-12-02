@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,16 +19,16 @@ package v1alpha1
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // AssignmentFinalizer keeps a deleting Assignment until its task stops.
-const AssignmentFinalizer = "slipway.dev/assignment"
+const AssignmentFinalizer = "kslip.dev/assignment"
 
 // AssignmentConditionReady is True once the Assignment succeeds and False otherwise.
 const AssignmentConditionReady = "Ready"
 
 const (
 	// ChangeNameAnnotation names the Change that submitted an Assignment.
-	ChangeNameAnnotation = "slipway.dev/change-name"
+	ChangeNameAnnotation = "kslip.dev/change-name"
 	// ChangeUIDAnnotation identifies that Change across name reuse.
-	ChangeUIDAnnotation = "slipway.dev/change-uid"
+	ChangeUIDAnnotation = "kslip.dev/change-uid"
 )
 
 // AssignmentPhase describes the progress of work on a seat.
@@ -173,7 +173,7 @@ type AssignmentStatus struct {
 // Assignment queues one task on an AgentClaim and records its outcome.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=slipway
+// +kubebuilder:resource:categories=kslip
 // +kubebuilder:selectablefield:JSONPath=".spec.claimName"
 // +kubebuilder:selectablefield:JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Seat",type="string",JSONPath=".spec.claimName"

@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -45,8 +45,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 const (
@@ -57,9 +57,9 @@ const (
 	maxProcessedRunUIDs   = 50
 	maxRecipeInputBytes   = 1024
 
-	dispatchSourceRunAnnotation = "slipway.dev/dispatch-source-run"
-	dispatchSourceUIDAnnotation = "slipway.dev/dispatch-source-uid"
-	dispatchKeyAnnotation       = "slipway.dev/dispatch-key"
+	dispatchSourceRunAnnotation = "kslip.dev/dispatch-source-run"
+	dispatchSourceUIDAnnotation = "kslip.dev/dispatch-source-uid"
+	dispatchKeyAnnotation       = "kslip.dev/dispatch-key"
 )
 
 var (
@@ -75,11 +75,11 @@ type Reconciler struct {
 	Now       func() time.Time
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowdispatches,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowdispatches/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowbacklogs,verbs=get;list;watch;create;update;delete
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowdispatches,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowdispatches/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowbacklogs,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentsets,verbs=get;list;watch
 
 // SetupWithManager watches WorkflowDispatches, their owned WorkflowBacklogs, and
 // source WorkflowRuns in the same namespace.

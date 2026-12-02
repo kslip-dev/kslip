@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -35,11 +35,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
-	changeGitService = "slipway-e2e-git"
+	changeGitService = "kslip-e2e-git"
 	changeGitPort    = 8080
 	changeBase       = "main"
 	changeFirstTask  = "Add the first test file"
@@ -67,9 +67,9 @@ func TestChange(t *testing.T) {
 		script.finishFirst()
 	})
 
-	work := &slipwayv1alpha1.Change{
-		Namespace: set.Namespace, GenerateName: "slipway-e2e-change-",
-		Spec: slipwayv1alpha1.ChangeSpec{
+	work := &kslipv1alpha1.Change{
+		Namespace: set.Namespace, GenerateName: "kslip-e2e-change-",
+		Spec: kslipv1alpha1.ChangeSpec{
 			AgentSet: set.Name, PlannerGroup: "planner", BuilderGroup: "builder",
 			Repository: git.url, BaseBranch: changeBase, Request: script.request, Timeout: "12m",
 		},
@@ -81,7 +81,7 @@ func TestChange(t *testing.T) {
 	g.Eventually(func(g Gomega) {
 		g.Expect(script.first).To(BeClosed(), "%s", served.log())
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
-	taskBranch := "slipway/" + string(work.UID)
+	taskBranch := "kslip/" + string(work.UID)
 	branchOne, branchTwo := taskBranch+"-01", taskBranch+"-02"
 	firstTip := git.tip(g, branchOne)
 	g.Expect(firstTip).NotTo(BeEmpty())
@@ -92,19 +92,19 @@ func TestChange(t *testing.T) {
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
 	g.Expect(git.tip(g, changeBase)).To(Equal(git.seed))
 
-	secondLease := &slipwayv1alpha1.PathLease{}
+	secondLease := &kslipv1alpha1.PathLease{}
 	firstLease := "change-" + string(work.UID) + "-01"
 	secondKey := client.ObjectKey{Namespace: set.Namespace, Name: "change-" + string(work.UID) + "-02"}
 	g.Expect(kube.Get(ctx, secondKey, secondLease)).To(Succeed())
-	g.Expect(secondLease.Status.Phase).To(Equal(slipwayv1alpha1.PathLeaseHeld))
+	g.Expect(secondLease.Status.Phase).To(Equal(kslipv1alpha1.PathLeaseHeld))
 	g.Expect(secondLease.Status.MergeAfter).To(Equal([]string{firstLease}))
-	g.Expect(meta.IsStatusConditionTrue(secondLease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).To(BeFalse())
+	g.Expect(meta.IsStatusConditionTrue(secondLease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)).To(BeFalse())
 
 	t.Log("The base advances in lease order and the second builder rebases its original commit.")
 	script.finishFirst()
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, workKey, work)).To(Succeed())
-		g.Expect(work.Status.Phase).To(Equal(slipwayv1alpha1.ChangeSucceeded), "%+v, model: %s", work.Status, served.log())
+		g.Expect(work.Status.Phase).To(Equal(kslipv1alpha1.ChangeSucceeded), "%+v, model: %s", work.Status, served.log())
 	}).WithTimeout(4 * time.Minute).Should(Succeed())
 	result := work.Status
 	g.Expect(result.Tasks).To(HaveLen(2))
@@ -120,25 +120,25 @@ func TestChange(t *testing.T) {
 	g.Expect(git.run(g, "show", "FETCH_HEAD:docs/first.md")).To(Equal("First change"))
 	g.Expect(git.run(g, "show", "FETCH_HEAD:docs/second.md")).To(Equal("Second change"))
 	for _, name := range []string{firstLease, secondKey.Name} {
-		err := kube.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, &slipwayv1alpha1.PathLease{})
+		err := kube.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, &kslipv1alpha1.PathLease{})
 		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "lease %q: %v", name, err)
 	}
 }
 
 // newChangeSet uses the schema installed by the chart and grants only the
 // builders access to the Git server's origin.
-func newChangeSet(t *testing.T, g Gomega, origin string) *slipwayv1alpha1.AgentSet {
+func newChangeSet(t *testing.T, g Gomega, origin string) *kslipv1alpha1.AgentSet {
 	t.Helper()
 	const schemaKey = "plan.json"
 	installed := &corev1.ConfigMap{}
-	g.Expect(kube.Get(ctx, client.ObjectKey{Namespace: slipwayNamespace, Name: "slipway-change-plan"}, installed)).To(Succeed())
+	g.Expect(kube.Get(ctx, client.ObjectKey{Namespace: kslipNamespace, Name: "kslip-change-plan"}, installed)).To(Succeed())
 	g.Expect(installed.Data[schemaKey]).NotTo(BeEmpty())
 	schema := &corev1.ConfigMap{Data: installed.Data}
-	schema.Namespace, schema.GenerateName = kagentNamespace, "slipway-e2e-plan-"
+	schema.Namespace, schema.GenerateName = kagentNamespace, "kslip-e2e-plan-"
 	createChangeObject(t, g, schema)
 
 	policy := &kagentv1alpha3.EgressPolicy{}
-	policy.Namespace, policy.GenerateName = kagentNamespace, "slipway-e2e-git-"
+	policy.Namespace, policy.GenerateName = kagentNamespace, "kslip-e2e-git-"
 	policy.Spec.Destinations = []kagentv1alpha3.EgressDestination{{Origin: origin}}
 	createChangeObject(t, g, policy)
 
@@ -159,16 +159,16 @@ func newChangeSet(t *testing.T, g Gomega, origin string) *slipwayv1alpha1.AgentS
 	}).Should(Succeed())
 
 	replicas := int32(2)
-	groups := []slipwayv1alpha1.ClaimGroup{{Name: "planner"}, {Name: "builder", Replicas: &replicas}}
+	groups := []kslipv1alpha1.ClaimGroup{{Name: "planner"}, {Name: "builder", Replicas: &replicas}}
 	groups[0].Template.Spec.AgentRef.Name = planner.Name
 	groups[1].Template.Spec.AgentRef.Name = builder.Name
-	set := &slipwayv1alpha1.AgentSet{Spec: slipwayv1alpha1.AgentSetSpec{Claims: groups}}
-	set.Namespace, set.GenerateName = kagentNamespace, "slipway-e2e-change-"
+	set := &kslipv1alpha1.AgentSet{Spec: kslipv1alpha1.AgentSetSpec{Claims: groups}}
+	set.Namespace, set.GenerateName = kagentNamespace, "kslip-e2e-change-"
 	createChangeObject(t, g, set)
 	g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
 		g.Expect(set.Status.BoundReplicas).To(BeEquivalentTo(3), "conditions: %+v", set.Status.Conditions)
-		g.Expect(meta.IsStatusConditionTrue(set.Status.Conditions, slipwayv1alpha1.AgentSetConditionReady)).To(BeTrue())
+		g.Expect(meta.IsStatusConditionTrue(set.Status.Conditions, kslipv1alpha1.AgentSetConditionReady)).To(BeTrue())
 	}).Should(Succeed())
 	return set
 }
@@ -188,18 +188,18 @@ func newChangeRepository(t *testing.T, g Gomega) changeRepository {
 	name := "change-" + rand.String(8) + ".git"
 	path := "/srv/git/" + name
 	deployment := "deployment/" + changeGitService
-	command(g, "kubectl", "--namespace", slipwayNamespace, "exec", deployment, "--", "git", "init", "--bare",
+	command(g, "kubectl", "--namespace", kslipNamespace, "exec", deployment, "--", "git", "init", "--bare",
 		"--initial-branch="+changeBase, path)
-	command(g, "kubectl", "--namespace", slipwayNamespace, "exec", deployment, "--", "git", "-C", path,
+	command(g, "kubectl", "--namespace", kslipNamespace, "exec", deployment, "--", "git", "-C", path,
 		"config", "http.receivepack", "true")
-	address, stopForward, err := forwardPort(slipwayNamespace, "service/"+changeGitService, changeGitPort)
+	address, stopForward, err := forwardPort(kslipNamespace, "service/"+changeGitService, changeGitPort)
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(stopForward)
-	origin := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", changeGitService, slipwayNamespace, changeGitPort)
+	origin := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", changeGitService, kslipNamespace, changeGitPort)
 	suffix := "/cgi-bin/git/" + name
 	repo := changeRepository{dir: t.TempDir(), origin: origin, url: origin + suffix, local: "http://" + address + suffix}
 	repo.run(g, "init", "-b", changeBase)
-	repo.run(g, "-c", "user.name=Slipway", "-c", "user.email=slipway@example.com", "commit", "--allow-empty", "-m", "Seed")
+	repo.run(g, "-c", "user.name=kslip", "-c", "user.email=kslip@example.com", "commit", "--allow-empty", "-m", "Seed")
 	repo.seed = repo.run(g, "rev-parse", "HEAD")
 	repo.run(g, "push", repo.local, "HEAD:refs/heads/"+changeBase)
 	return repo

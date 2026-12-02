@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright The Slipway Authors.
+# Copyright The kslip Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -38,7 +38,7 @@ show kubectl get pods --all-namespaces --output wide
 
 section "Pods that are not running"
 show kubectl get pods --all-namespaces --field-selector 'status.phase!=Running,status.phase!=Succeeded' --output wide
-for namespace in kagent ate-system slipway-system podcertificate-controller-system; do
+for namespace in kagent ate-system kslip-system podcertificate-controller-system; do
   for pod in $(kubectl get pods --namespace "${namespace}" \
     --field-selector 'status.phase!=Running,status.phase!=Succeeded' --output name 2>/dev/null); do
     section "Describe ${namespace}/${pod}"
@@ -58,11 +58,11 @@ show kubectl get agents.api.kagent.dev --all-namespaces --output yaml
 section "kagent Harnesses and ModelConfigs"
 show kubectl get harnesses.api.kagent.dev,modelconfigs.api.kagent.dev --all-namespaces
 
-section "Slipway controller log"
-show kubectl logs --namespace slipway-system deployment/slipway-controller --tail=300
+section "kslip controller log"
+show kubectl logs --namespace kslip-system deployment/kslip-controller --tail=300
 
 section "Test Git server log"
-show kubectl logs --namespace slipway-system deployment/slipway-e2e-git --tail=300
+show kubectl logs --namespace kslip-system deployment/kslip-e2e-git --tail=300
 
 section "kagent controller log"
 show kubectl logs --namespace kagent deployment/kagent-controller --tail=400

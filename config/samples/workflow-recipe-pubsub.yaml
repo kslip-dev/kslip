@@ -18,7 +18,7 @@ data:
           instructions: |
             Implement a Go service consuming the input topic and writing rows to
             the input table. Work in the supplied repository on a new branch
-            slipway/<run.uid>, from the exact pinned base commit. Use the supplied
+            kslip/<run.uid>, from the exact pinned base commit. Use the supplied
             event schema and deduplication key. Acknowledge only after storage
             succeeds or reports a duplicate, and let the broker redeliver on
             storage errors. Limit changes to the leased paths.

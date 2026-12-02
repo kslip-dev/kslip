@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -30,22 +30,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 var (
 	seatSelectionCandidates = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_seat_selection_candidates",
+		Name:    "kslip_seat_selection_candidates",
 		Help:    "Number of bound seat candidates supplied to each idle seat selection.",
 		Buckets: prometheus.ExponentialBuckets(1, 2, 11),
 	})
 	seatSelectionLists = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "slipway_seat_selection_assignment_lists",
+		Name:    "kslip_seat_selection_assignment_lists",
 		Help:    "Number of live Assignment list requests attempted by each idle seat selection.",
 		Buckets: prometheus.ExponentialBuckets(1, 2, 11),
 	})
 	seatSelectionDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "slipway_seat_selection_duration_seconds",
+		Name: "kslip_seat_selection_duration_seconds",
 		Help: "Time spent selecting an idle seat, including Assignment list requests.",
 	})
 )

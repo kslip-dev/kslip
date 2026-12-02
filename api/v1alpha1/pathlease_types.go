@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -193,12 +193,12 @@ type PathLeaseStatus struct {
 }
 
 // PathLease claims paths of a repository for a piece of work: the paths it
-// changes and the paths it depends on. Slipway compares the leases of a
+// changes and the paths it depends on. kslip compares the leases of a
 // repository, lets work on separate paths proceed freely, and orders or
 // holds back work whose paths conflict.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=slipway
+// +kubebuilder:resource:categories=kslip
 // +kubebuilder:selectablefield:JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Repository",type="string",JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Holder",type="string",JSONPath=".spec.holder"

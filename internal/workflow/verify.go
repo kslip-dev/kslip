@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -37,8 +37,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 const (
@@ -113,7 +113,7 @@ func validateVerifySpec(
 
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=slipway.dev,resources=verifiers,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kslip.dev,resources=verifiers,verbs=get;list;watch
 
 func (s runState) advanceVerification(ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
 	spec := stepSpec.Verify
@@ -307,28 +307,28 @@ func (s runState) verifierJob(
 	seconds int64, inputs map[string]any, encodedInputs []byte,
 ) *batchv1.Job {
 	env := []corev1.EnvVar{
-		{Name: "SLIPWAY_RUN_NAME", Value: escapeJobEnv(s.run.Name)},
-		{Name: "SLIPWAY_RUN_UID", Value: string(s.run.UID)},
-		{Name: "SLIPWAY_STEP_NAME", Value: escapeJobEnv(stepSpec.Name)},
+		{Name: "KSLIP_RUN_NAME", Value: escapeJobEnv(s.run.Name)},
+		{Name: "KSLIP_RUN_UID", Value: string(s.run.UID)},
+		{Name: "KSLIP_STEP_NAME", Value: escapeJobEnv(stepSpec.Name)},
 	}
 	if evidence.CandidateCommit != "" {
 		lease := s.run.Spec.RepositoryLease
 		env = append(env,
-			corev1.EnvVar{Name: "SLIPWAY_REPOSITORY", Value: escapeJobEnv(lease.Repository)},
-			corev1.EnvVar{Name: "SLIPWAY_TARGET_BRANCH", Value: escapeJobEnv(lease.TargetBranch)},
-			corev1.EnvVar{Name: "SLIPWAY_BASE_COMMIT", Value: evidence.BaseCommit},
-			corev1.EnvVar{Name: "SLIPWAY_CANDIDATE_BRANCH", Value: escapeJobEnv(evidence.CandidateBranch)},
-			corev1.EnvVar{Name: "SLIPWAY_CANDIDATE_COMMIT", Value: evidence.CandidateCommit},
+			corev1.EnvVar{Name: "KSLIP_REPOSITORY", Value: escapeJobEnv(lease.Repository)},
+			corev1.EnvVar{Name: "KSLIP_TARGET_BRANCH", Value: escapeJobEnv(lease.TargetBranch)},
+			corev1.EnvVar{Name: "KSLIP_BASE_COMMIT", Value: evidence.BaseCommit},
+			corev1.EnvVar{Name: "KSLIP_CANDIDATE_BRANCH", Value: escapeJobEnv(evidence.CandidateBranch)},
+			corev1.EnvVar{Name: "KSLIP_CANDIDATE_COMMIT", Value: evidence.CandidateCommit},
 		)
 	}
 	if len(encodedInputs) > 0 {
-		env = append(env, corev1.EnvVar{Name: "SLIPWAY_INPUTS", Value: escapeJobEnv(string(encodedInputs))})
+		env = append(env, corev1.EnvVar{Name: "KSLIP_INPUTS", Value: escapeJobEnv(string(encodedInputs))})
 	}
 	if params := stepSpec.Verify.Params; len(params) > 0 {
 		keys := slices.Sorted(maps.Keys(params))
 		for _, k := range keys {
 			env = append(env, corev1.EnvVar{
-				Name:  "SLIPWAY_PARAM_" + strings.ToUpper(k),
+				Name:  "KSLIP_PARAM_" + strings.ToUpper(k),
 				Value: escapeJobEnv(params[k]),
 			})
 		}
@@ -341,7 +341,7 @@ func (s runState) verifierJob(
 			}
 			if str, ok := scalarEnvValue(inputs[k]); ok {
 				env = append(env, corev1.EnvVar{
-					Name:  "SLIPWAY_INPUT_" + strings.ToUpper(k),
+					Name:  "KSLIP_INPUT_" + strings.ToUpper(k),
 					Value: escapeJobEnv(str),
 				})
 			}

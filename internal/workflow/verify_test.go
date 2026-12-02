@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const testVerifierImagePrefix = "example.org/verifier@sha256:"
@@ -118,8 +118,8 @@ func newVerifiedRunFixture(t *testing.T, g Gomega) verifiedRunFixture {
 	bare := filepath.Join(root, "repo.git")
 	git := func(args ...string) string { return recoveryGit(t, bare, args...) }
 	git("init", "--bare")
-	git("config", "user.name", "Slipway Test")
-	git("config", "user.email", "slipway@example.com")
+	git("config", "user.name", "kslip Test")
+	git("config", "user.email", "kslip@example.com")
 	git("config", "http.receivepack", "true")
 	tree := git("mktree")
 	base := git("commit-tree", tree, "-m", "base")
@@ -266,16 +266,16 @@ func TestNonGitVerifyStepPassesParamsAndInputsFrom(t *testing.T) {
 			for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 				env[e.Name] = e.Value
 			}
-			g.Expect(env).NotTo(HaveKey("SLIPWAY_REPOSITORY"))
-			g.Expect(env).NotTo(HaveKey("SLIPWAY_CANDIDATE_COMMIT"))
-			g.Expect(env["SLIPWAY_RUN_NAME"]).To(Equal("rollout-check"))
-			g.Expect(env["SLIPWAY_STEP_NAME"]).To(Equal("probe"))
-			g.Expect(env["SLIPWAY_PARAM_SERVICE"]).To(Equal("checkout"))
-			g.Expect(env["SLIPWAY_PARAM_RING"]).To(Equal("canary$$1"))
-			g.Expect(env["SLIPWAY_INPUT_ENDPOINT"]).To(Equal("https://checkout.canary.svc"))
-			g.Expect(env["SLIPWAY_INPUT_P99MS"]).To(Equal("180"))
-			g.Expect(env["SLIPWAY_INPUTS"]).To(ContainSubstring(`"service":"checkout"`))
-			g.Expect(env["SLIPWAY_INPUTS"]).To(ContainSubstring(`"endpoint":"https://checkout.canary.svc"`))
+			g.Expect(env).NotTo(HaveKey("KSLIP_REPOSITORY"))
+			g.Expect(env).NotTo(HaveKey("KSLIP_CANDIDATE_COMMIT"))
+			g.Expect(env["KSLIP_RUN_NAME"]).To(Equal("rollout-check"))
+			g.Expect(env["KSLIP_STEP_NAME"]).To(Equal("probe"))
+			g.Expect(env["KSLIP_PARAM_SERVICE"]).To(Equal("checkout"))
+			g.Expect(env["KSLIP_PARAM_RING"]).To(Equal("canary$$1"))
+			g.Expect(env["KSLIP_INPUT_ENDPOINT"]).To(Equal("https://checkout.canary.svc"))
+			g.Expect(env["KSLIP_INPUT_P99MS"]).To(Equal("180"))
+			g.Expect(env["KSLIP_INPUTS"]).To(ContainSubstring(`"service":"checkout"`))
+			g.Expect(env["KSLIP_INPUTS"]).To(ContainSubstring(`"endpoint":"https://checkout.canary.svc"`))
 
 			if reject {
 				pod := &corev1.Pod{

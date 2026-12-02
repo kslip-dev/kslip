@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -33,11 +33,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
-const recipeDigestAnnotation = "slipway.dev/recipe-digest"
-const recipeNameAnnotation = "slipway.dev/recipe"
+const recipeDigestAnnotation = "kslip.dev/recipe-digest"
+const recipeNameAnnotation = "kslip.dev/recipe"
 
 var (
 	errInvalidRecipe = errors.New("invalid workflow recipe")

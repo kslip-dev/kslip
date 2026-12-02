@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package testenv starts what integration tests run against: a Kubernetes API
-// server and etcd with the Slipway and kagent CRDs installed.
+// server and etcd with the kslip and kagent CRDs installed.
 package testenv
 
 import (

@@ -1,4 +1,4 @@
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: WorkflowRun
 metadata:
   name: checkout-rollout-check

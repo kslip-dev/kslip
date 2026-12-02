@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -29,7 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
@@ -77,7 +77,7 @@ func TestWorkflowRun(t *testing.T) {
 func newWorkflowSet(t *testing.T, g Gomega, origin string) (*v1.AgentSet, string) {
 	t.Helper()
 	policy := &kagentv1alpha3.EgressPolicy{}
-	policy.Namespace, policy.GenerateName = kagentNamespace, "slipway-e2e-workflow-git-"
+	policy.Namespace, policy.GenerateName = kagentNamespace, "kslip-e2e-workflow-git-"
 	policy.Spec.Destinations = []kagentv1alpha3.EgressDestination{{Origin: origin}}
 	createChangeObject(t, g, policy)
 	schemas := &corev1.ConfigMap{Data: map[string]string{
@@ -85,7 +85,7 @@ func newWorkflowSet(t *testing.T, g Gomega, origin string) (*v1.AgentSet, string
 		"candidate.json": workflowCandidateSchema,
 		"qa.json":        workflowQASchema,
 	}}
-	schemas.Namespace, schemas.GenerateName = kagentNamespace, "slipway-e2e-workflow-schemas-"
+	schemas.Namespace, schemas.GenerateName = kagentNamespace, "kslip-e2e-workflow-schemas-"
 	createChangeObject(t, g, schemas)
 	retriever, retrieverRevision := newWorkflowAgent(t, g, policy.Name, schemas.Name, "documents.json")
 	builder, builderRevision := newWorkflowAgent(t, g, policy.Name, schemas.Name, "candidate.json")
@@ -95,7 +95,7 @@ func newWorkflowSet(t *testing.T, g Gomega, origin string) (*v1.AgentSet, string
 	qaRevision("")
 
 	set := &v1.AgentSet{}
-	set.Namespace, set.GenerateName = kagentNamespace, "slipway-e2e-flow-"
+	set.Namespace, set.GenerateName = kagentNamespace, "kslip-e2e-flow-"
 	for _, group := range []struct{ name, agent string }{
 		{"retriever", retriever.Name},
 		{"backend", builder.Name},
@@ -143,7 +143,7 @@ func workflowRun(set *v1.AgentSet, schemas, repository string) *v1.WorkflowRun {
 		return &v1.WorkflowStepOutput{SchemaFrom: &v1.WorkflowSchemaReference{Name: schemas, Key: key}}
 	}
 	run := &v1.WorkflowRun{}
-	run.Namespace, run.GenerateName = set.Namespace, "slipway-e2e-workflow-"
+	run.Namespace, run.GenerateName = set.Namespace, "kslip-e2e-workflow-"
 	run.Spec = v1.WorkflowRunSpec{
 		AgentSet: set.Name, Timeout: "8m",
 		Steps: []v1.WorkflowStep{
@@ -199,7 +199,7 @@ func waitForWorkflow(t *testing.T, g Gomega, run *v1.WorkflowRun, result string)
 func verifyWorkflow(t *testing.T, g Gomega, run *v1.WorkflowRun, git changeRepository, result string) {
 	t.Helper()
 	g.Expect(run.Status.Steps).To(HaveLen(5))
-	candidateBranch := "slipway/" + string(run.UID)
+	candidateBranch := "kslip/" + string(run.UID)
 	candidate := git.tip(g, candidateBranch)
 	g.Expect(candidate).NotTo(BeEmpty())
 	var qa struct {

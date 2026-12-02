@@ -1,4 +1,4 @@
-module github.com/tflynn3/slipway
+module github.com/kslip-dev/kslip
 
 go 1.27.3
 

@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -40,9 +40,9 @@ import (
 )
 
 const (
-	chartPath = "../../charts/slipway"
-	release   = "slipway"
-	namespace = "slipway-system"
+	chartPath = "../../charts/kslip"
+	release   = "kslip"
+	namespace = "kslip-system"
 )
 
 var kube client.Client
@@ -125,7 +125,7 @@ func find(objects []*unstructured.Unstructured, kind, name string) *unstructured
 }
 
 func controllerContainer(g Gomega, objects []*unstructured.Unstructured) map[string]any {
-	deployment := find(objects, "Deployment", "slipway-controller")
+	deployment := find(objects, "Deployment", "kslip-controller")
 	g.Expect(deployment).NotTo(BeNil())
 	containers, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -143,7 +143,7 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 		"kagent callbacks":         {"controller.callback.enabled=true"},
 		"kagent without authentication": {
 			"kagent.auth.serviceAccountToken=false",
-			"kagent.auth.userID=slipway@example.com",
+			"kagent.auth.userID=kslip@example.com",
 		},
 		"scheduling and metadata": {
 			"controller.replicas=2",
@@ -174,36 +174,36 @@ func TestDefaultRendering(t *testing.T) {
 	objects := render(t)
 
 	container := controllerContainer(g, objects)
-	g.Expect(container["image"]).To(Equal("slipway:0.0.0"))
+	g.Expect(container["image"]).To(Equal("kslip:0.0.0"))
 	memory, _, err := unstructured.NestedString(container, "resources", "limits", "memory")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(memory).To(Equal("1Gi"))
-	g.Expect(container["command"]).To(ConsistOf("/slipway-controller"))
+	g.Expect(container["command"]).To(ConsistOf("/kslip-controller"))
 	g.Expect(container["args"]).To(ConsistOf(
 		"--health-probe-bind-address=:8081",
 		"--leader-elect",
 		"--metrics-bind-address=:8443",
 		"--kagent-api-url=http://kagent-controller.kagent.svc.cluster.local:8083",
-		"--kagent-token-file=/var/run/secrets/slipway.dev/kagent/token",
+		"--kagent-token-file=/var/run/secrets/kslip.dev/kagent/token",
 		"--session-resync-period=1m",
 	))
 
 	for kind, name := range map[string]string{
-		"ServiceAccount": "slipway",
-		"Role":           "slipway-leader-election",
-		"RoleBinding":    "slipway-leader-election",
-		"Service":        "slipway-controller-metrics",
+		"ServiceAccount": "kslip",
+		"Role":           "kslip-leader-election",
+		"RoleBinding":    "kslip-leader-election",
+		"Service":        "kslip-controller-metrics",
 	} {
 		g.Expect(find(objects, kind, name)).NotTo(BeNil(), "%s %s", kind, name)
 	}
-	for _, name := range []string{"slipway-controller", "slipway-metrics-auth"} {
+	for _, name := range []string{"kslip-controller", "kslip-metrics-auth"} {
 		g.Expect(find(objects, "ClusterRole", name)).NotTo(BeNil(), name)
 		g.Expect(find(objects, "ClusterRoleBinding", name)).NotTo(BeNil(), name)
 	}
-	g.Expect(find(objects, "ClusterRole", "slipway-metrics-reader")).NotTo(BeNil())
-	g.Expect(find(objects, "Service", "slipway-callback")).To(BeNil())
+	g.Expect(find(objects, "ClusterRole", "kslip-metrics-reader")).NotTo(BeNil())
+	g.Expect(find(objects, "Service", "kslip-callback")).To(BeNil())
 
-	config := find(objects, "ConfigMap", "slipway-change-plan")
+	config := find(objects, "ConfigMap", "kslip-change-plan")
 	g.Expect(config).NotTo(BeNil())
 	schema, found, err := unstructured.NestedString(config.Object, "data", "plan.json")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -231,7 +231,7 @@ func TestControllerCallbacksAndGitEnvironment(t *testing.T) {
 	container := containers[0].(map[string]any)
 	g.Expect(container["args"]).To(ContainElements(
 		"--callback-bind-address=:8080",
-		"--callback-url=http://custom-callback.slipway-system.svc:8080",
+		"--callback-url=http://custom-callback.kslip-system.svc:8080",
 		"--callback-jwks-url=https://kagent.example.com/.well-known/jwks.json",
 		"--callback-issuer=https://kagent.example.com",
 	))
@@ -278,7 +278,7 @@ func TestControllerRoleCarriesTheGeneratedRules(t *testing.T) {
 	g.Expect(found).To(BeTrue())
 	g.Expect(want).NotTo(BeEmpty())
 
-	role := find(render(t), "ClusterRole", "slipway-controller")
+	role := find(render(t), "ClusterRole", "kslip-controller")
 	g.Expect(role).NotTo(BeNil())
 	got, _, err := unstructured.NestedSlice(role.Object, "rules")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -287,7 +287,7 @@ func TestControllerRoleCarriesTheGeneratedRules(t *testing.T) {
 
 func TestServiceAccountTokenForKagent(t *testing.T) {
 	g := NewWithT(t)
-	deployment := find(render(t), "Deployment", "slipway-controller")
+	deployment := find(render(t), "Deployment", "kslip-controller")
 	g.Expect(deployment).NotTo(BeNil())
 
 	volumes, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
@@ -306,7 +306,7 @@ func TestServiceAccountTokenForKagent(t *testing.T) {
 	mounts := controllerContainer(g, render(t))["volumeMounts"].([]any)
 	g.Expect(mounts).To(HaveLen(2))
 	g.Expect(mounts[0].(map[string]any)["mountPath"]).To(Equal("/tmp"))
-	g.Expect(mounts[1].(map[string]any)["mountPath"]).To(Equal("/var/run/secrets/slipway.dev/kagent"))
+	g.Expect(mounts[1].(map[string]any)["mountPath"]).To(Equal("/var/run/secrets/kslip.dev/kagent"))
 }
 
 func TestKagentWithoutAuthentication(t *testing.T) {
@@ -314,20 +314,20 @@ func TestKagentWithoutAuthentication(t *testing.T) {
 	objects := render(t,
 		"kagent.apiURL=http://kagent.example.svc.cluster.local:8083",
 		"kagent.auth.serviceAccountToken=false",
-		"kagent.auth.userID=slipway@example.com",
+		"kagent.auth.userID=kslip@example.com",
 		"controller.sessionResyncPeriod=15s",
 	)
 
 	container := controllerContainer(g, objects)
 	g.Expect(container["args"]).To(ContainElements(
 		"--kagent-api-url=http://kagent.example.svc.cluster.local:8083",
-		"--kagent-user-id=slipway@example.com",
+		"--kagent-user-id=kslip@example.com",
 		"--session-resync-period=15s",
 	))
 	g.Expect(container["args"]).NotTo(ContainElement(ContainSubstring("--kagent-token-file")))
 	g.Expect(container["volumeMounts"]).To(ConsistOf(map[string]any{"name": "git-scratch", "mountPath": "/tmp"}))
 
-	deployment := find(objects, "Deployment", "slipway-controller")
+	deployment := find(objects, "Deployment", "kslip-controller")
 	volumes, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(found).To(BeTrue())
@@ -345,8 +345,8 @@ func TestKagentEndpointIsRequired(t *testing.T) {
 
 func TestImageOverride(t *testing.T) {
 	g := NewWithT(t)
-	objects := render(t, "image.repository=registry.example.com/slipway", "image.tag=1.2.3")
-	g.Expect(controllerContainer(g, objects)["image"]).To(Equal("registry.example.com/slipway:1.2.3"))
+	objects := render(t, "image.repository=registry.example.com/kslip", "image.tag=1.2.3")
+	g.Expect(controllerContainer(g, objects)["image"]).To(Equal("registry.example.com/kslip:1.2.3"))
 }
 
 func TestMetricsDisabled(t *testing.T) {
@@ -354,10 +354,10 @@ func TestMetricsDisabled(t *testing.T) {
 	objects := render(t, "controller.metrics.enabled=false")
 
 	g.Expect(controllerContainer(g, objects)["args"]).NotTo(ContainElement(ContainSubstring("--metrics-bind-address")))
-	g.Expect(find(objects, "Service", "slipway-controller-metrics")).To(BeNil())
-	g.Expect(find(objects, "ClusterRole", "slipway-metrics-auth")).To(BeNil())
-	g.Expect(find(objects, "ClusterRoleBinding", "slipway-metrics-auth")).To(BeNil())
-	g.Expect(find(objects, "ClusterRole", "slipway-metrics-reader")).To(BeNil())
+	g.Expect(find(objects, "Service", "kslip-controller-metrics")).To(BeNil())
+	g.Expect(find(objects, "ClusterRole", "kslip-metrics-auth")).To(BeNil())
+	g.Expect(find(objects, "ClusterRoleBinding", "kslip-metrics-auth")).To(BeNil())
+	g.Expect(find(objects, "ClusterRole", "kslip-metrics-reader")).To(BeNil())
 }
 
 func TestLeaderElectionDisabled(t *testing.T) {
@@ -365,8 +365,8 @@ func TestLeaderElectionDisabled(t *testing.T) {
 	objects := render(t, "controller.leaderElection=false")
 
 	g.Expect(controllerContainer(g, objects)["args"]).NotTo(ContainElement("--leader-elect"))
-	g.Expect(find(objects, "Role", "slipway-leader-election")).To(BeNil())
-	g.Expect(find(objects, "RoleBinding", "slipway-leader-election")).To(BeNil())
+	g.Expect(find(objects, "Role", "kslip-leader-election")).To(BeNil())
+	g.Expect(find(objects, "RoleBinding", "kslip-leader-election")).To(BeNil())
 }
 
 func TestExistingServiceAccount(t *testing.T) {
@@ -374,13 +374,13 @@ func TestExistingServiceAccount(t *testing.T) {
 	objects := render(t, "serviceAccount.create=false", "serviceAccount.name=existing")
 
 	g.Expect(find(objects, "ServiceAccount", "existing")).To(BeNil())
-	deployment := find(objects, "Deployment", "slipway-controller")
+	deployment := find(objects, "Deployment", "kslip-controller")
 	g.Expect(deployment).NotTo(BeNil())
 	name, _, err := unstructured.NestedString(deployment.Object, "spec", "template", "spec", "serviceAccountName")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(name).To(Equal("existing"))
 
-	binding := find(objects, "RoleBinding", "slipway-leader-election")
+	binding := find(objects, "RoleBinding", "kslip-leader-election")
 	g.Expect(binding).NotTo(BeNil())
 	subjects, _, err := unstructured.NestedSlice(binding.Object, "subjects")
 	g.Expect(err).NotTo(HaveOccurred())

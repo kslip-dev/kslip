@@ -1,4 +1,4 @@
-# Develop Slipway
+# Develop kslip
 
 ## Requirements
 
@@ -13,12 +13,12 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 
 | Path | Holds |
 |---|---|
-| `api/v1alpha1` | The `slipway.dev/v1alpha1` API types. |
+| `api/v1alpha1` | The `kslip.dev/v1alpha1` API types. |
 | `cmd/controller` | Entry point of the controller manager. |
 | `cmd/controller/app` | The controller manager's options and assembly. |
 | `internal/controller` | The reconcilers. |
 | `internal/pathset` | Path patterns and whether two of them can describe a common path. |
-| `internal/kagent` | Slipway's clients for kagent Sessions and A2A tasks. |
+| `internal/kagent` | kslip's clients for kagent Sessions and A2A tasks. |
 | `internal/kagent/fake` | In-memory kagent APIs for tests. |
 | `internal/seat` | The Assignment reconciler and the kagent notification receiver. |
 | `internal/change` | The Change reconciler, lease operations and Git updates. |
@@ -27,7 +27,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `config/crd/bases` | Generated CustomResourceDefinitions. |
 | `config/rbac` | Generated RBAC rules of the controller manager. |
 | `config/samples` | Example resources. |
-| `charts/slipway` | The Helm chart. Its `crds/` and `files/` directories hold copies of the generated manifests. |
+| `charts/kslip` | The Helm chart. Its `crds/` and `files/` directories hold copies of the generated manifests. |
 | `test/chart` | Tests that render the chart and check the result against an API server. |
 | `test/e2e` | End-to-end tests and the configuration of the cluster they run in. |
 | `hack` | Scripts used by the `Makefile`. |
@@ -48,7 +48,7 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `make test` | Runs unit and integration tests. |
 | `make verify` | Runs every check a change must pass. |
 | `make docker-build` | Builds the image. |
-| `make test-image` | Builds the image and checks the Slipway controller and Git. |
+| `make test-image` | Builds the image and checks the kslip controller and Git. |
 | `make install` | Installs the chart into the cluster in the current kubeconfig. |
 | `make e2e-up`, `make test-e2e` | Create the end-to-end cluster, and run the end-to-end tests in it. |
 
@@ -69,11 +69,11 @@ Commit the generated files with the change. Never edit them by hand:
 - `api/v1alpha1/zz_generated.deepcopy.go`
 - `config/crd/bases/`
 - `config/rbac/role.yaml`
-- `charts/slipway/crds/`
-- `charts/slipway/files/controller-role.yaml`
+- `charts/kslip/crds/`
+- `charts/kslip/files/controller-role.yaml`
 
 When a kind is removed, delete its file from `config/crd/bases` and
-`charts/slipway/crds`. The generator does not remove files.
+`charts/kslip/crds`. The generator does not remove files.
 
 To add a kind, add its types to `api/v1alpha1`, register them with
 `SchemeBuilder`, write its reconciler under `internal/`, and register
@@ -90,7 +90,7 @@ version in `go.mod`, and installs them into that API server.
 
 - `internal/controller` runs the reconcilers against that API server and an
   in-memory kagent Session API. The fake follows kagent's lifecycle rules and
-  is reached over gRPC with Slipway's real client.
+  is reached over gRPC with kslip's real client.
 - `internal/kagent` checks the client against the same fake.
 - `cmd/controller/app` starts the controller manager and checks its probes,
   metrics endpoint and leader election.
@@ -149,7 +149,7 @@ make test TEST_PACKAGES=./cmd/controller/app TEST_ARGS='-run NoTests -bench Benc
 
 ## End-to-end tests
 
-The end-to-end tests run Slipway against a kagent control plane on Agent
+The end-to-end tests run kslip against a kagent control plane on Agent
 Substrate, in a [kind](https://kind.sigs.k8s.io) cluster. They need Docker and
 `kubectl`.
 
@@ -161,15 +161,15 @@ make e2e-down    # delete the cluster
 
 `make e2e-up`:
 
-1. Creates a kind cluster named `slipway-e2e`, with the certificate APIs Agent
+1. Creates a kind cluster named `kslip-e2e`, with the certificate APIs Agent
    Substrate uses, and writes its kubeconfig to `bin/e2e.kubeconfig`.
 2. Builds the kagent CLI from the kagent version in `go.mod` and runs its
    installer. The installer installs the kagent and Agent Substrate charts
-   published for that version, so the cluster runs the kagent release Slipway
+   published for that version, so the cluster runs the kagent release kslip
    is compiled against.
 3. Deploys a test Git server.
-4. Builds the Slipway image, loads it into the cluster and installs the chart
-   with the values in `test/e2e/slipway-values.yaml`, with kagent callbacks
+4. Builds the kslip image, loads it into the cluster and installs the chart
+   with the values in `test/e2e/kslip-values.yaml`, with kagent callbacks
    enabled.
 
 The Change end-to-end test runs an in-cluster Git server and uses scripted
@@ -188,13 +188,13 @@ cluster.
 The tests serve a deterministic model from the test process, so they need no
 model provider key. Agent runtimes reach it at the address under which the
 cluster sees the machine that runs the tests: `172.17.0.1`, the Docker bridge
-on Linux, unless `SLIPWAY_E2E_HOST_ADDRESS` names another.
+on Linux, unless `KSLIP_E2E_HOST_ADDRESS` names another.
 
-The tests act under Slipway's own identity in kagent, because kagent accepts
+The tests act under kslip's own identity in kagent, because kagent accepts
 work for a Session only from the identity that created it.
 
 `make e2e-diagnose` prints the state of the cluster, including its Pods,
-Slipway and kagent resources, component logs and events.
+kslip and kagent resources, component logs and events.
 
 ## Checks
 
@@ -212,7 +212,7 @@ end-to-end tests. `make verify` fails when:
 ## Run the controller manager locally
 
 ```sh
-make run ARGS='--kagent-api-url=http://127.0.0.1:8083 --kagent-user-id=slipway@example.com'
+make run ARGS='--kagent-api-url=http://127.0.0.1:8083 --kagent-user-id=kslip@example.com'
 ```
 
 The manager uses the current kubeconfig context and needs the address of the

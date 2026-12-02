@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -28,13 +28,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 // team is one test's namespace and AgentSet.
 type team struct {
 	*seat
-	set *slipwayv1alpha1.AgentSet
+	set *kslipv1alpha1.AgentSet
 }
 
 // newTeam creates a namespace for one test, and removes the test's set and
@@ -48,7 +48,7 @@ func newTeam(t *testing.T) *team {
 		if tm.set != nil {
 			g.Expect(client.IgnoreNotFound(kube.Delete(ctx, tm.set))).To(Succeed())
 		}
-		g.Expect(kube.DeleteAllOf(ctx, &slipwayv1alpha1.AgentClaim{}, client.InNamespace(tm.namespace))).To(Succeed())
+		g.Expect(kube.DeleteAllOf(ctx, &kslipv1alpha1.AgentClaim{}, client.InNamespace(tm.namespace))).To(Succeed())
 		g.Eventually(func(g Gomega) {
 			g.Expect(tm.claims(g)).To(BeEmpty())
 		}).Should(Succeed())
@@ -57,16 +57,16 @@ func newTeam(t *testing.T) *team {
 }
 
 // group describes a group of claims for an Agent.
-func group(name string, replicas int32, agent string) slipwayv1alpha1.ClaimGroup {
-	claims := slipwayv1alpha1.ClaimGroup{Name: name, Replicas: &replicas}
+func group(name string, replicas int32, agent string) kslipv1alpha1.ClaimGroup {
+	claims := kslipv1alpha1.ClaimGroup{Name: name, Replicas: &replicas}
 	claims.Template.Spec.AgentRef.Name = agent
 	return claims
 }
 
 // declare creates the test's AgentSet, named crew.
-func (tm *team) declare(groups ...slipwayv1alpha1.ClaimGroup) {
+func (tm *team) declare(groups ...kslipv1alpha1.ClaimGroup) {
 	tm.t.Helper()
-	set := &slipwayv1alpha1.AgentSet{}
+	set := &kslipv1alpha1.AgentSet{}
 	set.Namespace, set.Name = tm.namespace, "crew"
 	set.Spec.Claims = groups
 	tm.g.Expect(kube.Create(ctx, set)).To(Succeed())
@@ -74,7 +74,7 @@ func (tm *team) declare(groups ...slipwayv1alpha1.ClaimGroup) {
 }
 
 // change applies a change to the set's spec.
-func (tm *team) change(mutate func(spec *slipwayv1alpha1.AgentSetSpec)) {
+func (tm *team) change(mutate func(spec *kslipv1alpha1.AgentSetSpec)) {
 	tm.t.Helper()
 	tm.g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(tm.set), tm.set)).To(Succeed())
@@ -84,10 +84,10 @@ func (tm *team) change(mutate func(spec *slipwayv1alpha1.AgentSetSpec)) {
 }
 
 // claims returns every claim in the test's namespace, by name.
-func (tm *team) claims(g Gomega) map[string]slipwayv1alpha1.AgentClaim {
-	list := &slipwayv1alpha1.AgentClaimList{}
+func (tm *team) claims(g Gomega) map[string]kslipv1alpha1.AgentClaim {
+	list := &kslipv1alpha1.AgentClaimList{}
 	g.Expect(kube.List(ctx, list, client.InNamespace(tm.namespace))).To(Succeed())
-	claims := map[string]slipwayv1alpha1.AgentClaim{}
+	claims := map[string]kslipv1alpha1.AgentClaim{}
 	for _, claim := range list.Items {
 		claims[claim.Name] = claim
 	}
@@ -96,16 +96,16 @@ func (tm *team) claims(g Gomega) map[string]slipwayv1alpha1.AgentClaim {
 
 // settled waits until the set's claims are exactly the named ones, all bound,
 // and the set reports itself ready. It returns the claims.
-func (tm *team) settled(names ...string) map[string]slipwayv1alpha1.AgentClaim {
+func (tm *team) settled(names ...string) map[string]kslipv1alpha1.AgentClaim {
 	tm.t.Helper()
-	var claims map[string]slipwayv1alpha1.AgentClaim
+	var claims map[string]kslipv1alpha1.AgentClaim
 	tm.g.Eventually(func(g Gomega) {
 		claims = tm.claims(g)
 		found := make([]string, 0, len(claims))
 		for name, claim := range claims {
 			found = append(found, name)
 			g.Expect(claim.DeletionTimestamp).To(BeNil(), "%s is being deleted", name)
-			g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound), name)
+			g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound), name)
 		}
 		g.Expect(found).To(ConsistOf(names))
 
@@ -113,10 +113,10 @@ func (tm *team) settled(names ...string) map[string]slipwayv1alpha1.AgentClaim {
 		g.Expect(tm.set.Status.ObservedGeneration).To(Equal(tm.set.Generation))
 		g.Expect(tm.set.Status.Replicas).To(BeEquivalentTo(len(names)))
 		g.Expect(tm.set.Status.BoundReplicas).To(BeEquivalentTo(len(names)))
-		ready := meta.FindStatusCondition(tm.set.Status.Conditions, slipwayv1alpha1.AgentSetConditionReady)
+		ready := meta.FindStatusCondition(tm.set.Status.Conditions, kslipv1alpha1.AgentSetConditionReady)
 		g.Expect(ready).NotTo(BeNil())
 		g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), ready.Message)
-		g.Expect(ready.Reason).To(Equal(slipwayv1alpha1.ReasonAllClaimsBound))
+		g.Expect(ready.Reason).To(Equal(kslipv1alpha1.ReasonAllClaimsBound))
 	}).Should(Succeed())
 	return claims
 }
@@ -129,7 +129,7 @@ func (tm *team) ready(status metav1.ConditionStatus, reason string) *metav1.Cond
 	tm.g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(tm.set), tm.set)).To(Succeed())
 		g.Expect(tm.set.Status.ObservedGeneration).To(Equal(tm.set.Generation))
-		ready = meta.FindStatusCondition(tm.set.Status.Conditions, slipwayv1alpha1.AgentSetConditionReady)
+		ready = meta.FindStatusCondition(tm.set.Status.Conditions, kslipv1alpha1.AgentSetConditionReady)
 		g.Expect(ready).NotTo(BeNil())
 		g.Expect(ready.Status).To(Equal(status), ready.Message)
 		g.Expect(ready.Reason).To(Equal(reason), ready.Message)
@@ -148,9 +148,9 @@ func TestSetCreatesItsClaims(t *testing.T) {
 	second := claims["crew-builder-1"]
 	tm.g.Expect(second.Spec.AgentRef.Name).To(Equal("builder"))
 	tm.g.Expect(second.Labels).To(Equal(map[string]string{
-		slipwayv1alpha1.LabelAgentSetName: "crew",
-		slipwayv1alpha1.LabelClaimGroup:   "builder",
-		slipwayv1alpha1.LabelClaimIndex:   "1",
+		kslipv1alpha1.LabelAgentSetName: "crew",
+		kslipv1alpha1.LabelClaimGroup:   "builder",
+		kslipv1alpha1.LabelClaimIndex:   "1",
 	}))
 	tm.g.Expect(second.OwnerReferences).To(HaveLen(1))
 	owner := second.OwnerReferences[0]
@@ -160,7 +160,7 @@ func TestSetCreatesItsClaims(t *testing.T) {
 	tm.g.Expect(owner.BlockOwnerDeletion).To(HaveValue(BeTrue()))
 	tm.g.Expect(claims["crew-planner-0"].Spec.AgentRef.Name).To(Equal("planner"))
 
-	tm.g.Expect(tm.set.Status.Claims).To(Equal([]slipwayv1alpha1.ClaimGroupStatus{
+	tm.g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
 		{Name: "planner", Replicas: 1, Bound: 1},
 		{Name: "builder", Replicas: 2, Bound: 2},
 	}))
@@ -175,7 +175,7 @@ func TestSetCreatesItsClaims(t *testing.T) {
 func TestSetDefaultsAGroupToOneClaim(t *testing.T) {
 	tm := newTeam(t)
 	tm.addAgent("builder", "rev-1")
-	claims := slipwayv1alpha1.ClaimGroup{Name: "builder"}
+	claims := kslipv1alpha1.ClaimGroup{Name: "builder"}
 	claims.Template.Spec.AgentRef.Name = "builder"
 	tm.declare(claims)
 
@@ -189,11 +189,11 @@ func TestSetScales(t *testing.T) {
 	tm.declare(group("builder", 2, "builder"))
 	before := tm.settled("crew-builder-0", "crew-builder-1")
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 4 })
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 4 })
 	grown := tm.settled("crew-builder-0", "crew-builder-1", "crew-builder-2", "crew-builder-3")
 	tm.g.Expect(grown["crew-builder-0"].UID).To(Equal(before["crew-builder-0"].UID), "existing claims are kept")
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 1 })
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 1 })
 	shrunk := tm.settled("crew-builder-0")
 	tm.g.Expect(shrunk["crew-builder-0"].UID).To(Equal(before["crew-builder-0"].UID), "the lowest indexes survive")
 	tm.g.Expect(shrunk["crew-builder-0"].Status.Session.ID).To(Equal(before["crew-builder-0"].Status.Session.ID))
@@ -205,7 +205,7 @@ func TestSetScales(t *testing.T) {
 		}
 	}
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 0 })
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) { *spec.Claims[0].Replicas = 0 })
 	tm.settled()
 }
 
@@ -216,18 +216,18 @@ func TestSetAddsAndRemovesGroups(t *testing.T) {
 	tm.declare(group("planner", 1, "planner"))
 	tm.settled("crew-planner-0")
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) {
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) {
 		spec.Claims = append(spec.Claims, group("builder", 1, "builder"))
 	})
 	tm.settled("crew-planner-0", "crew-builder-0")
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) {
-		spec.Claims = slices.DeleteFunc(spec.Claims, func(claims slipwayv1alpha1.ClaimGroup) bool {
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) {
+		spec.Claims = slices.DeleteFunc(spec.Claims, func(claims kslipv1alpha1.ClaimGroup) bool {
 			return claims.Name == "planner"
 		})
 	})
 	tm.settled("crew-builder-0")
-	tm.g.Expect(tm.set.Status.Claims).To(Equal([]slipwayv1alpha1.ClaimGroupStatus{{Name: "builder", Replicas: 1, Bound: 1}}))
+	tm.g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{{Name: "builder", Replicas: 1, Bound: 1}}))
 }
 
 func TestSetAppliesTemplateChangesInPlace(t *testing.T) {
@@ -237,32 +237,32 @@ func TestSetAppliesTemplateChangesInPlace(t *testing.T) {
 	claims.Template.Metadata.Labels = map[string]string{
 		"team": "checkout", "tier": "one",
 		// The set's own labels win over the template's.
-		slipwayv1alpha1.LabelClaimGroup: "other",
+		kslipv1alpha1.LabelClaimGroup: "other",
 	}
 	claims.Template.Metadata.Annotations = map[string]string{"note": "first"}
 	tm.declare(claims)
 	before := tm.settled("crew-builder-0")["crew-builder-0"]
 	tm.g.Expect(before.Labels).To(HaveKeyWithValue("team", "checkout"))
-	tm.g.Expect(before.Labels).To(HaveKeyWithValue(slipwayv1alpha1.LabelClaimGroup, "builder"))
+	tm.g.Expect(before.Labels).To(HaveKeyWithValue(kslipv1alpha1.LabelClaimGroup, "builder"))
 	tm.g.Expect(before.Annotations).To(HaveKeyWithValue("note", "first"))
-	tm.g.Expect(before.Spec.RebindPolicy).To(Equal(slipwayv1alpha1.RebindAlways))
+	tm.g.Expect(before.Spec.RebindPolicy).To(Equal(kslipv1alpha1.RebindAlways))
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) {
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) {
 		spec.Claims[0].Template.Metadata.Labels = map[string]string{"team": "payments"}
 		spec.Claims[0].Template.Metadata.Annotations = nil
-		spec.Claims[0].Template.Spec.RebindPolicy = slipwayv1alpha1.RebindOnLoss
+		spec.Claims[0].Template.Spec.RebindPolicy = kslipv1alpha1.RebindOnLoss
 	})
 
 	tm.g.Eventually(func(g Gomega) {
 		after := tm.claims(g)["crew-builder-0"]
 		g.Expect(after.Labels).To(Equal(map[string]string{
-			"team":                            "payments",
-			slipwayv1alpha1.LabelAgentSetName: "crew",
-			slipwayv1alpha1.LabelClaimGroup:   "builder",
-			slipwayv1alpha1.LabelClaimIndex:   "0",
+			"team":                          "payments",
+			kslipv1alpha1.LabelAgentSetName: "crew",
+			kslipv1alpha1.LabelClaimGroup:   "builder",
+			kslipv1alpha1.LabelClaimIndex:   "0",
 		}), "a label the template drops is removed from the claim")
 		g.Expect(after.Annotations).NotTo(HaveKey("note"))
-		g.Expect(after.Spec.RebindPolicy).To(Equal(slipwayv1alpha1.RebindOnLoss))
+		g.Expect(after.Spec.RebindPolicy).To(Equal(kslipv1alpha1.RebindOnLoss))
 		g.Expect(after.UID).To(Equal(before.UID), "the claim is changed in place")
 		g.Expect(after.Status.Session).NotTo(BeNil())
 		g.Expect(after.Status.Session.ID).To(Equal(before.Status.Session.ID), "the seat keeps its Session")
@@ -276,13 +276,13 @@ func TestSetReplacesClaimsWhenTheirAgentChanges(t *testing.T) {
 	tm.declare(group("builder", 2, "builder"))
 	before := tm.settled("crew-builder-0", "crew-builder-1")
 
-	tm.change(func(spec *slipwayv1alpha1.AgentSetSpec) { spec.Claims[0].Template.Spec.AgentRef.Name = "senior" })
+	tm.change(func(spec *kslipv1alpha1.AgentSetSpec) { spec.Claims[0].Template.Spec.AgentRef.Name = "senior" })
 
 	tm.g.Eventually(func(g Gomega) {
 		for name, claim := range tm.claims(g) {
 			g.Expect(claim.UID).NotTo(Equal(before[name].UID), "%s is replaced", name)
 			g.Expect(claim.Spec.AgentRef.Name).To(Equal("senior"))
-			g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+			g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 			g.Expect(claim.Status.Session.Revision).To(Equal("rev-9"))
 		}
 	}).Should(Succeed())
@@ -306,7 +306,7 @@ func TestSetCreatesADeletedClaimAgain(t *testing.T) {
 		after, found := tm.claims(g)["crew-builder-0"]
 		g.Expect(found).To(BeTrue())
 		g.Expect(after.UID).NotTo(Equal(before.UID))
-		g.Expect(after.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(after.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(after.Status.Session.ID).NotTo(Equal(before.Status.Session.ID), "the seat starts over with another Session")
 	}).Should(Succeed())
 	tm.g.Expect(kagentAPI.Live()).NotTo(ContainElement(before.Status.Session.ID))
@@ -319,12 +319,12 @@ func TestSetReportsUnboundClaims(t *testing.T) {
 
 	tm.g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(tm.set), tm.set)).To(Succeed())
-		g.Expect(tm.set.Status.Claims).To(Equal([]slipwayv1alpha1.ClaimGroupStatus{
+		g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
 			{Name: "builder", Replicas: 1, Bound: 1},
 			{Name: "reviewer", Replicas: 2, Bound: 0},
 		}))
 	}).Should(Succeed())
-	ready := tm.ready(metav1.ConditionFalse, slipwayv1alpha1.ReasonClaimsPending)
+	ready := tm.ready(metav1.ConditionFalse, kslipv1alpha1.ReasonClaimsPending)
 	tm.g.Expect(ready.Message).To(Equal("1 of 3 claims are bound"))
 
 	tm.addAgent("reviewer", "rev-1")
@@ -334,23 +334,23 @@ func TestSetReportsUnboundClaims(t *testing.T) {
 func TestSetLeavesAClaimItDoesNotOwn(t *testing.T) {
 	tm := newTeam(t)
 	tm.addAgent("builder", "rev-1")
-	foreign := &slipwayv1alpha1.AgentClaim{}
+	foreign := &kslipv1alpha1.AgentClaim{}
 	foreign.Namespace, foreign.Name = tm.namespace, "crew-builder-0"
 	foreign.Spec.AgentRef.Name = "builder"
-	foreign.Spec.RebindPolicy = slipwayv1alpha1.RebindOnLoss
+	foreign.Spec.RebindPolicy = kslipv1alpha1.RebindOnLoss
 	tm.g.Expect(kube.Create(ctx, foreign)).To(Succeed())
 
 	tm.declare(group("builder", 2, "builder"))
 
-	ready := tm.ready(metav1.ConditionFalse, slipwayv1alpha1.ReasonClaimNameTaken)
+	ready := tm.ready(metav1.ConditionFalse, kslipv1alpha1.ReasonClaimNameTaken)
 	tm.g.Expect(ready.Message).To(ContainSubstring("crew-builder-0"))
 	tm.g.Consistently(func(g Gomega) {
-		kept := &slipwayv1alpha1.AgentClaim{}
+		kept := &kslipv1alpha1.AgentClaim{}
 		g.Expect(kube.Get(ctx, types.NamespacedName{Namespace: tm.namespace, Name: "crew-builder-0"}, kept)).To(Succeed())
 		g.Expect(kept.UID).To(Equal(foreign.UID))
 		g.Expect(kept.OwnerReferences).To(BeEmpty())
-		g.Expect(kept.Labels).NotTo(HaveKey(slipwayv1alpha1.LabelAgentSetName))
-		g.Expect(kept.Spec.RebindPolicy).To(Equal(slipwayv1alpha1.RebindOnLoss))
+		g.Expect(kept.Labels).NotTo(HaveKey(kslipv1alpha1.LabelAgentSetName))
+		g.Expect(kept.Spec.RebindPolicy).To(Equal(kslipv1alpha1.RebindOnLoss))
 	}).Should(Succeed())
 	tm.g.Expect(tm.claims(tm.g)).To(HaveKey("crew-builder-1"), "the set's other claims are created")
 }
@@ -363,14 +363,14 @@ func TestSetSkipsApplyOnClaimReservationStatusChurn(t *testing.T) {
 	claim := claims["crew-builder-0"]
 	generationBefore := claim.Generation
 
-	claim.Status.ActiveAssignment = &slipwayv1alpha1.SeatAssignment{
+	claim.Status.ActiveAssignment = &kslipv1alpha1.SeatAssignment{
 		Name: "work-1", UID: "work-1-uid", SessionID: claim.Status.Session.ID,
 	}
 	tm.g.Expect(kube.Status().Update(ctx, &claim)).To(Succeed())
 	rvAfterStatus := claim.ResourceVersion
 
 	tm.g.Consistently(func(g Gomega) {
-		current := &slipwayv1alpha1.AgentClaim{}
+		current := &kslipv1alpha1.AgentClaim{}
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(&claim), current)).To(Succeed())
 		g.Expect(current.Generation).To(Equal(generationBefore))
 		g.Expect(current.ResourceVersion).To(Equal(rvAfterStatus))
@@ -379,29 +379,29 @@ func TestSetSkipsApplyOnClaimReservationStatusChurn(t *testing.T) {
 
 func TestSetValidation(t *testing.T) {
 	tm := newTeam(t)
-	valid := func() *slipwayv1alpha1.AgentSet {
-		set := &slipwayv1alpha1.AgentSet{}
+	valid := func() *kslipv1alpha1.AgentSet {
+		set := &kslipv1alpha1.AgentSet{}
 		set.Namespace, set.Name = tm.namespace, "valid"
-		set.Spec.Claims = []slipwayv1alpha1.ClaimGroup{group("builder", 1, "builder")}
+		set.Spec.Claims = []kslipv1alpha1.ClaimGroup{group("builder", 1, "builder")}
 		return set
 	}
 	tm.g.Expect(kube.Create(ctx, valid(), client.DryRunAll)).To(Succeed())
 
-	for name, mutate := range map[string]func(*slipwayv1alpha1.AgentSet){
-		"no groups": func(set *slipwayv1alpha1.AgentSet) { set.Spec.Claims = nil },
-		"duplicate group names": func(set *slipwayv1alpha1.AgentSet) {
+	for name, mutate := range map[string]func(*kslipv1alpha1.AgentSet){
+		"no groups": func(set *kslipv1alpha1.AgentSet) { set.Spec.Claims = nil },
+		"duplicate group names": func(set *kslipv1alpha1.AgentSet) {
 			set.Spec.Claims = append(set.Spec.Claims, group("builder", 1, "builder"))
 		},
-		"group name that is not a DNS label": func(set *slipwayv1alpha1.AgentSet) { set.Spec.Claims[0].Name = "Builder_1" },
-		"negative replicas":                  func(set *slipwayv1alpha1.AgentSet) { *set.Spec.Claims[0].Replicas = -1 },
-		"too many replicas":                  func(set *slipwayv1alpha1.AgentSet) { *set.Spec.Claims[0].Replicas = 1001 },
-		"empty Agent name": func(set *slipwayv1alpha1.AgentSet) {
+		"group name that is not a DNS label": func(set *kslipv1alpha1.AgentSet) { set.Spec.Claims[0].Name = "Builder_1" },
+		"negative replicas":                  func(set *kslipv1alpha1.AgentSet) { *set.Spec.Claims[0].Replicas = -1 },
+		"too many replicas":                  func(set *kslipv1alpha1.AgentSet) { *set.Spec.Claims[0].Replicas = 1001 },
+		"empty Agent name": func(set *kslipv1alpha1.AgentSet) {
 			set.Spec.Claims[0].Template.Spec.AgentRef.Name = ""
 		},
-		"unknown rebind policy": func(set *slipwayv1alpha1.AgentSet) {
+		"unknown rebind policy": func(set *kslipv1alpha1.AgentSet) {
 			set.Spec.Claims[0].Template.Spec.RebindPolicy = "Never"
 		},
-		"name longer than a label value": func(set *slipwayv1alpha1.AgentSet) { set.Name = strings.Repeat("a", 64) },
+		"name longer than a label value": func(set *kslipv1alpha1.AgentSet) { set.Name = strings.Repeat("a", 64) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)

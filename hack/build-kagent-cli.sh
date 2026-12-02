@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright The Slipway Authors.
+# Copyright The kslip Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,8 +17,8 @@
 # Builds the kagent CLI from the kagent module version in go.mod.
 #
 # The CLI installs the kagent and Agent Substrate charts of the versions it
-# was built for, so building it from the module Slipway compiles against
-# installs the kagent release Slipway is written for.
+# was built for, so building it from the module kslip compiles against
+# installs the kagent release kslip is written for.
 #
 # Usage: build-kagent-cli.sh <output> <kagent chart version>
 

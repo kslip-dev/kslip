@@ -1,0 +1,6 @@
+# kslip chart values for the end-to-end cluster.
+controller:
+  # Read Sessions often, so the tests see kslip react within seconds.
+  sessionResyncPeriod: 5s
+  callback:
+    enabled: true

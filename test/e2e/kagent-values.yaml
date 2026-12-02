@@ -2,7 +2,7 @@
 config:
   server:
     auth:
-      # Slipway identifies itself with its ServiceAccount token.
+      # kslip identifies itself with its ServiceAccount token.
       serviceAccount:
         authority: kubernetes
   push:

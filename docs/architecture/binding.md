@@ -108,7 +108,7 @@ binds a fresh Session.
 
 ## Deletion
 
-A claim carries the `slipway.dev/session` finalizer from its first reconcile.
+A claim carries the `kslip.dev/session` finalizer from its first reconcile.
 When the claim is deleted, the controller deletes its Session with force and
 then removes the finalizer.
 
@@ -125,7 +125,7 @@ kagent reports the outcome of a call as a gRPC status.
 | `ABORTED` | Work in the Session conflicts with the call. Retry after a short wait. |
 | `FAILED_PRECONDITION` | The call can never succeed as made: a spent request, or a runtime beyond recovery. |
 | `ALREADY_EXISTS` | The request ID names another Session. |
-| `PERMISSION_DENIED`, `UNAUTHENTICATED` | kagent rejected Slipway's credentials. Report `KagentAccessDenied` and retry. |
+| `PERMISSION_DENIED`, `UNAUTHENTICATED` | kagent rejected kslip's credentials. Report `KagentAccessDenied` and retry. |
 | Any other status | Retry the same call. Its effect may already have happened, which the request numbering makes safe. |
 
 A failed pass is retried with exponential backoff, from one second up to one

@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -38,11 +38,11 @@ const (
 
 var (
 	gitSlotAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "slipway_git_slot_attempts_total",
+		Name: "kslip_git_slot_attempts_total",
 		Help: "Attempts to acquire a Git slot, with acquired or busy results.",
 	}, []string{"operation", "result"})
 	gitSlotHoldDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "slipway_git_slot_hold_duration_seconds",
+		Name:    "kslip_git_slot_hold_duration_seconds",
 		Help:    "Time each operation holds a Git slot.",
 		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120},
 	}, []string{"operation"})

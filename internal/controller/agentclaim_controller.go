@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package controller holds the Slipway reconcilers.
+// Package controller holds the kslip reconcilers.
 package controller
 
 import (
@@ -43,8 +43,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/kagent"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/kagent"
 )
 
 const (
@@ -83,22 +83,22 @@ type AgentClaimReconciler struct {
 	IdleRetryInterval time.Duration
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentclaims,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentclaims/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentclaims/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentclaims,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentclaims/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentclaims/finalizers,verbs=update
 // +kubebuilder:rbac:groups=api.kagent.dev,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile moves one AgentClaim toward a Session that accepts work.
 func (r *AgentClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	claim := &slipwayv1alpha1.AgentClaim{}
+	claim := &kslipv1alpha1.AgentClaim{}
 	if err := r.Get(ctx, req.NamespacedName, claim); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !claim.DeletionTimestamp.IsZero() {
 		return r.release(ctx, claim)
 	}
-	if controllerutil.AddFinalizer(claim, slipwayv1alpha1.AgentClaimFinalizer) {
+	if controllerutil.AddFinalizer(claim, kslipv1alpha1.AgentClaimFinalizer) {
 		if err := r.Update(ctx, claim); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -107,9 +107,9 @@ func (r *AgentClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	stored := claim.Status.DeepCopy()
 	result, err := r.bind(ctx, claim, stored)
 	claim.Status.ObservedGeneration = claim.Generation
-	claim.Status.Phase = slipwayv1alpha1.AgentClaimPending
-	if meta.IsStatusConditionTrue(claim.Status.Conditions, slipwayv1alpha1.AgentClaimConditionBound) {
-		claim.Status.Phase = slipwayv1alpha1.AgentClaimBound
+	claim.Status.Phase = kslipv1alpha1.AgentClaimPending
+	if meta.IsStatusConditionTrue(claim.Status.Conditions, kslipv1alpha1.AgentClaimConditionBound) {
+		claim.Status.Phase = kslipv1alpha1.AgentClaimBound
 	}
 	if updateErr := r.store(ctx, claim, stored); updateErr != nil {
 		return ctrl.Result{}, errors.Join(err, updateErr)
@@ -120,7 +120,7 @@ func (r *AgentClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // store writes the claim's status when it differs from the stored copy, and
 // brings the stored copy up to date.
 func (r *AgentClaimReconciler) store(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus,
 ) error {
 	if equality.Semantic.DeepEqual(&claim.Status, stored) {
 		return nil
@@ -135,7 +135,7 @@ func (r *AgentClaimReconciler) store(
 // bind brings the claim to a Session that accepts work, replacing a Session
 // that is lost or outdated.
 func (r *AgentClaimReconciler) bind(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus,
 ) (ctrl.Result, error) {
 	agent := &kagentv1alpha3.Agent{}
 	err := r.Get(ctx, types.NamespacedName{Namespace: claim.Namespace, Name: claim.Spec.AgentRef.Name}, agent)
@@ -159,7 +159,7 @@ func (r *AgentClaimReconciler) bind(
 // settled once the claim needs nothing more in this pass. Otherwise the
 // Session of the claim's latest request is to be requested from kagent.
 func (r *AgentClaimReconciler) observe(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, agent *kagentv1alpha3.Agent,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus, agent *kagentv1alpha3.Agent,
 ) (ctrl.Result, bool, error) {
 	id := claim.Status.Session.ID
 	session, err := r.Sessions.Get(ctx, id)
@@ -192,16 +192,16 @@ func (r *AgentClaimReconciler) observe(
 // ready records a Session that accepts work, and replaces it when the Agent
 // it came from is gone or has moved to another revision.
 func (r *AgentClaimReconciler) ready(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus,
 	agent *kagentv1alpha3.Agent, session *kagent.Session,
 ) (ctrl.Result, bool, error) {
 	bound := claim.Status.Session
 	claim.Status.Replacing = false
 	if agent == nil {
 		message := fmt.Sprintf("Agent %q does not exist", claim.Spec.AgentRef.Name)
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonAgentNotFound, message)
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown,
-			slipwayv1alpha1.ReasonAgentNotFound, message)
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonAgentNotFound, message)
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown,
+			kslipv1alpha1.ReasonAgentNotFound, message)
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, true, nil
 	}
 	if bound.AgentUID != string(agent.UID) {
@@ -215,7 +215,7 @@ func (r *AgentClaimReconciler) ready(
 	}
 
 	bound.Revision = session.Revision
-	r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionTrue, slipwayv1alpha1.ReasonSessionReady,
+	r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionTrue, kslipv1alpha1.ReasonSessionReady,
 		fmt.Sprintf("Session %s accepts work", session.ID))
 
 	if claim.Status.PendingReset() {
@@ -228,23 +228,23 @@ func (r *AgentClaimReconciler) ready(
 	latest := agent.Status.LatestSuccessfulRevision
 	switch {
 	case latest == session.Revision:
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue,
-			slipwayv1alpha1.ReasonRevisionCurrent, "The Session pins the Agent's latest successful revision")
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionTrue,
+			kslipv1alpha1.ReasonRevisionCurrent, "The Session pins the Agent's latest successful revision")
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, true, nil
 	case latest == "":
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown,
-			slipwayv1alpha1.ReasonAgentNotReady, "The Agent reports no successful revision")
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown,
+			kslipv1alpha1.ReasonAgentNotReady, "The Agent reports no successful revision")
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, true, nil
-	case claim.Spec.RebindPolicy == slipwayv1alpha1.RebindOnLoss:
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
-			slipwayv1alpha1.ReasonRevisionPinned,
+	case claim.Spec.RebindPolicy == kslipv1alpha1.RebindOnLoss:
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
+			kslipv1alpha1.ReasonRevisionPinned,
 			fmt.Sprintf("The Session pins revision %s and the rebind policy keeps it there; the Agent's latest is %s", session.Revision, latest))
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, true, nil
 	}
 
 	if claim.Status.ActiveAssignment != nil {
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
-			slipwayv1alpha1.ReasonRebindWaitingForIdle, "The Session is reserved by an assignment")
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
+			kslipv1alpha1.ReasonRebindWaitingForIdle, "The Session is reserved by an assignment")
 		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
 	}
 	// Announce the replacement with the same resource version used to check
@@ -261,8 +261,8 @@ func (r *AgentClaimReconciler) ready(
 	switch {
 	case errors.Is(err, kagent.ErrBusy):
 		claim.Status.Replacing = false
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
-			slipwayv1alpha1.ReasonRebindWaitingForIdle,
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionFalse,
+			kslipv1alpha1.ReasonRebindWaitingForIdle,
 			fmt.Sprintf("The Session pins revision %s and is replaced once its active turn ends; the Agent's latest is %s",
 				session.Revision, latest))
 		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
@@ -277,7 +277,7 @@ func (r *AgentClaimReconciler) ready(
 // resetSession replaces a ready Session that an Assignment marked for reset
 // under the claim's resetPolicy once no turn is active.
 func (r *AgentClaimReconciler) resetSession(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, session *kagent.Session,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus, session *kagent.Session,
 ) (ctrl.Result, bool, error) {
 	if claim.Status.ActiveAssignment != nil {
 		return ctrl.Result{RequeueAfter: r.IdleRetryInterval}, true, nil
@@ -301,11 +301,11 @@ func (r *AgentClaimReconciler) resetSession(
 // recover restores a crashed Session to its last snapshot, and replaces it
 // when it is beyond recovery.
 func (r *AgentClaimReconciler) recover(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus,
 	agent *kagentv1alpha3.Agent, session *kagent.Session,
 ) (ctrl.Result, bool, error) {
 	recovering := func() {
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonSessionRecovering,
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonSessionRecovering,
 			fmt.Sprintf("Session %s crashed and is being restored to its last snapshot", session.ID))
 	}
 	reverted, err := r.Sessions.Revert(ctx, session.ID)
@@ -337,16 +337,16 @@ func (r *AgentClaimReconciler) recover(
 // before anything is requested, so a request is never repeated under a number
 // that an earlier Session used.
 func (r *AgentClaimReconciler) replace(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, eventType, message string,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus, eventType, message string,
 ) (ctrl.Result, bool, error) {
 	claim.Status.Session = nil
 	claim.Status.Replacing = false
 	claim.Status.ResetSessionID = ""
 	claim.Status.Bindings++
-	r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonSessionLost, message)
-	r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, slipwayv1alpha1.ReasonUnbound,
+	r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonSessionLost, message)
+	r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, kslipv1alpha1.ReasonUnbound,
 		"The claim has no Session")
-	claim.Status.Phase = slipwayv1alpha1.AgentClaimPending
+	claim.Status.Phase = kslipv1alpha1.AgentClaimPending
 	if err := r.store(ctx, claim, stored); err != nil {
 		return ctrl.Result{}, true, err
 	}
@@ -358,26 +358,26 @@ func (r *AgentClaimReconciler) replace(
 // records it. Repeating a request returns the same Session, so a pass that is
 // interrupted after kagent acts leaves nothing behind.
 func (r *AgentClaimReconciler) request(
-	ctx context.Context, claim *slipwayv1alpha1.AgentClaim, stored *slipwayv1alpha1.AgentClaimStatus, agent *kagentv1alpha3.Agent,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus, agent *kagentv1alpha3.Agent,
 ) (ctrl.Result, error) {
 	unbound := func(reason, message string) {
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, reason, message)
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, slipwayv1alpha1.ReasonUnbound,
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, reason, message)
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, kslipv1alpha1.ReasonUnbound,
 			"The claim has no Session")
 	}
 	if agent == nil {
-		unbound(slipwayv1alpha1.ReasonAgentNotFound, fmt.Sprintf("Agent %q does not exist", claim.Spec.AgentRef.Name))
+		unbound(kslipv1alpha1.ReasonAgentNotFound, fmt.Sprintf("Agent %q does not exist", claim.Spec.AgentRef.Name))
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, nil
 	}
 	if agent.Status.LatestSuccessfulRevision == "" {
-		unbound(slipwayv1alpha1.ReasonAgentNotReady, fmt.Sprintf("Agent %q has no successful revision to run", agent.Name))
+		unbound(kslipv1alpha1.ReasonAgentNotReady, fmt.Sprintf("Agent %q has no successful revision to run", agent.Name))
 		return ctrl.Result{RequeueAfter: r.ResyncPeriod}, nil
 	}
 
 	if claim.Status.Bindings == 0 {
 		claim.Status.Bindings = 1
-		unbound(slipwayv1alpha1.ReasonSessionCreating, "Requesting a Session")
-		claim.Status.Phase = slipwayv1alpha1.AgentClaimPending
+		unbound(kslipv1alpha1.ReasonSessionCreating, "Requesting a Session")
+		claim.Status.Phase = kslipv1alpha1.AgentClaimPending
 		if err := r.store(ctx, claim, stored); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -391,25 +391,25 @@ func (r *AgentClaimReconciler) request(
 		// number starts clean. Return the error so repeated failures back off.
 		claim.Status.Session = nil
 		claim.Status.Bindings++
-		unbound(slipwayv1alpha1.ReasonSessionLost, fmt.Sprintf("Request %d cannot produce a Session: %v", claim.Status.Bindings-1, err))
-		claim.Status.Phase = slipwayv1alpha1.AgentClaimPending
+		unbound(kslipv1alpha1.ReasonSessionLost, fmt.Sprintf("Request %d cannot produce a Session: %v", claim.Status.Bindings-1, err))
+		claim.Status.Phase = kslipv1alpha1.AgentClaimPending
 		if storeErr := r.store(ctx, claim, stored); storeErr != nil {
 			return ctrl.Result{}, storeErr
 		}
 		return ctrl.Result{}, err
 	case errors.Is(err, kagent.ErrBusy):
-		unbound(slipwayv1alpha1.ReasonSessionCreating, "kagent is creating the Session")
+		unbound(kslipv1alpha1.ReasonSessionCreating, "kagent is creating the Session")
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, nil
 	case err != nil:
 		return ctrl.Result{}, r.failed(claim, err)
 	}
 
-	wasBound := meta.IsStatusConditionTrue(stored.Conditions, slipwayv1alpha1.AgentClaimConditionBound)
-	claim.Status.Session = &slipwayv1alpha1.BoundSession{ID: session.ID, Revision: session.Revision, AgentUID: string(agent.UID)}
+	wasBound := meta.IsStatusConditionTrue(stored.Conditions, kslipv1alpha1.AgentClaimConditionBound)
+	claim.Status.Session = &kslipv1alpha1.BoundSession{ID: session.ID, Revision: session.Revision, AgentUID: string(agent.UID)}
 	if session.State != kagent.SessionReady {
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, slipwayv1alpha1.ReasonSessionCreating,
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, kslipv1alpha1.ReasonSessionCreating,
 			fmt.Sprintf("kagent is creating Session %s", session.ID))
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, slipwayv1alpha1.ReasonUnbound,
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionRevisionCurrent, metav1.ConditionUnknown, kslipv1alpha1.ReasonUnbound,
 			"The claim has no Session that accepts work")
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, nil
 	}
@@ -422,8 +422,8 @@ func (r *AgentClaimReconciler) request(
 }
 
 // release deletes the claim's Session and lets the claim go.
-func (r *AgentClaimReconciler) release(ctx context.Context, claim *slipwayv1alpha1.AgentClaim) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(claim, slipwayv1alpha1.AgentClaimFinalizer) {
+func (r *AgentClaimReconciler) release(ctx context.Context, claim *kslipv1alpha1.AgentClaim) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(claim, kslipv1alpha1.AgentClaimFinalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -458,7 +458,7 @@ func (r *AgentClaimReconciler) release(ctx context.Context, claim *slipwayv1alph
 		}
 	}
 
-	controllerutil.RemoveFinalizer(claim, slipwayv1alpha1.AgentClaimFinalizer)
+	controllerutil.RemoveFinalizer(claim, kslipv1alpha1.AgentClaimFinalizer)
 	return ctrl.Result{}, r.Update(ctx, claim)
 }
 
@@ -473,13 +473,13 @@ func (r *AgentClaimReconciler) discard(ctx context.Context, id string) error {
 // failed records a kagent failure on the claim and returns the error, so the
 // pass is retried with backoff. A claim that holds a Session keeps its
 // conditions through a failure that says nothing about the Session.
-func (r *AgentClaimReconciler) failed(claim *slipwayv1alpha1.AgentClaim, err error) error {
-	reason := slipwayv1alpha1.ReasonKagentUnavailable
+func (r *AgentClaimReconciler) failed(claim *kslipv1alpha1.AgentClaim, err error) error {
+	reason := kslipv1alpha1.ReasonKagentUnavailable
 	if errors.Is(err, kagent.ErrDenied) {
-		reason = slipwayv1alpha1.ReasonKagentAccessDenied
+		reason = kslipv1alpha1.ReasonKagentAccessDenied
 	}
-	if claim.Status.Session == nil || reason == slipwayv1alpha1.ReasonKagentAccessDenied {
-		r.condition(claim, slipwayv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, reason, err.Error())
+	if claim.Status.Session == nil || reason == kslipv1alpha1.ReasonKagentAccessDenied {
+		r.condition(claim, kslipv1alpha1.AgentClaimConditionBound, metav1.ConditionFalse, reason, err.Error())
 	}
 	r.Recorder.Eventf(claim, nil, corev1.EventTypeWarning, reason, "CallKagent", "%v", err)
 	return err
@@ -487,7 +487,7 @@ func (r *AgentClaimReconciler) failed(claim *slipwayv1alpha1.AgentClaim, err err
 
 // condition sets one condition on the claim.
 func (r *AgentClaimReconciler) condition(
-	claim *slipwayv1alpha1.AgentClaim, conditionType string, status metav1.ConditionStatus, reason, message string,
+	claim *kslipv1alpha1.AgentClaim, conditionType string, status metav1.ConditionStatus, reason, message string,
 ) {
 	meta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{
 		Type:               conditionType,
@@ -499,12 +499,12 @@ func (r *AgentClaimReconciler) condition(
 }
 
 // requestID identifies the claim's latest Session request to kagent.
-func requestID(claim *slipwayv1alpha1.AgentClaim) string {
+func requestID(claim *kslipv1alpha1.AgentClaim) string {
 	return fmt.Sprintf("%s-%d", claim.UID, claim.Status.Bindings)
 }
 
 // sessionName is the display name of the claim's Sessions in kagent.
-func sessionName(claim *slipwayv1alpha1.AgentClaim) string {
+func sessionName(claim *kslipv1alpha1.AgentClaim) string {
 	name := claim.Namespace + "/" + claim.Name
 	if len(name) > sessionNameLimit {
 		name = name[:sessionNameLimit]
@@ -520,9 +520,9 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.IdleRetryInterval == 0 {
 		r.IdleRetryInterval = defaultIdleRetryInterval
 	}
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &slipwayv1alpha1.AgentClaim{}, agentRefIndex,
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &kslipv1alpha1.AgentClaim{}, agentRefIndex,
 		func(object client.Object) []string {
-			return []string{object.(*slipwayv1alpha1.AgentClaim).Spec.AgentRef.Name}
+			return []string{object.(*kslipv1alpha1.AgentClaim).Spec.AgentRef.Name}
 		})
 	if err != nil {
 		return fmt.Errorf("index AgentClaims by Agent: %w", err)
@@ -540,7 +540,7 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("agentclaim").
-		For(&slipwayv1alpha1.AgentClaim{}, builder.WithPredicates(specOrLifecycle)).
+		For(&kslipv1alpha1.AgentClaim{}, builder.WithPredicates(specOrLifecycle)).
 		Watches(&kagentv1alpha3.Agent{}, handler.EnqueueRequestsFromMapFunc(r.claimsOf)).
 		WithOptions(controller.Options{
 			// A kagent outage is retried at most a minute apart.
@@ -552,15 +552,15 @@ func (r *AgentClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // assignmentReleased lets a revision change or post-assignment reset proceed
 // once an active assignment ends.
 func assignmentReleased(update event.UpdateEvent) bool {
-	before := update.ObjectOld.(*slipwayv1alpha1.AgentClaim)
-	after := update.ObjectNew.(*slipwayv1alpha1.AgentClaim)
+	before := update.ObjectOld.(*kslipv1alpha1.AgentClaim)
+	after := update.ObjectNew.(*kslipv1alpha1.AgentClaim)
 	return (before.Status.ActiveAssignment != nil && after.Status.ActiveAssignment == nil) ||
 		(before.Status.ResetSessionID != after.Status.ResetSessionID && after.Status.ResetSessionID != "")
 }
 
 // claimsOf lists the claims that reference an Agent.
 func (r *AgentClaimReconciler) claimsOf(ctx context.Context, agent client.Object) []reconcile.Request {
-	claims := &slipwayv1alpha1.AgentClaimList{}
+	claims := &kslipv1alpha1.AgentClaimList{}
 	err := r.List(ctx, claims, client.InNamespace(agent.GetNamespace()), client.MatchingFields{agentRefIndex: agent.GetName()})
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "Failed to list the AgentClaims of an Agent", "agent", client.ObjectKeyFromObject(agent))

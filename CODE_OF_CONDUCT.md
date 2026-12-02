@@ -1,6 +1,6 @@
 # Code of conduct
 
-Slipway follows the
+kslip follows the
 [CNCF Code of Conduct](https://github.com/cncf/foundation/blob/main/code-of-conduct.md).
 It applies in every project space: issues, pull requests, discussions, and any
 other place where project work happens.

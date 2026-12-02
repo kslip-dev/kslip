@@ -1,5 +1,5 @@
 # Image the build targets produce and the chart installs.
-IMAGE_REPOSITORY ?= slipway
+IMAGE_REPOSITORY ?= kslip
 IMAGE_TAG ?= dev
 IMG ?= $(IMAGE_REPOSITORY):$(IMAGE_TAG)
 
@@ -10,8 +10,8 @@ PLATFORMS ?= linux/amd64,linux/arm64
 CONTAINER_TOOL ?= docker
 
 # Helm release name and namespace used by install and uninstall.
-RELEASE ?= slipway
-NAMESPACE ?= slipway-system
+RELEASE ?= kslip
+NAMESPACE ?= kslip-system
 
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
@@ -33,11 +33,11 @@ generate: controller-gen ## Generate DeepCopy implementations for the API types.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate the CRDs and the controller's RBAC rules, and copy them into the chart.
-	"$(CONTROLLER_GEN)" crd rbac:roleName=slipway-controller paths="./api/...;./internal/..." \
+	"$(CONTROLLER_GEN)" crd rbac:roleName=kslip-controller paths="./api/...;./internal/..." \
 		output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
-	mkdir -p charts/slipway/crds charts/slipway/files
-	cp config/crd/bases/*.yaml charts/slipway/crds/
-	cp config/rbac/role.yaml charts/slipway/files/controller-role.yaml
+	mkdir -p charts/kslip/crds charts/kslip/files
+	cp config/crd/bases/*.yaml charts/kslip/crds/
+	cp config/rbac/role.yaml charts/kslip/files/controller-role.yaml
 
 .PHONY: kagent-crds
 kagent-crds: controller-gen ## Generate the kagent CRDs the integration tests install, from the kagent version in go.mod.
@@ -82,7 +82,7 @@ verify-docs: ## Check documentation against the documentation standards.
 
 .PHONY: verify-chart
 verify-chart: helm ## Lint the Helm chart.
-	"$(HELM)" lint --strict charts/slipway
+	"$(HELM)" lint --strict charts/kslip
 
 .PHONY: verify
 verify: lint verify-mod verify-generated verify-docs verify-chart test ## Run every check a change must pass.
@@ -91,7 +91,7 @@ verify: lint verify-mod verify-generated verify-docs verify-chart test ## Run ev
 
 .PHONY: build
 build: ## Build the controller binary into bin/.
-	go build -o bin/slipway-controller ./cmd/controller
+	go build -o bin/kslip-controller ./cmd/controller
 
 # Arguments `make run` passes to the controller manager.
 ARGS ?=
@@ -105,7 +105,7 @@ docker-build: ## Build the image for the local platform.
 	$(CONTAINER_TOOL) build -t $(IMG) .
 
 .PHONY: test-image
-test-image: docker-build ## Check the Slipway and Git binaries in the image.
+test-image: docker-build ## Check the kslip and Git binaries in the image.
 	$(CONTAINER_TOOL) run --rm $(IMG) --metrics-bind-address=0 --help
 	$(CONTAINER_TOOL) run --rm --entrypoint git $(IMG) --version
 
@@ -120,14 +120,14 @@ docker-buildx: ## Build the image for every platform in PLATFORMS and push it.
 .PHONY: build-installer
 build-installer: helm ## Render the chart into dist/install.yaml.
 	mkdir -p dist
-	"$(HELM)" template $(RELEASE) charts/slipway --namespace $(NAMESPACE) --include-crds \
+	"$(HELM)" template $(RELEASE) charts/kslip --namespace $(NAMESPACE) --include-crds \
 		--set image.repository=$(IMAGE_REPOSITORY) --set image.tag=$(IMAGE_TAG) > dist/install.yaml
 
 ##@ Deployment
 
 .PHONY: install
 install: helm ## Install or upgrade the chart in the cluster in the current kubeconfig.
-	"$(HELM)" upgrade --install $(RELEASE) charts/slipway --namespace $(NAMESPACE) --create-namespace \
+	"$(HELM)" upgrade --install $(RELEASE) charts/kslip --namespace $(NAMESPACE) --create-namespace \
 		--set image.repository=$(IMAGE_REPOSITORY) --set image.tag=$(IMAGE_TAG)
 
 .PHONY: uninstall
@@ -138,10 +138,10 @@ uninstall: helm ## Remove the chart from the cluster in the current kubeconfig.
 
 # The kind cluster the end-to-end tests run in, its kubeconfig, and the image
 # built for it.
-KIND_CLUSTER ?= slipway-e2e
+KIND_CLUSTER ?= kslip-e2e
 KIND_NODE_IMAGE ?= kindest/node:v1.35.0
 E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
-E2E_IMG ?= slipway:e2e
+E2E_IMG ?= kslip:e2e
 
 .PHONY: e2e-up
 e2e-up: kind helm kagent-cli ## Create the end-to-end cluster and install its components.

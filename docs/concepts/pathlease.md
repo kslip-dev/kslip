@@ -5,12 +5,12 @@ work changes and the paths it depends on.
 
 Several agents working in one repository collide when their changes touch the
 same files, or when one changes what another relies on. A PathLease says up
-front what a piece of work touches. Slipway compares the leases of a
+front what a piece of work touches. kslip compares the leases of a
 repository, lets work on separate paths proceed freely, and orders or holds
 back work whose paths conflict.
 
 ```yaml
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: PathLease
 metadata:
   name: cart-totals
@@ -173,5 +173,5 @@ another lease.
 | `Waiting` | Normal | The lease starts waiting for earlier leases. |
 | `Expired` | Warning | The lease expires. |
 
-The [lease architecture](../architecture/leases.md) explains how Slipway
+The [lease architecture](../architecture/leases.md) explains how kslip
 decides.

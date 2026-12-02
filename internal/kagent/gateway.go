@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -187,7 +187,7 @@ func (g *Gateway) Cancel(ctx context.Context, sessionID, taskID string) (*Task, 
 	return fromA2A(task)
 }
 
-// fromA2A reduces an A2A task to what Slipway acts on.
+// fromA2A reduces an A2A task to what kslip acts on.
 func fromA2A(task *a2a.Task) (*Task, error) {
 	data, err := structuredResult(task)
 	if err != nil {

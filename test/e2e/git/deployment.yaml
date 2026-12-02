@@ -1,21 +1,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: slipway-e2e-git
+  name: kslip-e2e-git
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: slipway-e2e-git
+      app: kslip-e2e-git
   template:
     metadata:
       labels:
-        app: slipway-e2e-git
+        app: kslip-e2e-git
     spec:
       automountServiceAccountToken: false
       containers:
         - name: git
-          image: slipway-e2e-git:dev
+          image: kslip-e2e-git:dev
           imagePullPolicy: Never
           ports:
             - name: http
@@ -27,10 +27,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: slipway-e2e-git
+  name: kslip-e2e-git
 spec:
   selector:
-    app: slipway-e2e-git
+    app: kslip-e2e-git
   ports:
     - name: http
       port: 8080

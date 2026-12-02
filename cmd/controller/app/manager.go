@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package app assembles the Slipway controller manager.
+// Package app assembles the kslip controller manager.
 package app
 
 import (
@@ -38,20 +38,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/backlog"
-	"github.com/tflynn3/slipway/internal/change"
-	"github.com/tflynn3/slipway/internal/controller"
-	"github.com/tflynn3/slipway/internal/dispatch"
-	"github.com/tflynn3/slipway/internal/gitlimit"
-	"github.com/tflynn3/slipway/internal/kagent"
-	"github.com/tflynn3/slipway/internal/schedule"
-	"github.com/tflynn3/slipway/internal/seat"
-	"github.com/tflynn3/slipway/internal/workflow"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/backlog"
+	"github.com/kslip-dev/kslip/internal/change"
+	"github.com/kslip-dev/kslip/internal/controller"
+	"github.com/kslip-dev/kslip/internal/dispatch"
+	"github.com/kslip-dev/kslip/internal/gitlimit"
+	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/schedule"
+	"github.com/kslip-dev/kslip/internal/seat"
+	"github.com/kslip-dev/kslip/internal/workflow"
 )
 
 // LeaderElectionID names the Lease replicas compete for.
-const LeaderElectionID = "controller.slipway.dev"
+const LeaderElectionID = "controller.kslip.dev"
 
 const (
 	defaultClientQPS   = 50
@@ -62,13 +62,13 @@ const (
 func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(slipwayv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(kslipv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(kagentv1alpha3.AddToScheme(scheme))
 	return scheme
 }
 
 // NewManager builds a controller manager for the cluster cfg points at, with
-// every Slipway reconciler registered. The caller starts it.
+// every kslip reconciler registered. The caller starts it.
 func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error) {
 	if opts.SessionResyncPeriod <= 0 {
 		return nil, errors.New("session resync period must be positive")
@@ -144,7 +144,7 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	claims := &controller.AgentClaimReconciler{
 		Client:       mgr.GetClient(),
 		Sessions:     sessions,
-		Recorder:     mgr.GetEventRecorder("slipway-controller"),
+		Recorder:     mgr.GetEventRecorder("kslip-controller"),
 		ResyncPeriod: opts.SessionResyncPeriod,
 	}
 	if err := claims.SetupWithManager(mgr); err != nil {
@@ -152,14 +152,14 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	}
 	sets := &controller.AgentSetReconciler{
 		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorder("slipway-controller"),
+		Recorder: mgr.GetEventRecorder("kslip-controller"),
 	}
 	if err := sets.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("register AgentSet reconciler: %w", err)
 	}
 	leases := &controller.PathLeaseReconciler{
 		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorder("slipway-controller"),
+		Recorder: mgr.GetEventRecorder("kslip-controller"),
 	}
 	if err := leases.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("register PathLease reconciler: %w", err)
@@ -194,7 +194,7 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	if opts.CallbackURL != "" {
 		notices = seat.NewNoticeQueue()
 	}
-	recorder := mgr.GetEventRecorder("slipway-controller")
+	recorder := mgr.GetEventRecorder("kslip-controller")
 	assignments := &seat.Reconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway, Recorder: recorder,
 		CallbackBaseURL: opts.CallbackURL, Notices: notices,

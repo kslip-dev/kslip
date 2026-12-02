@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: slipway-controller
+  name: kslip-controller
 rules:
 - apiGroups:
   - ""
@@ -43,7 +43,7 @@ rules:
   - create
   - patch
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - agentclaims
   - assignments
@@ -58,7 +58,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - agentclaims/finalizers
   - agentsets/finalizers
@@ -69,7 +69,7 @@ rules:
   verbs:
   - update
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - agentclaims/status
   - agentsets/status
@@ -85,7 +85,7 @@ rules:
   - patch
   - update
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - agentsets
   - verifiers
@@ -94,7 +94,7 @@ rules:
   - list
   - watch
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - changes
   - workflowdispatches
@@ -106,7 +106,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - slipway.dev
+  - kslip.dev
   resources:
   - pathleases
   verbs:

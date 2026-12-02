@@ -57,21 +57,21 @@ running.
 
 ## Dispatch metrics
 
-`slipway_assignment_dispatch_latency_seconds` measures the time from Assignment
+`kslip_assignment_dispatch_latency_seconds` measures the time from Assignment
 creation to recording its first kagent task ID. It includes queueing and
-recovery. `slipway_workflow_step_dispatch_latency_seconds` starts when the
+recovery. `kslip_workflow_step_dispatch_latency_seconds` starts when the
 WorkflowRun controller first sees the step's dependencies satisfied and ends
-at the same recorded task ID. It includes time spent waiting for an idle seat. `slipway_assignment_send_duration_seconds` measures each gateway send,
+at the same recorded task ID. It includes time spent waiting for an idle seat. `kslip_assignment_send_duration_seconds` measures each gateway send,
 with separate series for opening messages and replies and for success and error.
 
 The receiver keeps one pending notification per seat. It counts valid notices
-in `slipway_seat_notifications_total` as enqueued, coalesced with a pending notice,
+in `kslip_seat_notifications_total` as enqueued, coalesced with a pending notice,
 or dropped when the bounded queue has no room. Polling still reads task state
 when a notification is missed.
 
-`slipway_seat_notification_reconciles_total` counts reconciliations that consume
+`kslip_seat_notification_reconciles_total` counts reconciliations that consume
 a pending notice, including ones that do not need a task read.
-`slipway_seat_task_reads_total` counts whether a task read changed Assignment
+`kslip_seat_task_reads_total` counts whether a task read changed Assignment
 status, found unchanged status, confirmed the task was missing, or failed. Its
 `source` label is `notification` when a pending notice was present at the start
 of the reconcile and `watch_or_poll` otherwise. Watch events, poll timers, and

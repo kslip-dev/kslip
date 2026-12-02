@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -34,11 +34,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/controller"
-	"github.com/tflynn3/slipway/internal/kagent"
-	"github.com/tflynn3/slipway/internal/kagent/fake"
-	"github.com/tflynn3/slipway/internal/testenv"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/controller"
+	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/testenv"
 )
 
 const (
@@ -46,7 +46,7 @@ const (
 	kagentToken = "service-account-token"
 	// kagentUser is the identity the reconciler presents to a kagent
 	// installation without authentication.
-	kagentUser = "slipway@example.com"
+	kagentUser = "kslip@example.com"
 )
 
 var (
@@ -85,7 +85,7 @@ func run(m *testing.M) int {
 
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		clientgoscheme.AddToScheme, slipwayv1alpha1.AddToScheme, kagentv1alpha3.AddToScheme,
+		clientgoscheme.AddToScheme, kslipv1alpha1.AddToScheme, kagentv1alpha3.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			return fail("build scheme", err)
@@ -100,7 +100,7 @@ func run(m *testing.M) int {
 	}
 	defer kagentAPI.Stop()
 
-	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf("slipway-kagent-token-%d", os.Getpid()))
+	tokenFile := filepath.Join(os.TempDir(), fmt.Sprintf("kslip-kagent-token-%d", os.Getpid()))
 	if err := os.WriteFile(tokenFile, []byte(kagentToken+"\n"), 0o600); err != nil {
 		return fail("write kagent token", err)
 	}
@@ -122,7 +122,7 @@ func run(m *testing.M) int {
 	reconciler := &controller.AgentClaimReconciler{
 		Client:            mgr.GetClient(),
 		Sessions:          sessions,
-		Recorder:          mgr.GetEventRecorder("slipway-controller"),
+		Recorder:          mgr.GetEventRecorder("kslip-controller"),
 		ResyncPeriod:      100 * time.Millisecond,
 		RetryInterval:     50 * time.Millisecond,
 		IdleRetryInterval: 50 * time.Millisecond,
@@ -130,11 +130,11 @@ func run(m *testing.M) int {
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return fail("register AgentClaim reconciler", err)
 	}
-	sets := &controller.AgentSetReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("slipway-controller")}
+	sets := &controller.AgentSetReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("kslip-controller")}
 	if err := sets.SetupWithManager(mgr); err != nil {
 		return fail("register AgentSet reconciler", err)
 	}
-	leases := &controller.PathLeaseReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("slipway-controller")}
+	leases := &controller.PathLeaseReconciler{Client: mgr.GetClient(), Recorder: mgr.GetEventRecorder("kslip-controller")}
 	if err := leases.SetupWithManager(mgr); err != nil {
 		return fail("register PathLease reconciler", err)
 	}

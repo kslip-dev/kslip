@@ -1,0 +1,260 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: agentclaims.kslip.dev
+spec:
+  group: kslip.dev
+  names:
+    categories:
+    - kslip
+    kind: AgentClaim
+    listKind: AgentClaimList
+    plural: agentclaims
+    singular: agentclaim
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.agentRef.name
+      name: Agent
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.session.id
+      name: Session
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AgentClaim is a durable seat for one kagent Agent. It binds to a kagent
+          Session and stays bound as Sessions are replaced, so work addressed to the
+          claim reaches the same seat for as long as the claim exists.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: AgentClaimSpec describes the seat an AgentClaim holds.
+            properties:
+              agentRef:
+                description: |-
+                  AgentRef names the kagent Agent, in the claim's namespace, that fills
+                  the seat. A claim cannot change it: a seat for another Agent is another
+                  claim.
+                properties:
+                  name:
+                    description: Name of the Agent.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              rebindPolicy:
+                default: Always
+                description: |-
+                  RebindPolicy decides when the claim replaces its Session.
+
+                  Always replaces the Session when it is lost and when the Agent compiles
+                  a revision other than the one the Session pins. A replacement for a
+                  revision change waits until the Session has no active turn.
+
+                  OnLoss replaces the Session only when it is lost, and keeps the claim on
+                  the revision its Session pins.
+                enum:
+                - Always
+                - OnLoss
+                type: string
+              resetPolicy:
+                default: Never
+                description: |-
+                  ResetPolicy decides when the claim replaces its Session after an
+                  Assignment completes.
+
+                  Never keeps the Session across Assignments unless it is lost or rebound.
+
+                  OnFailure replaces the Session after a failed or canceled Assignment.
+
+                  AfterAssignment replaces the Session after every completed Assignment.
+                enum:
+                - Never
+                - OnFailure
+                - AfterAssignment
+                type: string
+            required:
+            - agentRef
+            type: object
+            x-kubernetes-validations:
+            - message: agentRef is immutable
+              rule: self.agentRef == oldSelf.agentRef
+          status:
+            description: AgentClaimStatus reports the binding of an AgentClaim.
+            properties:
+              activeAssignment:
+                description: |-
+                  ActiveAssignment reserves one Session for admitted work through task
+                  completion or cancellation. Queued work does not reserve a Session.
+                properties:
+                  name:
+                    description: Name is the Assignment in the claim's namespace.
+                    type: string
+                  sessionID:
+                    description: SessionID is the binding the seat reserved for this
+                      work.
+                    type: string
+                  uid:
+                    description: UID distinguishes the Assignment from any replacement
+                      with the same name.
+                    type: string
+                required:
+                - name
+                - sessionID
+                - uid
+                type: object
+              bindings:
+                description: |-
+                  Bindings counts the Sessions the claim has requested. The count and the
+                  claim's UID form the request ID of each Session, which makes a repeated
+                  request return the same Session.
+                format: int64
+                minimum: 0
+                type: integer
+              conditions:
+                description: |-
+                  Conditions report the state of the binding. Bound is True while the
+                  claim has a Session that accepts work. RevisionCurrent is True while
+                  that Session pins the Agent's latest successful revision.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation of the claim this
+                  status describes.
+                format: int64
+                type: integer
+              phase:
+                description: |-
+                  Phase is Pending while the claim has no usable Session and Bound while
+                  it has one.
+                enum:
+                - Pending
+                - Bound
+                type: string
+              replacing:
+                description: |-
+                  Replacing is true while the controller is deleting an outdated Session.
+                  The seat waits to admit work until replacement is resolved.
+                type: boolean
+              resetSessionID:
+                description: |-
+                  ResetSessionID identifies a bound Session queued for replacement after an
+                  Assignment completed under the claim's resetPolicy. The seat waits to
+                  admit new work until the Session is replaced.
+                type: string
+              session:
+                description: |-
+                  Session is the Session kagent created for the latest request. It is
+                  unset while that request is unconfirmed.
+                properties:
+                  agentUID:
+                    description: |-
+                      AgentUID is the UID the Agent had when the Session was requested. A
+                      Session whose Agent has since been deleted and created again is
+                      replaced.
+                    type: string
+                  id:
+                    description: |-
+                      ID of the Session. It is also the A2A context ID of the seat's
+                      conversation.
+                    minLength: 1
+                    type: string
+                  revision:
+                    description: Revision is the Agent revision the Session pins.
+                    type: string
+                required:
+                - id
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

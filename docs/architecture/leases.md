@@ -9,7 +9,7 @@ repository. This document describes how, and why leases work the way they do.
 Several agents changing one repository is the problem databases call
 concurrency control, and a lease borrows its answer from there.
 
-| Database idea | In Slipway |
+| Database idea | In kslip |
 |---|---|
 | A transaction's write set and read set | A lease's `writes` and `reads`. |
 | Declaring the sets before running, so that order can be fixed up front | A lease is created before the work starts, from a prediction of what the work touches. |

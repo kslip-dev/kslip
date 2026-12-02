@@ -9,7 +9,7 @@ itself. Each claim binds to a kagent Session of its own, so a group of two
 builders is two separate conversations with the same Agent.
 
 ```yaml
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: AgentSet
 metadata:
   name: checkout
@@ -31,13 +31,13 @@ spec:
 
 ```console
 $ kubectl get agentsets,agentclaims --namespace team-a
-NAME                              CLAIMS   BOUND   READY   AGE
-agentset.slipway.dev/checkout     3        3       True    2m
+NAME                            CLAIMS   BOUND   READY   AGE
+agentset.kslip.dev/checkout     3        3       True    2m
 
-NAME                                         AGENT     PHASE   SESSION                                AGE
-agentclaim.slipway.dev/checkout-builder-0    builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
-agentclaim.slipway.dev/checkout-builder-1    builder   Bound   0193e3c2-7a41-7e0b-8c55-91d3f0b2a6c4   2m
-agentclaim.slipway.dev/checkout-planner-0    planner   Bound   0193e3c2-5d10-7f9e-a3b7-2e6c4d8f1a09   2m
+NAME                                       AGENT     PHASE   SESSION                                AGE
+agentclaim.kslip.dev/checkout-builder-0    builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
+agentclaim.kslip.dev/checkout-builder-1    builder   Bound   0193e3c2-7a41-7e0b-8c55-91d3f0b2a6c4   2m
+agentclaim.kslip.dev/checkout-planner-0    planner   Bound   0193e3c2-5d10-7f9e-a3b7-2e6c4d8f1a09   2m
 ```
 
 ## Spec
@@ -64,19 +64,19 @@ The set labels each claim:
 
 | Label | Value |
 |---|---|
-| `slipway.dev/agentset-name` | The name of the set. |
-| `slipway.dev/claim-group` | The name of the group. |
-| `slipway.dev/claim-index` | The claim's index in its group. |
+| `kslip.dev/agentset-name` | The name of the set. |
+| `kslip.dev/claim-group` | The name of the group. |
+| `kslip.dev/claim-index` | The claim's index in its group. |
 
 These labels take precedence over labels of the same name in the template. To
 list the builders of a set:
 
 ```sh
-kubectl get agentclaims --selector slipway.dev/agentset-name=checkout,slipway.dev/claim-group=builder
+kubectl get agentclaims --selector kslip.dev/agentset-name=checkout,kslip.dev/claim-group=builder
 ```
 
 Each claim carries an owner reference to its set, so Kubernetes deletes the
-claims when the set is deleted, and Slipway deletes their Sessions.
+claims when the set is deleted, and kslip deletes their Sessions.
 
 ## Status
 

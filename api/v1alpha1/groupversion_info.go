@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 contains the slipway.dev/v1alpha1 API.
+// Package v1alpha1 contains the kslip.dev/v1alpha1 API.
 // +kubebuilder:object:generate=true
-// +groupName=slipway.dev
+// +groupName=kslip.dev
 package v1alpha1
 
 import (
@@ -27,7 +27,7 @@ import (
 
 var (
 	// GroupVersion is the group and version of the types in this package.
-	GroupVersion = schema.GroupVersion{Group: "slipway.dev", Version: "v1alpha1"}
+	GroupVersion = schema.GroupVersion{Group: "kslip.dev", Version: "v1alpha1"}
 
 	// SchemeBuilder registers the types in this package with a scheme.
 	SchemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)

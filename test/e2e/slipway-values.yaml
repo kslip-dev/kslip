@@ -1,6 +1,0 @@
-# Slipway chart values for the end-to-end cluster.
-controller:
-  # Read Sessions often, so the tests see Slipway react within seconds.
-  sessionResyncPeriod: 5s
-  callback:
-    enabled: true

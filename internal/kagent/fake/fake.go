@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package fake serves kagent's Session API and A2A gateway from memory, with
-// the rules Slipway depends on, so tests exercise the real clients over gRPC.
+// the rules kslip depends on, so tests exercise the real clients over gRPC.
 package fake
 
 import (

@@ -1,4 +1,4 @@
-# Slipway documentation
+# kslip documentation
 
 ## Guides
 
@@ -6,7 +6,7 @@
 |---|---|
 | [Install](install.md) | Preparing kagent, building the image, installing the chart, reading metrics, uninstalling. |
 | [Development](development.md) | Repository layout, changing the API, testing, and the checks a change must pass. |
-| [Chart values](../charts/slipway/README.md) | Every setting the Helm chart accepts. |
+| [Chart values](../charts/kslip/README.md) | Every setting the Helm chart accepts. |
 
 ## Concepts
 

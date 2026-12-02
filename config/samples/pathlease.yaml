@@ -1,7 +1,7 @@
 # A claim on the paths one piece of work touches in a repository. Work on
 # other paths proceeds freely. Work that conflicts with these paths merges
 # after this lease's work, or before it when its own lease is earlier.
-apiVersion: slipway.dev/v1alpha1
+apiVersion: kslip.dev/v1alpha1
 kind: PathLease
 metadata:
   name: cart-totals

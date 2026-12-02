@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright The Slipway Authors.
+# Copyright The kslip Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -24,7 +24,7 @@ set -o pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null
 
-generated=(api config/crd config/rbac charts/slipway/crds charts/slipway/files)
+generated=(api config/crd config/rbac charts/kslip/crds charts/kslip/files)
 
 # fingerprint prints a checksum of every generated file.
 fingerprint() {
@@ -43,9 +43,9 @@ if [[ "${before}" != "${after}" ]]; then
   diff <(echo "${before}") <(echo "${after}") | grep '^[<>]' | awk '{print "  " $3}' | LC_ALL=C sort -u
   failed=1
 fi
-if ! diff -r config/crd/bases charts/slipway/crds >/dev/null; then
-  echo "charts/slipway/crds differs from config/crd/bases:"
-  diff -rq config/crd/bases charts/slipway/crds | sed 's/^/  /'
+if ! diff -r config/crd/bases charts/kslip/crds >/dev/null; then
+  echo "charts/kslip/crds differs from config/crd/bases:"
+  diff -rq config/crd/bases charts/kslip/crds | sed 's/^/  /'
   failed=1
 fi
 

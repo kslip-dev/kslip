@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -40,14 +40,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
 	// agentSetFieldOwner is the field manager under which an AgentSet applies
 	// its claims. The API server tracks the fields it sets, so a label the
 	// template drops is removed from the claims as well.
-	agentSetFieldOwner = client.FieldOwner("slipway-agentset")
+	agentSetFieldOwner = client.FieldOwner("kslip-agentset")
 
 	// nameTakenRetryInterval paces a set that waits for a claim it does not
 	// own to give up a name.
@@ -62,15 +62,15 @@ type AgentSetReconciler struct {
 	Recorder events.EventRecorder
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentsets,verbs=get;list;watch
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentsets/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentsets/finalizers,verbs=update
-// +kubebuilder:rbac:groups=slipway.dev,resources=agentclaims,verbs=create;delete
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentsets/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentsets/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kslip.dev,resources=agentclaims,verbs=create;delete
 
 // Reconcile creates, updates and deletes the claims of one AgentSet, and
 // reports how many of them are bound.
 func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	set := &slipwayv1alpha1.AgentSet{}
+	set := &kslipv1alpha1.AgentSet{}
 	if err := r.Get(ctx, req.NamespacedName, set); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -85,7 +85,7 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	status := slipwayv1alpha1.AgentSetStatus{
+	status := kslipv1alpha1.AgentSetStatus{
 		ObservedGeneration: set.Generation,
 		Conditions:         slices.Clone(set.Status.Conditions),
 	}
@@ -97,7 +97,7 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if group.Replicas != nil {
 			replicas = *group.Replicas
 		}
-		groupStatus := slipwayv1alpha1.ClaimGroupStatus{Name: group.Name, Replicas: replicas}
+		groupStatus := kslipv1alpha1.ClaimGroupStatus{Name: group.Name, Replicas: replicas}
 		for index := range replicas {
 			name := claimName(set, group, index)
 			declared[name] = true
@@ -133,16 +133,16 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	result := ctrl.Result{}
 	switch {
 	case len(taken) > 0:
-		setCondition(&status.Conditions, set.Generation, slipwayv1alpha1.AgentSetConditionReady, metav1.ConditionFalse,
-			slipwayv1alpha1.ReasonClaimNameTaken,
+		setCondition(&status.Conditions, set.Generation, kslipv1alpha1.AgentSetConditionReady, metav1.ConditionFalse,
+			kslipv1alpha1.ReasonClaimNameTaken,
 			fmt.Sprintf("AgentClaims the set does not own hold the names of its claims: %s", strings.Join(taken, ", ")))
 		result.RequeueAfter = nameTakenRetryInterval
 	case status.BoundReplicas == status.Replicas:
-		setCondition(&status.Conditions, set.Generation, slipwayv1alpha1.AgentSetConditionReady, metav1.ConditionTrue,
-			slipwayv1alpha1.ReasonAllClaimsBound, fmt.Sprintf("All %d claims are bound", status.Replicas))
+		setCondition(&status.Conditions, set.Generation, kslipv1alpha1.AgentSetConditionReady, metav1.ConditionTrue,
+			kslipv1alpha1.ReasonAllClaimsBound, fmt.Sprintf("All %d claims are bound", status.Replicas))
 	default:
-		setCondition(&status.Conditions, set.Generation, slipwayv1alpha1.AgentSetConditionReady, metav1.ConditionFalse,
-			slipwayv1alpha1.ReasonClaimsPending, fmt.Sprintf("%d of %d claims are bound", status.BoundReplicas, status.Replicas))
+		setCondition(&status.Conditions, set.Generation, kslipv1alpha1.AgentSetConditionReady, metav1.ConditionFalse,
+			kslipv1alpha1.ReasonClaimsPending, fmt.Sprintf("%d of %d claims are bound", status.BoundReplicas, status.Replicas))
 	}
 
 	if !equality.Semantic.DeepEqual(set.Status, status) {
@@ -156,15 +156,15 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 // ownedClaims returns the claims the set controls, by name.
 func (r *AgentSetReconciler) ownedClaims(
-	ctx context.Context, set *slipwayv1alpha1.AgentSet,
-) (map[string]*slipwayv1alpha1.AgentClaim, error) {
-	claims := &slipwayv1alpha1.AgentClaimList{}
+	ctx context.Context, set *kslipv1alpha1.AgentSet,
+) (map[string]*kslipv1alpha1.AgentClaim, error) {
+	claims := &kslipv1alpha1.AgentClaimList{}
 	err := r.List(ctx, claims, client.InNamespace(set.Namespace),
-		client.MatchingLabels{slipwayv1alpha1.LabelAgentSetName: set.Name})
+		client.MatchingLabels{kslipv1alpha1.LabelAgentSetName: set.Name})
 	if err != nil {
 		return nil, err
 	}
-	owned := map[string]*slipwayv1alpha1.AgentClaim{}
+	owned := map[string]*kslipv1alpha1.AgentClaim{}
 	for i := range claims.Items {
 		if metav1.IsControlledBy(&claims.Items[i], set) {
 			owned[claims.Items[i].Name] = &claims.Items[i]
@@ -188,9 +188,9 @@ const (
 // ensureClaim brings one declared claim to what its group's template
 // describes.
 func (r *AgentSetReconciler) ensureClaim(
-	ctx context.Context, set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32, name string,
+	ctx context.Context, set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32, name string,
 ) (claimOutcome, error) {
-	current := &slipwayv1alpha1.AgentClaim{}
+	current := &kslipv1alpha1.AgentClaim{}
 	err := r.Get(ctx, types.NamespacedName{Namespace: set.Namespace, Name: name}, current)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -224,14 +224,14 @@ func (r *AgentSetReconciler) ensureClaim(
 		r.Recorder.Eventf(set, nil, corev1.EventTypeNormal, "ClaimCreated", "CreateClaim", "Created AgentClaim %s", name)
 		return claimPending, nil
 	}
-	if current.Status.Phase == slipwayv1alpha1.AgentClaimBound {
+	if current.Status.Phase == kslipv1alpha1.AgentClaimBound {
 		return claimBound, nil
 	}
 	return claimPending, nil
 }
 
 func claimMatchesDesired(
-	current *slipwayv1alpha1.AgentClaim, set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32,
+	current *kslipv1alpha1.AgentClaim, set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32,
 ) bool {
 	if current.Spec.AgentRef != group.Template.Spec.AgentRef ||
 		effectiveRebindPolicy(current.Spec.RebindPolicy) != effectiveRebindPolicy(group.Template.Spec.RebindPolicy) ||
@@ -244,44 +244,44 @@ func claimMatchesDesired(
 	return maps.Equal(current.Annotations, group.Template.Metadata.Annotations)
 }
 
-func effectiveRebindPolicy(policy slipwayv1alpha1.RebindPolicy) slipwayv1alpha1.RebindPolicy {
+func effectiveRebindPolicy(policy kslipv1alpha1.RebindPolicy) kslipv1alpha1.RebindPolicy {
 	if policy == "" {
-		return slipwayv1alpha1.RebindAlways
+		return kslipv1alpha1.RebindAlways
 	}
 	return policy
 }
 
-func effectiveResetPolicy(policy slipwayv1alpha1.ResetPolicy) slipwayv1alpha1.ResetPolicy {
+func effectiveResetPolicy(policy kslipv1alpha1.ResetPolicy) kslipv1alpha1.ResetPolicy {
 	if policy == "" {
-		return slipwayv1alpha1.ResetNever
+		return kslipv1alpha1.ResetNever
 	}
 	return policy
 }
 
-func desiredLabels(set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32) map[string]string {
+func desiredLabels(set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32) map[string]string {
 	// The set's own labels win over the template's.
 	labels := maps.Clone(group.Template.Metadata.Labels)
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	labels[slipwayv1alpha1.LabelAgentSetName] = set.Name
-	labels[slipwayv1alpha1.LabelClaimGroup] = group.Name
-	labels[slipwayv1alpha1.LabelClaimIndex] = strconv.Itoa(int(index))
+	labels[kslipv1alpha1.LabelAgentSetName] = set.Name
+	labels[kslipv1alpha1.LabelClaimGroup] = group.Name
+	labels[kslipv1alpha1.LabelClaimIndex] = strconv.Itoa(int(index))
 	return labels
 }
 
 // claimName names the claim at an index of a group.
-func claimName(set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32) string {
+func claimName(set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32) string {
 	return fmt.Sprintf("%s-%s-%d", set.Name, group.Name, index)
 }
 
 // desiredClaim describes a claim exactly as the set declares it, holding
 // only the fields the set manages.
 func desiredClaim(
-	set *slipwayv1alpha1.AgentSet, group *slipwayv1alpha1.ClaimGroup, index int32, name string,
+	set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32, name string,
 ) runtime.ApplyConfiguration {
 	claim := &unstructured.Unstructured{}
-	claim.SetAPIVersion(slipwayv1alpha1.GroupVersion.String())
+	claim.SetAPIVersion(kslipv1alpha1.GroupVersion.String())
 	claim.SetKind("AgentClaim")
 	claim.SetNamespace(set.Namespace)
 	claim.SetName(name)
@@ -291,7 +291,7 @@ func desiredClaim(
 		claim.SetAnnotations(group.Template.Metadata.Annotations)
 	}
 	claim.SetOwnerReferences([]metav1.OwnerReference{
-		*metav1.NewControllerRef(set, slipwayv1alpha1.GroupVersion.WithKind("AgentSet")),
+		*metav1.NewControllerRef(set, kslipv1alpha1.GroupVersion.WithKind("AgentSet")),
 	})
 
 	spec := map[string]any{
@@ -326,8 +326,8 @@ func (r *AgentSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// phase changes, ignoring assignment reservation churn on status.
 	ownedClaimChanges := predicate.Funcs{
 		UpdateFunc: func(update event.UpdateEvent) bool {
-			before := update.ObjectOld.(*slipwayv1alpha1.AgentClaim)
-			after := update.ObjectNew.(*slipwayv1alpha1.AgentClaim)
+			before := update.ObjectOld.(*kslipv1alpha1.AgentClaim)
+			after := update.ObjectNew.(*kslipv1alpha1.AgentClaim)
 			return before.Generation != after.Generation ||
 				before.Status.Phase != after.Status.Phase ||
 				before.DeletionTimestamp.IsZero() != after.DeletionTimestamp.IsZero() ||
@@ -339,9 +339,9 @@ func (r *AgentSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("agentset").
 		// The set's own status writes say nothing the reconciler acts on.
-		For(&slipwayv1alpha1.AgentSet{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&kslipv1alpha1.AgentSet{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A claim that binds, unbinds or is deleted changes what the set
 		// reports and may need to be created again.
-		Owns(&slipwayv1alpha1.AgentClaim{}, builder.WithPredicates(ownedClaimChanges)).
+		Owns(&kslipv1alpha1.AgentClaim{}, builder.WithPredicates(ownedClaimChanges)).
 		Complete(r)
 }

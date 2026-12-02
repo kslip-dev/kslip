@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -31,7 +31,7 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
 
-	"github.com/tflynn3/slipway/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/kagent/fake"
 )
 
 // seat starts a kagent API holding one Session and returns it with a gateway
@@ -391,14 +391,14 @@ func TestGatewayFailures(t *testing.T) {
 	})
 }
 
-func TestGatewayPresentsSlipwaysIdentity(t *testing.T) {
+func TestGatewayPresentsKslipsIdentity(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
 	file := filepath.Join(t.TempDir(), "token")
 	g.Expect(os.WriteFile(file, []byte("seat-owner"), 0o600)).To(Succeed())
 	server, gateway, session := seat(t, func(cfg *Config) {
 		cfg.TokenFile = file
-		cfg.UserID = "slipway@example.com"
+		cfg.UserID = "kslip@example.com"
 	})
 
 	_, err := gateway.Send(ctx, session, Message{ID: "message-1", Text: "Do the work."})
@@ -407,7 +407,7 @@ func TestGatewayPresentsSlipwaysIdentity(t *testing.T) {
 	sent := calls[len(calls)-1]
 	g.Expect(sent.Method).To(Equal("SendMessage"))
 	g.Expect(sent.Authorization).To(Equal("Bearer seat-owner"))
-	g.Expect(sent.UserID).To(Equal("slipway@example.com"))
+	g.Expect(sent.UserID).To(Equal("kslip@example.com"))
 }
 
 func TestNewGatewayRequiresAnEndpoint(t *testing.T) {

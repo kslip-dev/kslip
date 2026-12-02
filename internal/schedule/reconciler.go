@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -39,9 +39,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/backlog"
-	"github.com/tflynn3/slipway/internal/change"
+	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/backlog"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
 const (
@@ -51,9 +51,9 @@ const (
 	maxCarryForwardBytes         = 4096
 	reconcileSoon                = time.Millisecond
 	waitInterval                 = 5 * time.Second
-	recipeDigestAnnotation       = "slipway.dev/recipe-digest"
-	recipeNameAnnotation         = "slipway.dev/recipe"
-	scheduleCycleAnnotation      = "slipway.dev/schedule-cycle"
+	recipeDigestAnnotation       = "kslip.dev/recipe-digest"
+	recipeNameAnnotation         = "kslip.dev/recipe"
+	scheduleCycleAnnotation      = "kslip.dev/schedule-cycle"
 )
 
 var scopeKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
@@ -66,9 +66,9 @@ type Reconciler struct {
 	Now       func() time.Time
 }
 
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowschedules,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowschedules/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=slipway.dev,resources=workflowruns,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowschedules,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowschedules/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=get;list;watch;create;update;delete
 
 // SetupWithManager watches WorkflowSchedules and their owned WorkflowRuns.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {

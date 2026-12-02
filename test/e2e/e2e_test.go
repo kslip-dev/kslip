@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package e2e runs Slipway against a kagent control plane on Agent Substrate.
+// Package e2e runs kslip against a kagent control plane on Agent Substrate.
 // The cluster in the current kubeconfig holds both, as `make e2e-up` leaves it.
 package e2e
 
@@ -53,17 +53,17 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
 
 const (
 	// kagentNamespace holds the kagent release, its default Harnesses and the
 	// model credentials, and so the Agents and claims of these tests.
 	kagentNamespace = "kagent"
-	// slipwayNamespace and slipwayAccount name the identity Slipway presents
+	// kslipNamespace and kslipAccount name the identity kslip presents
 	// to kagent. The tests send work to seats under the same identity.
-	slipwayNamespace = "slipway-system"
-	slipwayAccount   = "slipway"
+	kslipNamespace = "kslip-system"
+	kslipAccount   = "kslip"
 	// kagentAudience is the audience kagent verifies ServiceAccount tokens for.
 	kagentAudience = "kagent-invocation"
 	// harness is the kagent Harness the chart installs for its own runtime.
@@ -71,7 +71,7 @@ const (
 
 	// hostAddressEnv overrides the address at which the cluster reaches the
 	// machine running the tests, where the model is served.
-	hostAddressEnv     = "SLIPWAY_E2E_HOST_ADDRESS"
+	hostAddressEnv     = "KSLIP_E2E_HOST_ADDRESS"
 	defaultHostAddress = "172.17.0.1"
 
 	callTimeout = time.Minute
@@ -116,7 +116,7 @@ func run(m *testing.M) int {
 	}
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		clientgoscheme.AddToScheme, slipwayv1alpha1.AddToScheme, kagentv1alpha3.AddToScheme,
+		clientgoscheme.AddToScheme, kslipv1alpha1.AddToScheme, kagentv1alpha3.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			return fail("build scheme", err)
@@ -138,15 +138,15 @@ func run(m *testing.M) int {
 	apiURL := "http://" + address
 
 	// Only the identity that created a Session can send it work, so the tests
-	// act as Slipway's ServiceAccount.
+	// act as kslip's ServiceAccount.
 	expiration := int64(3600)
-	token, err := clientset.CoreV1().ServiceAccounts(slipwayNamespace).CreateToken(ctx, slipwayAccount,
+	token, err := clientset.CoreV1().ServiceAccounts(kslipNamespace).CreateToken(ctx, kslipAccount,
 		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{
 			Audiences:         []string{kagentAudience},
 			ExpirationSeconds: &expiration,
 		}}, metav1.CreateOptions{})
 	if err != nil {
-		return fail("issue a token for Slipway's ServiceAccount", err)
+		return fail("issue a token for kslip's ServiceAccount", err)
 	}
 	identity := kagentclient.WithGRPCDialOptions(grpc.WithPerRPCCredentials(bearer(token.Status.Token)))
 
@@ -239,7 +239,7 @@ func serveModel() (func(), error) {
 	// A Service without a selector, backed by an EndpointSlice that names
 	// this machine.
 	service := &corev1.Service{}
-	service.Namespace, service.GenerateName = kagentNamespace, "slipway-e2e-model-"
+	service.Namespace, service.GenerateName = kagentNamespace, "kslip-e2e-model-"
 	service.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: port, TargetPort: intstr.FromInt32(port)}}
 	if err := kube.Create(ctx, service); err != nil {
 		served.stop()
@@ -369,7 +369,7 @@ func sessionExists(g Gomega, sessionID string) bool {
 func newAgent(t *testing.T, g Gomega, configure ...func(*kagentv1alpha3.Agent)) (*kagentv1alpha3.Agent, func(other string) string) {
 	t.Helper()
 	model := &kagentv1alpha3.ModelConfig{}
-	model.Namespace, model.GenerateName = kagentNamespace, "slipway-e2e-"
+	model.Namespace, model.GenerateName = kagentNamespace, "kslip-e2e-"
 	model.Spec = kagentv1alpha3.ModelConfigSpec{
 		Provider:        kagentv1alpha3.ModelProviderOpenAI,
 		Model:           modelName,
@@ -381,10 +381,10 @@ func newAgent(t *testing.T, g Gomega, configure ...func(*kagentv1alpha3.Agent)) 
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), model) })
 
 	agent := &kagentv1alpha3.Agent{}
-	agent.Namespace, agent.GenerateName = kagentNamespace, "slipway-e2e-"
+	agent.Namespace, agent.GenerateName = kagentNamespace, "kslip-e2e-"
 	agent.Spec.Template.Inline = &kagentv1alpha3.AgentTemplateSpec{
 		ModelConfig:  &kagentv1alpha3.ObjectReference{Name: model.Name},
-		Description:  "A seat for the Slipway end-to-end tests",
+		Description:  "A seat for the kslip end-to-end tests",
 		SystemPrompt: "Reply briefly.",
 	}
 	agent.Spec.HarnessRef = corev1.LocalObjectReference{Name: harness}
@@ -407,9 +407,9 @@ func newAgent(t *testing.T, g Gomega, configure ...func(*kagentv1alpha3.Agent)) 
 	return agent, revision
 }
 
-func newClaim(t *testing.T, g Gomega, agent *kagentv1alpha3.Agent) *slipwayv1alpha1.AgentClaim {
+func newClaim(t *testing.T, g Gomega, agent *kagentv1alpha3.Agent) *kslipv1alpha1.AgentClaim {
 	t.Helper()
-	claim := &slipwayv1alpha1.AgentClaim{}
+	claim := &kslipv1alpha1.AgentClaim{}
 	claim.Namespace, claim.Name = kagentNamespace, agent.Name
 	claim.Spec.AgentRef.Name = agent.Name
 	g.Expect(kube.Create(ctx, claim)).To(Succeed())
@@ -424,10 +424,10 @@ func TestSeat(t *testing.T) {
 	claim := newClaim(t, g, agent)
 
 	// bound waits for the claim to hold a Session other than the given one.
-	bound := func(other string) *slipwayv1alpha1.AgentClaim {
+	bound := func(other string) *kslipv1alpha1.AgentClaim {
 		g.Eventually(func(g Gomega) {
 			g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
-			g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound), "conditions: %+v", claim.Status.Conditions)
+			g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound), "conditions: %+v", claim.Status.Conditions)
 			g.Expect(claim.Status.Session).NotTo(BeNil())
 			g.Expect(claim.Status.Session.ID).NotTo(Equal(other))
 		}).Should(Succeed())
@@ -440,7 +440,7 @@ func TestSeat(t *testing.T) {
 	g.Expect(claim.Status.Bindings).To(BeEquivalentTo(1))
 	g.Expect(sessionExists(g, first)).To(BeTrue())
 
-	t.Log("The seat answers work sent under Slipway's identity.")
+	t.Log("The seat answers work sent under kslip's identity.")
 	answer := ask(g, first, "What is 2+2?")
 	g.Expect(text(answer)).To(ContainSubstring("The answer is 4."))
 	g.Expect(answer.ContextID).To(Equal(first), "the Session ID is the A2A context ID")
@@ -481,7 +481,7 @@ func TestSeat(t *testing.T) {
 	// every pass.
 	g.Consistently(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
-		g.Expect(claim.Status.Phase).To(Equal(slipwayv1alpha1.AgentClaimBound))
+		g.Expect(claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
 		g.Expect(claim.Status.Session.ID).To(Equal(second))
 		g.Expect(claim.Status.Bindings).To(BeEquivalentTo(2))
 	}).Should(Succeed())
@@ -489,7 +489,7 @@ func TestSeat(t *testing.T) {
 	t.Log("Deleting the claim deletes its Session.")
 	g.Expect(kube.Delete(ctx, claim)).To(Succeed())
 	g.Eventually(func() bool {
-		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), &slipwayv1alpha1.AgentClaim{}))
+		return apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), &kslipv1alpha1.AgentClaim{}))
 	}).Should(BeTrue())
 	g.Expect(sessionExists(g, second)).To(BeFalse())
 }
@@ -500,20 +500,20 @@ func TestSet(t *testing.T) {
 	revision("")
 
 	replicas := int32(2)
-	builders := slipwayv1alpha1.ClaimGroup{Name: "builder", Replicas: &replicas}
+	builders := kslipv1alpha1.ClaimGroup{Name: "builder", Replicas: &replicas}
 	builders.Template.Spec.AgentRef.Name = agent.Name
-	set := &slipwayv1alpha1.AgentSet{}
+	set := &kslipv1alpha1.AgentSet{}
 	set.Namespace, set.Name = kagentNamespace, agent.Name
-	set.Spec.Claims = []slipwayv1alpha1.ClaimGroup{builders}
+	set.Spec.Claims = []kslipv1alpha1.ClaimGroup{builders}
 	g.Expect(kube.Create(ctx, set)).To(Succeed())
 	t.Cleanup(func() { _ = kube.Delete(context.Background(), set) })
 
 	// claims returns the set's claims, by name.
-	claims := func(g Gomega) map[string]slipwayv1alpha1.AgentClaim {
-		list := &slipwayv1alpha1.AgentClaimList{}
+	claims := func(g Gomega) map[string]kslipv1alpha1.AgentClaim {
+		list := &kslipv1alpha1.AgentClaimList{}
 		g.Expect(kube.List(ctx, list, client.InNamespace(kagentNamespace),
-			client.MatchingLabels{slipwayv1alpha1.LabelAgentSetName: set.Name})).To(Succeed())
-		found := map[string]slipwayv1alpha1.AgentClaim{}
+			client.MatchingLabels{kslipv1alpha1.LabelAgentSetName: set.Name})).To(Succeed())
+		found := map[string]kslipv1alpha1.AgentClaim{}
 		for _, claim := range list.Items {
 			found[claim.Name] = claim
 		}
@@ -521,14 +521,14 @@ func TestSet(t *testing.T) {
 	}
 	// ready waits until the set has the given number of claims, all bound,
 	// and returns them.
-	ready := func(count int) map[string]slipwayv1alpha1.AgentClaim {
-		var found map[string]slipwayv1alpha1.AgentClaim
+	ready := func(count int) map[string]kslipv1alpha1.AgentClaim {
+		var found map[string]kslipv1alpha1.AgentClaim
 		g.Eventually(func(g Gomega) {
 			g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
 			g.Expect(set.Status.ObservedGeneration).To(Equal(set.Generation))
 			g.Expect(set.Status.Replicas).To(BeEquivalentTo(count))
 			g.Expect(set.Status.BoundReplicas).To(BeEquivalentTo(count), "conditions: %+v", set.Status.Conditions)
-			g.Expect(meta.IsStatusConditionTrue(set.Status.Conditions, slipwayv1alpha1.AgentSetConditionReady)).To(BeTrue())
+			g.Expect(meta.IsStatusConditionTrue(set.Status.Conditions, kslipv1alpha1.AgentSetConditionReady)).To(BeTrue())
 			found = claims(g)
 			g.Expect(found).To(HaveLen(count))
 		}).Should(Succeed())
@@ -570,53 +570,53 @@ func TestLeases(t *testing.T) {
 	g := newGomega(t)
 	// A repository of the test's own keeps leases left in the cluster by
 	// other runs out of the comparison.
-	prefix := "slipway-e2e-" + utilrand.String(5)
-	lease := func(suffix string, mode slipwayv1alpha1.PathLeaseMode, duration int32, write slipwayv1alpha1.PathPattern,
-	) *slipwayv1alpha1.PathLease {
-		created := &slipwayv1alpha1.PathLease{}
+	prefix := "kslip-e2e-" + utilrand.String(5)
+	lease := func(suffix string, mode kslipv1alpha1.PathLeaseMode, duration int32, write kslipv1alpha1.PathPattern,
+	) *kslipv1alpha1.PathLease {
+		created := &kslipv1alpha1.PathLease{}
 		created.Namespace, created.Name = kagentNamespace, prefix+"-"+suffix
 		created.Spec.Repository = "github.com/example/" + prefix
 		created.Spec.Mode = mode
 		created.Spec.LeaseDurationSeconds = duration
-		created.Spec.Writes = []slipwayv1alpha1.PathPattern{write}
+		created.Spec.Writes = []kslipv1alpha1.PathPattern{write}
 		created.Spec.Holder = t.Name()
 		g.Expect(kube.Create(ctx, created)).To(Succeed())
 		t.Cleanup(func() { _ = kube.Delete(context.Background(), created) })
 		return created
 	}
 	// stands waits until a lease has the given phase and readiness to merge.
-	stands := func(lease *slipwayv1alpha1.PathLease, phase slipwayv1alpha1.PathLeasePhase, mergeReady bool) {
+	stands := func(lease *kslipv1alpha1.PathLease, phase kslipv1alpha1.PathLeasePhase, mergeReady bool) {
 		g.Eventually(func(g Gomega) {
 			g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
 			g.Expect(lease.Status.Phase).To(Equal(phase), "conditions: %+v", lease.Status.Conditions)
-			g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).
+			g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)).
 				To(Equal(mergeReady))
 		}).Should(Succeed())
 	}
 
 	t.Log("An exclusive lease holds later work on its paths back.")
-	first := lease("a", slipwayv1alpha1.PathLeaseExclusive, 0, "internal/cart/**")
-	second := lease("b", slipwayv1alpha1.PathLeaseOrdered, 0, "internal/cart/cart.go")
-	stands(first, slipwayv1alpha1.PathLeaseHeld, true)
-	stands(second, slipwayv1alpha1.PathLeasePending, false)
+	first := lease("a", kslipv1alpha1.PathLeaseExclusive, 0, "internal/cart/**")
+	second := lease("b", kslipv1alpha1.PathLeaseOrdered, 0, "internal/cart/cart.go")
+	stands(first, kslipv1alpha1.PathLeaseHeld, true)
+	stands(second, kslipv1alpha1.PathLeasePending, false)
 	g.Expect(second.Status.WaitingFor).To(Equal([]string{first.Name}))
 
 	t.Log("Deleting a lease releases the work behind it.")
 	g.Expect(kube.Delete(ctx, first)).To(Succeed())
-	stands(second, slipwayv1alpha1.PathLeaseHeld, true)
+	stands(second, kslipv1alpha1.PathLeaseHeld, true)
 
 	t.Log("Ordered leases proceed together and merge in order.")
-	third := lease("c", slipwayv1alpha1.PathLeaseOrdered, 0, "internal/**/cart.go")
-	stands(third, slipwayv1alpha1.PathLeaseHeld, false)
+	third := lease("c", kslipv1alpha1.PathLeaseOrdered, 0, "internal/**/cart.go")
+	stands(third, kslipv1alpha1.PathLeaseHeld, false)
 	g.Expect(third.Status.MergeAfter).To(Equal([]string{second.Name}))
 	g.Expect(kube.Delete(ctx, second)).To(Succeed())
-	stands(third, slipwayv1alpha1.PathLeaseHeld, true)
+	stands(third, kslipv1alpha1.PathLeaseHeld, true)
 
 	t.Log("An expired exclusive lease releases waiting work without being deleted.")
-	expiring := lease("d", slipwayv1alpha1.PathLeaseExclusive, 10, "docs/**")
-	waiting := lease("e", slipwayv1alpha1.PathLeaseOrdered, 0, "docs/install.md")
-	stands(expiring, slipwayv1alpha1.PathLeaseHeld, true)
-	stands(waiting, slipwayv1alpha1.PathLeasePending, false)
-	stands(expiring, slipwayv1alpha1.PathLeaseExpired, false)
-	stands(waiting, slipwayv1alpha1.PathLeaseHeld, true)
+	expiring := lease("d", kslipv1alpha1.PathLeaseExclusive, 10, "docs/**")
+	waiting := lease("e", kslipv1alpha1.PathLeaseOrdered, 0, "docs/install.md")
+	stands(expiring, kslipv1alpha1.PathLeaseHeld, true)
+	stands(waiting, kslipv1alpha1.PathLeasePending, false)
+	stands(expiring, kslipv1alpha1.PathLeaseExpired, false)
+	stands(waiting, kslipv1alpha1.PathLeaseHeld, true)
 }

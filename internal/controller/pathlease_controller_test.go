@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -32,8 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/controller"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/controller"
 )
 
 const repository = "github.com/acme/checkout"
@@ -64,16 +64,16 @@ func newLedger(t *testing.T) *ledger {
 type work struct {
 	name       string
 	repository string
-	mode       slipwayv1alpha1.PathLeaseMode
-	writes     []slipwayv1alpha1.PathPattern
-	reads      []slipwayv1alpha1.PathPattern
+	mode       kslipv1alpha1.PathLeaseMode
+	writes     []kslipv1alpha1.PathPattern
+	reads      []kslipv1alpha1.PathPattern
 	seconds    int32
 }
 
 // lease creates a lease for a piece of work.
 func (l *ledger) lease(w work) {
 	l.t.Helper()
-	lease := &slipwayv1alpha1.PathLease{}
+	lease := &kslipv1alpha1.PathLease{}
 	lease.Namespace, lease.Name = l.namespace, w.name
 	lease.Spec.Repository = w.repository
 	if lease.Spec.Repository == "" {
@@ -88,34 +88,34 @@ func (l *ledger) lease(w work) {
 }
 
 // read returns a lease as stored.
-func (l *ledger) read(g Gomega, name string) *slipwayv1alpha1.PathLease {
-	lease := &slipwayv1alpha1.PathLease{}
+func (l *ledger) read(g Gomega, name string) *kslipv1alpha1.PathLease {
+	lease := &kslipv1alpha1.PathLease{}
 	g.Expect(kube.Get(ctx, types.NamespacedName{Namespace: l.namespace, Name: name}, lease)).To(Succeed())
 	return lease
 }
 
 // standing is where a lease stands among the leases it conflicts with.
 type standing struct {
-	phase      slipwayv1alpha1.PathLeasePhase
+	phase      kslipv1alpha1.PathLeasePhase
 	mergeReady bool
 	waitingFor []string
 	mergeAfter []string
 }
 
 func held() standing {
-	return standing{phase: slipwayv1alpha1.PathLeaseHeld, mergeReady: true}
+	return standing{phase: kslipv1alpha1.PathLeaseHeld, mergeReady: true}
 }
 
 func heldAfter(earlier ...string) standing {
-	return standing{phase: slipwayv1alpha1.PathLeaseHeld, mergeAfter: earlier}
+	return standing{phase: kslipv1alpha1.PathLeaseHeld, mergeAfter: earlier}
 }
 
 func waitingFor(earlier ...string) standing {
-	return standing{phase: slipwayv1alpha1.PathLeasePending, waitingFor: earlier}
+	return standing{phase: kslipv1alpha1.PathLeasePending, waitingFor: earlier}
 }
 
 func expired() standing {
-	return standing{phase: slipwayv1alpha1.PathLeaseExpired}
+	return standing{phase: kslipv1alpha1.PathLeaseExpired}
 }
 
 // expect asserts where a lease stands.
@@ -125,9 +125,9 @@ func (l *ledger) expect(g Gomega, name string, want standing) {
 	g.Expect(lease.Status.WaitingFor).To(Equal(want.waitingFor), name)
 	g.Expect(lease.Status.MergeAfter).To(Equal(want.mergeAfter), name)
 	g.Expect(lease.Status.ObservedGeneration).To(Equal(lease.Generation), name)
-	g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionHeld)).
-		To(Equal(want.phase == slipwayv1alpha1.PathLeaseHeld), name)
-	g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).
+	g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionHeld)).
+		To(Equal(want.phase == kslipv1alpha1.PathLeaseHeld), name)
+	g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)).
 		To(Equal(want.mergeReady), name)
 }
 
@@ -144,15 +144,15 @@ func (l *ledger) stands(want map[string]standing) {
 // release deletes a lease.
 func (l *ledger) release(name string) {
 	l.t.Helper()
-	lease := &slipwayv1alpha1.PathLease{}
+	lease := &kslipv1alpha1.PathLease{}
 	lease.Namespace, lease.Name = l.namespace, name
 	l.g.Expect(kube.Delete(ctx, lease)).To(Succeed())
 }
 
-func patterns(values ...string) []slipwayv1alpha1.PathPattern {
-	converted := make([]slipwayv1alpha1.PathPattern, 0, len(values))
+func patterns(values ...string) []kslipv1alpha1.PathPattern {
+	converted := make([]kslipv1alpha1.PathPattern, 0, len(values))
 	for _, value := range values {
-		converted = append(converted, slipwayv1alpha1.PathPattern(value))
+		converted = append(converted, kslipv1alpha1.PathPattern(value))
 	}
 	return converted
 }
@@ -163,16 +163,16 @@ func TestLeaseWithoutConflictsIsHeld(t *testing.T) {
 
 	l.stands(map[string]standing{"a": held()})
 	lease := l.read(l.g, "a")
-	l.g.Expect(lease.Spec.Mode).To(Equal(slipwayv1alpha1.PathLeaseOrdered), "the mode defaults to Ordered")
+	l.g.Expect(lease.Spec.Mode).To(Equal(kslipv1alpha1.PathLeaseOrdered), "the mode defaults to Ordered")
 	l.g.Expect(lease.Spec.LeaseDurationSeconds).To(BeEquivalentTo(3600), "the duration defaults to an hour")
-	ready := meta.FindStatusCondition(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)
-	l.g.Expect(ready.Reason).To(Equal(slipwayv1alpha1.ReasonNoEarlierConflicts))
+	ready := meta.FindStatusCondition(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)
+	l.g.Expect(ready.Reason).To(Equal(kslipv1alpha1.ReasonNoEarlierConflicts))
 }
 
 func TestLeasesOnSeparatePathsAreIndependent(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: slipwayv1alpha1.PathLeaseExclusive})
-	l.lease(work{name: "b", writes: patterns("internal/pricing/**"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: kslipv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "b", writes: patterns("internal/pricing/**"), mode: kslipv1alpha1.PathLeaseExclusive})
 	l.lease(work{name: "c", writes: patterns("docs/*.md")})
 
 	l.stands(map[string]standing{"a": held(), "b": held(), "c": held()})
@@ -187,8 +187,8 @@ func TestOrderedLeasesMergeInOrder(t *testing.T) {
 	// Each proceeds at once, and merges after the earlier leases it conflicts
 	// with.
 	l.stands(map[string]standing{"a": held(), "b": heldAfter("a"), "c": heldAfter("a", "b")})
-	second := meta.FindStatusCondition(l.read(l.g, "b").Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)
-	l.g.Expect(second.Reason).To(Equal(slipwayv1alpha1.ReasonEarlierLeasesMergeFirst))
+	second := meta.FindStatusCondition(l.read(l.g, "b").Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)
+	l.g.Expect(second.Reason).To(Equal(kslipv1alpha1.ReasonEarlierLeasesMergeFirst))
 	l.g.Expect(second.Message).To(ContainSubstring("a"))
 
 	l.release("a")
@@ -200,12 +200,12 @@ func TestOrderedLeasesMergeInOrder(t *testing.T) {
 
 func TestExclusiveLeaseHoldsLaterWorkBack(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("go.mod", "go.sum"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "a", writes: patterns("go.mod", "go.sum"), mode: kslipv1alpha1.PathLeaseExclusive})
 	l.lease(work{name: "b", writes: patterns("**/go.mod")})
 
 	l.stands(map[string]standing{"a": held(), "b": waitingFor("a")})
-	waiting := meta.FindStatusCondition(l.read(l.g, "b").Status.Conditions, slipwayv1alpha1.PathLeaseConditionHeld)
-	l.g.Expect(waiting.Reason).To(Equal(slipwayv1alpha1.ReasonWaitingForEarlierLeases))
+	waiting := meta.FindStatusCondition(l.read(l.g, "b").Status.Conditions, kslipv1alpha1.PathLeaseConditionHeld)
+	l.g.Expect(waiting.Reason).To(Equal(kslipv1alpha1.ReasonWaitingForEarlierLeases))
 
 	l.release("a")
 	l.stands(map[string]standing{"b": held()})
@@ -214,7 +214,7 @@ func TestExclusiveLeaseHoldsLaterWorkBack(t *testing.T) {
 func TestLaterExclusiveLeaseWaitsForOrderedWork(t *testing.T) {
 	l := newLedger(t)
 	l.lease(work{name: "a", writes: patterns("api/**")})
-	l.lease(work{name: "b", writes: patterns("api/cart.proto"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "b", writes: patterns("api/cart.proto"), mode: kslipv1alpha1.PathLeaseExclusive})
 
 	l.stands(map[string]standing{"a": held(), "b": waitingFor("a")})
 	l.release("a")
@@ -223,7 +223,7 @@ func TestLaterExclusiveLeaseWaitsForOrderedWork(t *testing.T) {
 
 func TestWaitingLeaseStillOrdersLaterWork(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: kslipv1alpha1.PathLeaseExclusive})
 	l.lease(work{name: "b", writes: patterns("internal/cart/cart.go", "docs/cart.md")})
 	l.lease(work{name: "c", writes: patterns("docs/*.md")})
 
@@ -234,23 +234,23 @@ func TestWaitingLeaseStillOrdersLaterWork(t *testing.T) {
 func TestPathLeaseSameSecondArrivalKeepsExistingOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		mode   slipwayv1alpha1.PathLeaseMode
+		mode   kslipv1alpha1.PathLeaseMode
 		legacy bool
 		later  standing
 	}{
-		{name: "exclusive", mode: slipwayv1alpha1.PathLeaseExclusive, later: waitingFor("z-first")},
-		{name: "ordered", mode: slipwayv1alpha1.PathLeaseOrdered, later: heldAfter("z-first")},
-		{name: "existing grant without a queue position", mode: slipwayv1alpha1.PathLeaseExclusive, legacy: true, later: waitingFor("z-first")},
+		{name: "exclusive", mode: kslipv1alpha1.PathLeaseExclusive, later: waitingFor("z-first")},
+		{name: "ordered", mode: kslipv1alpha1.PathLeaseOrdered, later: heldAfter("z-first")},
+		{name: "existing grant without a queue position", mode: kslipv1alpha1.PathLeaseExclusive, legacy: true, later: waitingFor("z-first")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			ctx := t.Context()
 			scheme := runtime.NewScheme()
-			g.Expect(slipwayv1alpha1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(kslipv1alpha1.AddToScheme(scheme)).To(Succeed())
 			created := metav1.NewTime(time.Now().Truncate(time.Second))
-			newLease := func(name string) *slipwayv1alpha1.PathLease {
-				lease := &slipwayv1alpha1.PathLease{
-					Spec: slipwayv1alpha1.PathLeaseSpec{
+			newLease := func(name string) *kslipv1alpha1.PathLease {
+				lease := &kslipv1alpha1.PathLease{
+					Spec: kslipv1alpha1.PathLeaseSpec{
 						Repository: repository, Holder: name, Mode: tc.mode, Writes: patterns("go.mod"), LeaseDurationSeconds: 3600,
 					},
 				}
@@ -260,12 +260,12 @@ func TestPathLeaseSameSecondArrivalKeepsExistingOrder(t *testing.T) {
 			}
 			first := newLease("z-first")
 			if tc.legacy {
-				first.Status.Phase = slipwayv1alpha1.PathLeaseHeld
+				first.Status.Phase = kslipv1alpha1.PathLeaseHeld
 			}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).
-				WithStatusSubresource(&slipwayv1alpha1.PathLease{}).
-				WithIndex(&slipwayv1alpha1.PathLease{}, "spec.repository", func(object client.Object) []string {
-					return []string{object.(*slipwayv1alpha1.PathLease).Spec.Repository}
+				WithStatusSubresource(&kslipv1alpha1.PathLease{}).
+				WithIndex(&kslipv1alpha1.PathLease{}, "spec.repository", func(object client.Object) []string {
+					return []string{object.(*kslipv1alpha1.PathLease).Spec.Repository}
 				}).Build()
 			reconcile := func() {
 				// A new reconciler has only the decisions persisted on the leases.
@@ -274,12 +274,12 @@ func TestPathLeaseSameSecondArrivalKeepsExistingOrder(t *testing.T) {
 				_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 				g.Expect(err).NotTo(HaveOccurred())
 			}
-			check := func(lease *slipwayv1alpha1.PathLease, want standing) {
+			check := func(lease *kslipv1alpha1.PathLease, want standing) {
 				g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
 				g.Expect(lease.Status.Phase).To(Equal(want.phase), lease.Name)
 				g.Expect(lease.Status.WaitingFor).To(Equal(want.waitingFor), lease.Name)
 				g.Expect(lease.Status.MergeAfter).To(Equal(want.mergeAfter), lease.Name)
-				g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)).
+				g.Expect(meta.IsStatusConditionTrue(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)).
 					To(Equal(want.mergeReady), lease.Name)
 			}
 			if !tc.legacy {
@@ -305,7 +305,7 @@ func TestPathLeaseSameSecondArrivalKeepsExistingOrder(t *testing.T) {
 
 func TestDeletingLeaseReleasesQueueBeforeFinalization(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("go.mod"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "a", writes: patterns("go.mod"), mode: kslipv1alpha1.PathLeaseExclusive})
 	l.lease(work{name: "b", writes: patterns("go.mod")})
 	l.stands(map[string]standing{"a": held(), "b": waitingFor("a")})
 
@@ -337,9 +337,9 @@ func TestReadsConflictWithWrites(t *testing.T) {
 func TestLeasesAreComparedWithinARepositoryAndNamespace(t *testing.T) {
 	l := newLedger(t)
 	other := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("**"), mode: slipwayv1alpha1.PathLeaseExclusive})
-	l.lease(work{name: "b", writes: patterns("**"), mode: slipwayv1alpha1.PathLeaseExclusive, repository: "github.com/acme/billing"})
-	other.lease(work{name: "c", writes: patterns("**"), mode: slipwayv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "a", writes: patterns("**"), mode: kslipv1alpha1.PathLeaseExclusive})
+	l.lease(work{name: "b", writes: patterns("**"), mode: kslipv1alpha1.PathLeaseExclusive, repository: "github.com/acme/billing"})
+	other.lease(work{name: "c", writes: patterns("**"), mode: kslipv1alpha1.PathLeaseExclusive})
 
 	l.stands(map[string]standing{"a": held(), "b": held()})
 	other.stands(map[string]standing{"c": held()})
@@ -347,13 +347,13 @@ func TestLeasesAreComparedWithinARepositoryAndNamespace(t *testing.T) {
 
 func TestLeaseExpires(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: slipwayv1alpha1.PathLeaseExclusive, seconds: 2})
+	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: kslipv1alpha1.PathLeaseExclusive, seconds: 2})
 	l.lease(work{name: "b", writes: patterns("internal/cart/cart.go")})
 
 	// a is never renewed, so it expires and b goes ahead.
 	l.stands(map[string]standing{"a": expired(), "b": held()})
-	lapsed := meta.FindStatusCondition(l.read(l.g, "a").Status.Conditions, slipwayv1alpha1.PathLeaseConditionHeld)
-	l.g.Expect(lapsed.Reason).To(Equal(slipwayv1alpha1.ReasonLeaseExpired))
+	lapsed := meta.FindStatusCondition(l.read(l.g, "a").Status.Conditions, kslipv1alpha1.PathLeaseConditionHeld)
+	l.g.Expect(lapsed.Reason).To(Equal(kslipv1alpha1.ReasonLeaseExpired))
 
 	// Renewing an expired lease does not revive it: b was admitted since.
 	lease := l.read(l.g, "a")
@@ -369,7 +369,7 @@ func TestLeaseExpires(t *testing.T) {
 
 func TestRenewingKeepsALeaseHeld(t *testing.T) {
 	l := newLedger(t)
-	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: slipwayv1alpha1.PathLeaseExclusive, seconds: 3})
+	l.lease(work{name: "a", writes: patterns("internal/cart/**"), mode: kslipv1alpha1.PathLeaseExclusive, seconds: 3})
 	l.lease(work{name: "b", writes: patterns("internal/cart/cart.go")})
 	l.stands(map[string]standing{"a": held(), "b": waitingFor("a")})
 
@@ -394,12 +394,12 @@ func TestOnlyRenewalChangesALease(t *testing.T) {
 	l.lease(work{name: "a", writes: patterns("internal/cart/**"), reads: patterns("api/**")})
 	l.stands(map[string]standing{"a": held()})
 
-	for name, mutate := range map[string]func(*slipwayv1alpha1.PathLeaseSpec){
-		"repository": func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Repository = "github.com/acme/billing" },
-		"writes":     func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Writes = patterns("internal/**") },
-		"reads":      func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Reads = nil },
-		"mode":       func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Mode = slipwayv1alpha1.PathLeaseExclusive },
-		"holder":     func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Holder = "someone-else" },
+	for name, mutate := range map[string]func(*kslipv1alpha1.PathLeaseSpec){
+		"repository": func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Repository = "github.com/acme/billing" },
+		"writes":     func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Writes = patterns("internal/**") },
+		"reads":      func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Reads = nil },
+		"mode":       func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Mode = kslipv1alpha1.PathLeaseExclusive },
+		"holder":     func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Holder = "someone-else" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -420,8 +420,8 @@ func TestOnlyRenewalChangesALease(t *testing.T) {
 
 func TestLeaseValidation(t *testing.T) {
 	l := newLedger(t)
-	valid := func() *slipwayv1alpha1.PathLease {
-		lease := &slipwayv1alpha1.PathLease{}
+	valid := func() *kslipv1alpha1.PathLease {
+		lease := &kslipv1alpha1.PathLease{}
 		lease.Namespace, lease.Name = l.namespace, "valid"
 		lease.Spec.Repository = repository
 		lease.Spec.Writes = patterns("internal/cart/**")
@@ -430,25 +430,25 @@ func TestLeaseValidation(t *testing.T) {
 	}
 	l.g.Expect(kube.Create(ctx, valid(), client.DryRunAll)).To(Succeed())
 
-	for name, mutate := range map[string]func(*slipwayv1alpha1.PathLeaseSpec){
-		"repository with a scheme": func(spec *slipwayv1alpha1.PathLeaseSpec) {
+	for name, mutate := range map[string]func(*kslipv1alpha1.PathLeaseSpec){
+		"repository with a scheme": func(spec *kslipv1alpha1.PathLeaseSpec) {
 			spec.Repository = "https://github.com/acme/checkout"
 		},
-		"repository without a path": func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Repository = "github.com" },
-		"no writes":                 func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Writes = nil },
-		"pattern with a leading slash": func(spec *slipwayv1alpha1.PathLeaseSpec) {
+		"repository without a path": func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Repository = "github.com" },
+		"no writes":                 func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Writes = nil },
+		"pattern with a leading slash": func(spec *kslipv1alpha1.PathLeaseSpec) {
 			spec.Writes = patterns("/internal/cart")
 		},
-		"pattern with a trailing slash": func(spec *slipwayv1alpha1.PathLeaseSpec) {
+		"pattern with a trailing slash": func(spec *kslipv1alpha1.PathLeaseSpec) {
 			spec.Writes = patterns("internal/cart/")
 		},
-		"pattern with an empty segment": func(spec *slipwayv1alpha1.PathLeaseSpec) {
+		"pattern with an empty segment": func(spec *kslipv1alpha1.PathLeaseSpec) {
 			spec.Reads = patterns("internal//cart")
 		},
-		"empty pattern":     func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Writes = patterns("") },
-		"unknown mode":      func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Mode = "Shared" },
-		"empty holder":      func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.Holder = "" },
-		"negative duration": func(spec *slipwayv1alpha1.PathLeaseSpec) { spec.LeaseDurationSeconds = -1 },
+		"empty pattern":     func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Writes = patterns("") },
+		"unknown mode":      func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Mode = "Shared" },
+		"empty holder":      func(spec *kslipv1alpha1.PathLeaseSpec) { spec.Holder = "" },
+		"negative duration": func(spec *kslipv1alpha1.PathLeaseSpec) { spec.LeaseDurationSeconds = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)

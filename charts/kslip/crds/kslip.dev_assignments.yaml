@@ -1,0 +1,303 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: assignments.kslip.dev
+spec:
+  group: kslip.dev
+  names:
+    categories:
+    - kslip
+    kind: Assignment
+    listKind: AssignmentList
+    plural: assignments
+    singular: assignment
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.claimName
+      name: Seat
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Assignment queues one task on an AgentClaim and records its outcome.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: AssignmentSpec describes work that a seat takes from its
+              queue.
+            properties:
+              cancel:
+                default: false
+                description: Cancel requests that the seat stop the assignment and
+                  retain its status.
+                type: boolean
+                x-kubernetes-validations:
+                - message: cancellation cannot be withdrawn
+                  rule: self || !oldSelf
+              cancelOnWait:
+                default: false
+                description: CancelOnWait stops a task that asks for input or authorization.
+                type: boolean
+                x-kubernetes-validations:
+                - message: cancelOnWait is immutable
+                  rule: self == oldSelf
+              claimName:
+                description: ClaimName names the AgentClaim in the Assignment's namespace.
+                maxLength: 253
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: claimName is immutable
+                  rule: self == oldSelf
+              deadlineSeconds:
+                default: 1800
+                description: |-
+                  DeadlineSeconds is the time from creation before the seat stops the
+                  assignment, including time spent queued or waiting for a reply.
+                format: int32
+                maximum: 7200
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: deadlineSeconds is immutable
+                  rule: self == oldSelf
+              inputTimeoutSeconds:
+                default: 0
+                description: |-
+                  InputTimeoutSeconds limits how long an admitted Assignment waits for
+                  input or authorization. Zero uses the overall deadline.
+                format: int32
+                maximum: 7200
+                minimum: 0
+                type: integer
+                x-kubernetes-validations:
+                - message: inputTimeoutSeconds is immutable
+                  rule: self == oldSelf
+              reply:
+                description: Reply is the latest answer to the task when it waits
+                  for input.
+                properties:
+                  id:
+                    description: ID identifies this reply across retries. Use a fresh
+                      ID for each answer.
+                    maxLength: 64
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+                    type: string
+                  text:
+                    description: Text is the answer sent to the waiting task.
+                    maxLength: 16384
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - text
+                type: object
+                x-kubernetes-validations:
+                - message: change the reply ID
+                  rule: self.id != oldSelf.id || self.text == oldSelf.text
+              text:
+                description: Text is the instruction sent to the seat.
+                maxLength: 65536
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: text is immutable
+                  rule: self == oldSelf
+            required:
+            - claimName
+            - text
+            type: object
+          status:
+            description: AssignmentStatus reports the result and the Session chosen
+              for delivery.
+            properties:
+              claimUID:
+                description: ClaimUID is the identity of the AgentClaim that admitted
+                  the assignment.
+                type: string
+              conditions:
+                description: |-
+                  Conditions report the readiness of the assignment. Ready is True once the
+                  assignment succeeds and False otherwise.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              data:
+                description: |-
+                  Data is the task's structured result as JSON text. It can also carry
+                  a JSON response that exceeds the text preview limit.
+                type: string
+              finishedAt:
+                description: FinishedAt starts the retention period for a terminal
+                  result.
+                format: date-time
+                type: string
+              inputDeadline:
+                description: InputDeadline is the cutoff for the outstanding input
+                  or authorization.
+                format: date-time
+                type: string
+              lastReplyID:
+                description: LastReplyID is the ID of the last reply the controller
+                  handled.
+                type: string
+              message:
+                description: Message describes the phase for the requester.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the Assignment
+                  this status describes.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the state of the assignment on the seat.
+                enum:
+                - Pending
+                - Sending
+                - Running
+                - InputRequired
+                - AuthRequired
+                - Stopping
+                - Succeeded
+                - Failed
+                - Canceled
+                type: string
+              reason:
+                description: Reason is the machine-readable cause of the phase.
+                type: string
+              sendUntil:
+                description: |-
+                  SendUntil is the deadline of a send the controller reserved before
+                  calling kagent. It bounds recovery when the send response is lost.
+                format: date-time
+                type: string
+              sendingReply:
+                description: SendingReply is the reply reserved for dispatch to the
+                  bound task.
+                properties:
+                  id:
+                    description: ID identifies this reply across retries. Use a fresh
+                      ID for each answer.
+                    maxLength: 64
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+                    type: string
+                  text:
+                    description: Text is the answer sent to the waiting task.
+                    maxLength: 16384
+                    minLength: 1
+                    type: string
+                required:
+                - id
+                - text
+                type: object
+                x-kubernetes-validations:
+                - message: change the reply ID
+                  rule: self.id != oldSelf.id || self.text == oldSelf.text
+              sessionID:
+                description: SessionID is the binding selected when the seat admits
+                  the assignment.
+                type: string
+              stopReason:
+                description: StopReason records why cleanup starts, even when a retry
+                  fails.
+                type: string
+              taskID:
+                description: TaskID is the kagent task that took the assignment.
+                type: string
+              text:
+                description: |-
+                  Text contains the task's artifact text in order and falls back to the
+                  task status message when the artifacts contain no text. Its size is bounded.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    selectableFields:
+    - jsonPath: .spec.claimName
+    - jsonPath: .status.phase
+    served: true
+    storage: true
+    subresources:
+      status: {}

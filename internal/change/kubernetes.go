@@ -1,5 +1,5 @@
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -29,8 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	slipwayv1alpha1 "github.com/tflynn3/slipway/api/v1alpha1"
-	"github.com/tflynn3/slipway/internal/seat"
+	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/seat"
 )
 
 var (
@@ -57,9 +57,9 @@ type LeaseKey struct {
 type LeaseRequest struct {
 	Key         LeaseKey
 	Repository  string
-	Mode        slipwayv1alpha1.PathLeaseMode
-	Reads       []slipwayv1alpha1.PathPattern
-	Writes      []slipwayv1alpha1.PathPattern
+	Mode        kslipv1alpha1.PathLeaseMode
+	Reads       []kslipv1alpha1.PathPattern
+	Writes      []kslipv1alpha1.PathPattern
 	Annotations map[string]string
 }
 
@@ -86,7 +86,7 @@ type Kubernetes struct {
 }
 
 // ResolveSeats finds an idle planner and the bound seats that set the batch size.
-func (k *Kubernetes) ResolveSeats(ctx context.Context, change *slipwayv1alpha1.Change) (Seats, error) {
+func (k *Kubernetes) ResolveSeats(ctx context.Context, change *kslipv1alpha1.Change) (Seats, error) {
 	input := change.Spec
 	key := client.ObjectKey{Namespace: change.Namespace, Name: input.AgentSet}
 	groups, err := seat.LoadGroupSeats(ctx, k.Client, key)
@@ -122,13 +122,13 @@ func (k *Kubernetes) AcquireLease(ctx context.Context, req LeaseRequest) error {
 	key := req.Key
 	mode := req.Mode
 	if mode == "" {
-		mode = slipwayv1alpha1.PathLeaseOrdered
+		mode = kslipv1alpha1.PathLeaseOrdered
 	}
-	lease := &slipwayv1alpha1.PathLease{
+	lease := &kslipv1alpha1.PathLease{
 		Namespace:   key.Namespace,
 		Name:        key.Name,
 		Annotations: req.Annotations,
-		Spec: slipwayv1alpha1.PathLeaseSpec{
+		Spec: kslipv1alpha1.PathLeaseSpec{
 			Repository:           req.Repository,
 			Writes:               req.Writes,
 			Reads:                req.Reads,
@@ -183,7 +183,7 @@ func (k *Kubernetes) RenewLease(ctx context.Context, key LeaseKey) (LeaseStatus,
 		return LeaseStatus{}, err
 	}
 	status := LeaseStatus{
-		Held:       lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation,
+		Held:       lease.Status.Phase == kslipv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation,
 		MergeReady: mergeReady(lease),
 	}
 	now := time.Now()
@@ -216,19 +216,19 @@ func (k *Kubernetes) VerifyMergeLease(ctx context.Context, key LeaseKey) error {
 	return nil
 }
 
-func mergeReady(lease *slipwayv1alpha1.PathLease) bool {
-	return lease.Status.Phase == slipwayv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation &&
-		meta.IsStatusConditionTrue(lease.Status.Conditions, slipwayv1alpha1.PathLeaseConditionMergeReady)
+func mergeReady(lease *kslipv1alpha1.PathLease) bool {
+	return lease.Status.Phase == kslipv1alpha1.PathLeaseHeld && lease.Status.ObservedGeneration == lease.Generation &&
+		meta.IsStatusConditionTrue(lease.Status.Conditions, kslipv1alpha1.PathLeaseConditionMergeReady)
 }
 
-func (k *Kubernetes) liveLease(ctx context.Context, key LeaseKey) (*slipwayv1alpha1.PathLease, error) {
+func (k *Kubernetes) liveLease(ctx context.Context, key LeaseKey) (*kslipv1alpha1.PathLease, error) {
 	lease, err := k.ownedLease(ctx, key)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, leaseError(key, "is missing")
 	case err != nil:
 		return nil, err
-	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == slipwayv1alpha1.PathLeaseExpired ||
+	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == kslipv1alpha1.PathLeaseExpired ||
 		!time.Now().Before(lease.ExpiresAt()):
 		return nil, leaseError(key, "has expired or is being deleted")
 	default:
@@ -236,8 +236,8 @@ func (k *Kubernetes) liveLease(ctx context.Context, key LeaseKey) (*slipwayv1alp
 	}
 }
 
-func (k *Kubernetes) ownedLease(ctx context.Context, key LeaseKey) (*slipwayv1alpha1.PathLease, error) {
-	lease := &slipwayv1alpha1.PathLease{}
+func (k *Kubernetes) ownedLease(ctx context.Context, key LeaseKey) (*kslipv1alpha1.PathLease, error) {
+	lease := &kslipv1alpha1.PathLease{}
 	if err := k.Client.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name}, lease); err != nil {
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 //go:build e2e
 
 /*
-Copyright The Slipway Authors.
+Copyright The kslip Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -71,8 +71,8 @@ func (s *workflowScript) serve(m *model, w http.ResponseWriter, request chatRequ
 }
 
 func (s *workflowScript) git(m *model, w http.ResponseWriter, request chatRequest, role string, inputs workflowContext) {
-	branch := "slipway/" + inputs.Run.UID
-	id := "call_slipway_" + role + "_" + strings.ReplaceAll(inputs.Run.UID, "-", "")
+	branch := "kslip/" + inputs.Run.UID
+	id := "call_kslip_" + role + "_" + strings.ReplaceAll(inputs.Run.UID, "-", "")
 	for _, message := range request.Messages {
 		if message.Role != "tool" || message.ToolCallID != id {
 			continue
@@ -145,8 +145,8 @@ func workflowCheckout(repository, directory, branch string) string {
 rm -rf -- %s
 git clone --branch %s %s %s
 cd %s
-git config user.name "Slipway Test"
-git config user.email slipway@example.com`, directory, shellWord(branch), shellWord(repository), directory, directory)
+git config user.name "kslip Test"
+git config user.email kslip@example.com`, directory, shellWord(branch), shellWord(repository), directory, directory)
 }
 
 const workflowPrintCommit = "\necho " + gitSuccess + " \"$(git rev-parse HEAD)\""
