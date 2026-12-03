@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,7 +50,9 @@ const (
 var kube client.Client
 
 func TestMain(m *testing.M) {
-	env := &envtest.Environment{}
+	env := &envtest.Environment{
+		CRDDirectoryPaths: []string{filepath.Join(chartPath, "crds")},
+	}
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start test control plane (run through `make test`): %v\n", err)
@@ -516,4 +519,33 @@ func TestValuesSchemaRejectsInvalidValues(t *testing.T) {
 	_, stderr, err := helmTemplate("image.pullPolicy=Bogus")
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
+}
+
+func TestQuickstartManifestsAreAcceptedByTheAPIServer(t *testing.T) {
+	g := NewWithT(t)
+	files, err := filepath.Glob("../../examples/quickstart/*.yaml")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(files).NotTo(BeEmpty())
+
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		g.Expect(err).NotTo(HaveOccurred(), file)
+		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+		for {
+			object := &unstructured.Unstructured{}
+			err := decoder.Decode(object)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			g.Expect(err).NotTo(HaveOccurred(), file)
+			if len(object.Object) == 0 {
+				continue
+			}
+			if object.GetNamespace() == "" {
+				object.SetNamespace(namespace)
+			}
+			g.Expect(kube.Create(context.Background(), object, client.DryRunAll)).To(Succeed(),
+				"%s: %s %s", file, object.GetKind(), object.GetName())
+		}
+	}
 }

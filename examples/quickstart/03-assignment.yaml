@@ -1,0 +1,8 @@
+# Queues one unit of work for the first builder seat created by quickstart-team.
+apiVersion: kslip.dev/v1alpha1
+kind: Assignment
+metadata:
+  name: quickstart-check
+spec:
+  claimName: quickstart-team-builder-0
+  text: Summarize the repository layout and report the test command.

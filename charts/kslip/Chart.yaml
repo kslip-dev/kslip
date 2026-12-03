@@ -19,10 +19,12 @@ maintainers:
   - name: Tom Flynn
     url: https://github.com/tflynn3
 annotations:
+  artifacthub.io/category: ai-machine-learning
   artifacthub.io/license: Apache-2.0
+  artifacthub.io/operator: "true"
   artifacthub.io/links: |
     - name: Documentation
-      url: https://github.com/kslip-dev/kslip/blob/main/docs/README.md
+      url: https://kslip.dev/docs/
     - name: Releases
       url: https://github.com/kslip-dev/kslip/blob/main/RELEASES.md
     - name: Security

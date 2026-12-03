@@ -2,26 +2,31 @@
 
 ## Reporting a vulnerability
 
-Report a suspected vulnerability privately through GitHub: open the
-repository's **Security** tab and choose **Report a vulnerability**. Do not open
-a public issue, pull request or discussion for it.
+Report a suspected vulnerability privately through
+[GitHub Private Vulnerability Reporting](https://github.com/kslip-dev/kslip/security/advisories/new)
+(or open the repository's **Security** tab and choose **Report a vulnerability**).
+Do not open a public issue, pull request, or discussion for a security report.
 
 Include as much of the following as you can:
 
 - the affected component and version or commit;
 - how to reproduce the problem;
-- the impact you expect an attacker could achieve;
+- the impact an attacker can achieve;
 - any fix or mitigation you know of.
 
-## What to expect
+## Response and disclosure process
 
-A maintainer acknowledges a report within five business days. The maintainers
-then confirm the problem, agree a fix and a disclosure date with the reporter,
-and publish a security advisory with the fix. Reporters are credited in the
-advisory unless they ask not to be.
+A maintainer acknowledges each private report within five business days. The
+maintainers confirm the issue, coordinate a fix and disclosure date with the
+reporter, and publish a CVE and advisory through
+[GitHub Security Advisories](https://github.com/kslip-dev/kslip/security/advisories)
+when the patched release ships. Reporters receive credit in the advisory unless
+they ask not to be named.
 
 ## Supported versions
 
-Security fixes land on the `main` branch and ship in the release cut from
-`main`. See [RELEASES.md](RELEASES.md) for the versioning policy and release
-artifact verification instructions.
+Security fixes land on the `main` branch and ship in releases cut from `main`.
+See [RELEASES.md](RELEASES.md) for the versioning policy and Cosign signature
+verification instructions, and
+[security-insights.yml](https://github.com/kslip-dev/kslip/blob/main/security-insights.yml)
+for machine-readable security metadata.
