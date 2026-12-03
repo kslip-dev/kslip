@@ -191,7 +191,7 @@ func TestInventoryMetricsObserveAllClusterCRDs(t *testing.T) {
 		}
 	}
 
-	assertGaugePoint := func(metricName, attrKey, attrVal string, want int64) {
+	assertGaugePoint := func(metricName string, want int64, attrs ...attribute.KeyValue) {
 		t.Helper()
 		m, ok := metricsByName[metricName]
 		if !ok {
@@ -202,27 +202,36 @@ func TestInventoryMetricsObserveAllClusterCRDs(t *testing.T) {
 			t.Fatalf("metric %q has type %T, want Gauge[int64]", metricName, m.Data)
 		}
 		for _, dp := range gauge.DataPoints {
-			if val, exists := dp.Attributes.Value(attribute.Key(attrKey)); exists && val.AsString() == attrVal {
+			matched := true
+			for _, kv := range attrs {
+				val, exists := dp.Attributes.Value(kv.Key)
+				if !exists || val != kv.Value {
+					matched = false
+					break
+				}
+			}
+			if matched {
 				if dp.Value != want {
-					t.Errorf("%s{%s=%s} = %d, want %d", metricName, attrKey, attrVal, dp.Value, want)
+					t.Errorf("%s%v = %d, want %d", metricName, attrs, dp.Value, want)
 				}
 				return
 			}
 		}
-		t.Errorf("missing datapoint %s{%s=%s}", metricName, attrKey, attrVal)
+		t.Errorf("missing datapoint %s%v", metricName, attrs)
 	}
 
-	assertGaugePoint("kslip.agentclaims", "phase", "Bound", 1)
-	assertGaugePoint("kslip.agentclaims", "phase", "Pending", 1)
-	assertGaugePoint("kslip.agentset.replicas", "state", "desired", 4)
-	assertGaugePoint("kslip.agentset.replicas", "state", "bound", 3)
-	assertGaugePoint("kslip.assignments", "phase", "Running", 1)
-	assertGaugePoint("kslip.pathleases", "phase", "Held", 1)
-	assertGaugePoint("kslip.changes", "phase", "Building", 1)
-	assertGaugePoint("kslip.workflow.runs", "phase", "Running", 1)
-	assertGaugePoint("kslip.workflow.backlogs", "phase", "Paused", 1)
-	assertGaugePoint("kslip.workflow.schedules", "state", "suspended", 1)
-	assertGaugePoint("kslip.workflow.dispatches", "state", "active", 1)
+	assertGaugePoint("kslip.agentclaims", 1, attribute.String("phase", "Bound"))
+	assertGaugePoint("kslip.agentclaims", 1, attribute.String("phase", "Pending"))
+	assertGaugePoint("kslip.agentset.replicas", 4, attribute.String("state", "desired"))
+	assertGaugePoint("kslip.agentset.replicas", 3, attribute.String("state", "bound"))
+	assertGaugePoint("kslip.assignments", 1, attribute.String("phase", "Running"))
+	assertGaugePoint("kslip.pathleases", 1, attribute.String("phase", "Held"), attribute.String("mode", "Exclusive"))
+	assertGaugePoint("kslip.pathleases", 0, attribute.String("phase", "Held"), attribute.String("mode", "Ordered"))
+	assertGaugePoint("kslip.changes", 1, attribute.String("phase", "Building"))
+	assertGaugePoint("kslip.workflow.runs", 1, attribute.String("phase", "Running"))
+	assertGaugePoint("kslip.workflow.backlogs", 1, attribute.String("phase", "Paused"))
+	assertGaugePoint("kslip.workflow.schedules", 1, attribute.String("state", "suspended"))
+	assertGaugePoint("kslip.workflow.dispatches", 1, attribute.String("state", "active"))
 }
 
 func TestConfigValidationAndExporterResolution(t *testing.T) {
