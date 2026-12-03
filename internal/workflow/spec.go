@@ -45,6 +45,7 @@ const (
 	maxResultBytes = 16 << 10
 	maxGateLength  = 4096
 	maxGateCost    = 100_000
+	inputsFieldKey = "inputs"
 )
 
 var errGateRejected = errors.New("successWhen returned false")
@@ -383,7 +384,7 @@ func (contract stepContract) evaluate(inputs map[string]any, result *apiextensio
 	if err != nil {
 		return err
 	}
-	value, _, err := contract.gate.Eval(map[string]any{"inputs": inputs, "output": output})
+	value, _, err := contract.gate.Eval(map[string]any{inputsFieldKey: inputs, "output": output})
 	if err != nil {
 		return fmt.Errorf("evaluate successWhen: %w", err)
 	}

@@ -42,6 +42,7 @@ import (
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/backlog"
 	"github.com/kslip-dev/kslip/internal/change"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -103,9 +104,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	sched.Status.ObservedGeneration = sched.Generation
 	result, err := r.advance(ctx, sched)
 	if !equality.Semantic.DeepEqual(stored, &sched.Status) {
-		err = errors.Join(err, r.Status().Update(ctx, sched))
+		updateErr := r.Status().Update(ctx, sched)
+		if updateErr == nil {
+			recordScheduleMetrics(ctx, sched, stored)
+		}
+		err = errors.Join(err, updateErr)
 	}
 	return result, err
+}
+
+func recordScheduleMetrics(ctx context.Context, sched *v1.WorkflowSchedule, previous *v1.WorkflowScheduleStatus) {
+	last := sched.Status.LastRun
+	if last == nil || (previous.LastRun != nil && previous.LastRun.Cycle == last.Cycle) {
+		return
+	}
+	dur := time.Duration(-1)
+	if previous.LastScheduledTime != nil && last.FinishedAt != nil {
+		dur = max(0, last.FinishedAt.Sub(previous.LastScheduledTime.Time))
+	}
+	telemetry.RecordWorkflowScheduleCycle(ctx, string(sched.Spec.Mode), string(last.Phase), last.Reason, dur)
 }
 
 func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (ctrl.Result, error) {

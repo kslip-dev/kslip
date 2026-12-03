@@ -41,6 +41,7 @@ import (
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/gitlimit"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -154,11 +155,12 @@ func (r *Reconciler) gitLimiter() *gitlimit.Limiter {
 }
 
 func (s runState) save(ctx context.Context) error {
+	syncWorkflowTimestamps(s.run, metav1.NewTime(time.Now()))
 	syncWorkflowRunCondition(s.run)
 	if equality.Semantic.DeepEqual(s.stored, &s.run.Status) {
 		return nil
 	}
-	previousPhase := s.stored.Phase
+	previous := s.stored.DeepCopy()
 	// Update a copy to keep pointers to individual steps valid after the call.
 	snapshot := s.run.DeepCopy()
 	if err := s.Status().Update(ctx, snapshot); err != nil {
@@ -166,8 +168,134 @@ func (s runState) save(ctx context.Context) error {
 	}
 	snapshot.Status.DeepCopyInto(s.stored)
 	s.run.ResourceVersion = snapshot.ResourceVersion
-	s.recordWorkflowTransition(snapshot, previousPhase)
+	recordWorkflowMetrics(ctx, snapshot, previous)
+	s.recordWorkflowTransition(snapshot, previous.Phase)
 	return nil
+}
+
+func recordWorkflowMetrics(ctx context.Context, run *v1.WorkflowRun, previous *v1.WorkflowRunStatus) {
+	if previous.Phase != run.Status.Phase && run.Status.Phase.Terminal() {
+		telemetry.RecordWorkflowRunCompleted(ctx, string(run.Status.Phase), run.Status.Reason, runDuration(run))
+	}
+	if run.Spec.RepositoryLease != nil && previous.BaseCommit == "" && run.Status.BaseCommit != "" && run.Status.StartedAt != nil {
+		telemetry.RecordWorkflowRunLeaseWait(ctx, "repository", time.Since(run.Status.StartedAt.Time))
+	}
+	if run.Spec.Lease != nil && run.Status.StartedAt != nil &&
+		!anyStepStarted(previous.Steps) && anyStepStarted(run.Status.Steps) {
+		telemetry.RecordWorkflowRunLeaseWait(ctx, "scope", time.Since(run.Status.StartedAt.Time))
+	}
+	for i := range run.Status.Steps {
+		if i >= len(run.Spec.Steps) {
+			break
+		}
+		curr := &run.Status.Steps[i]
+		var prev *v1.WorkflowStepStatus
+		if i < len(previous.Steps) {
+			prev = &previous.Steps[i]
+		}
+		recordStepMetrics(ctx, run.Spec.Steps[i], curr, prev)
+	}
+}
+
+func recordStepMetrics(ctx context.Context, spec v1.WorkflowStep, curr, prev *v1.WorkflowStepStatus) {
+	if (prev == nil || prev.Phase != curr.Phase) && stepTerminal(curr.Phase) {
+		dur := time.Duration(-1)
+		if curr.StartedAt != nil && curr.FinishedAt != nil {
+			dur = max(0, curr.FinishedAt.Sub(curr.StartedAt.Time))
+		}
+		telemetry.RecordWorkflowStepCompleted(ctx, stepKind(spec), string(curr.Phase), curr.Reason, dur)
+	}
+	if curr.Verification == nil {
+		return
+	}
+	var prevAttempts []v1.WorkflowVerificationAttempt
+	if prev != nil && prev.Verification != nil {
+		prevAttempts = prev.Verification.Attempts
+	}
+	vKind := inputsFieldKey
+	if curr.Verification.CandidateCommit != "" {
+		vKind = "candidate"
+	}
+	for j, attempt := range curr.Verification.Attempts {
+		if attempt.Outcome == "" {
+			continue
+		}
+		if j < len(prevAttempts) && prevAttempts[j].Outcome != "" {
+			continue
+		}
+		dur := time.Duration(-1)
+		if attempt.StartedAt != nil && attempt.FinishedAt != nil {
+			dur = max(0, attempt.FinishedAt.Sub(attempt.StartedAt.Time))
+		}
+		telemetry.RecordVerifierAttempt(ctx, verifierMetricOutcome(attempt.Outcome), vKind, dur)
+	}
+}
+
+func runDuration(run *v1.WorkflowRun) time.Duration {
+	if run.Status.FinishedAt == nil {
+		return -1
+	}
+	if run.Status.StartedAt != nil {
+		return max(0, run.Status.FinishedAt.Sub(run.Status.StartedAt.Time))
+	}
+	if !run.CreationTimestamp.IsZero() {
+		return max(0, run.Status.FinishedAt.Sub(run.CreationTimestamp.Time))
+	}
+	return -1
+}
+
+func anyStepStarted(steps []v1.WorkflowStepStatus) bool {
+	return slices.ContainsFunc(steps, func(step v1.WorkflowStepStatus) bool { return step.StartedAt != nil })
+}
+
+func stepTerminal(phase v1.WorkflowStepPhase) bool {
+	return phase == v1.WorkflowStepSucceeded || phase == v1.WorkflowStepFailed || phase == v1.WorkflowStepCanceled
+}
+
+func stepKind(spec v1.WorkflowStep) string {
+	switch {
+	case spec.Agent != nil:
+		return "agent"
+	case spec.Verify != nil:
+		return "verify"
+	case spec.Land != nil:
+		return "land"
+	default:
+		return "unknown"
+	}
+}
+
+func verifierMetricOutcome(outcome string) string {
+	switch outcome {
+	case verificationPassed:
+		return "passed"
+	case verificationRejected:
+		return "rejected"
+	default:
+		return "infrastructure_error"
+	}
+}
+
+func syncWorkflowTimestamps(run *v1.WorkflowRun, now metav1.Time) {
+	if run.Status.StartedAt == nil && run.Status.Phase == v1.WorkflowRunRunning {
+		run.Status.StartedAt = new(now)
+	}
+	if run.Status.FinishedAt == nil && run.Status.Phase.Terminal() {
+		run.Status.FinishedAt = new(now)
+	}
+	for i := range run.Status.Steps {
+		step := &run.Status.Steps[i]
+		if step.StartedAt == nil &&
+			(step.Phase == v1.WorkflowStepDispatching || step.Phase == v1.WorkflowStepRunning ||
+				step.Phase == v1.WorkflowStepSucceeded || step.Phase == v1.WorkflowStepFailed) {
+			step.StartedAt = new(now)
+		}
+		if step.FinishedAt == nil &&
+			(step.Phase == v1.WorkflowStepSucceeded || step.Phase == v1.WorkflowStepFailed ||
+				step.Phase == v1.WorkflowStepCanceled) {
+			step.FinishedAt = new(now)
+		}
+	}
 }
 
 func syncWorkflowRunCondition(run *v1.WorkflowRun) {

@@ -45,6 +45,7 @@ import (
 
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -165,7 +166,7 @@ func (r *AgentClaimReconciler) observe(
 	session, err := r.Sessions.Get(ctx, id)
 	switch {
 	case errors.Is(err, kagent.ErrNotFound):
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, fmt.Sprintf("Session %s no longer exists", id))
+		return r.replace(ctx, claim, stored, "lost", corev1.EventTypeWarning, fmt.Sprintf("Session %s no longer exists", id))
 	case err != nil:
 		return ctrl.Result{}, true, r.failed(claim, err)
 	}
@@ -179,13 +180,13 @@ func (r *AgentClaimReconciler) observe(
 	case kagent.SessionCrashed:
 		return r.recover(ctx, claim, stored, agent, session)
 	case kagent.SessionDeleted:
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, fmt.Sprintf("Session %s was deleted", id))
+		return r.replace(ctx, claim, stored, "deleted", corev1.EventTypeWarning, fmt.Sprintf("Session %s was deleted", id))
 	default:
 		if err := r.discard(ctx, id); err != nil {
 			return ctrl.Result{}, true, r.failed(claim, err)
 		}
 		message := fmt.Sprintf("Session %s failed: %s", id, session.FailureReason)
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, message)
+		return r.replace(ctx, claim, stored, "failed", corev1.EventTypeWarning, message)
 	}
 }
 
@@ -211,7 +212,7 @@ func (r *AgentClaimReconciler) ready(
 			return ctrl.Result{}, true, r.failed(claim, err)
 		}
 		message := fmt.Sprintf("Agent %q was created again; Session %s belongs to its predecessor", agent.Name, session.ID)
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, message)
+		return r.replace(ctx, claim, stored, "agent_recreated", corev1.EventTypeWarning, message)
 	}
 
 	bound.Revision = session.Revision
@@ -271,7 +272,7 @@ func (r *AgentClaimReconciler) ready(
 	}
 	message := fmt.Sprintf("Agent %q compiled revision %s; replacing Session %s, which pins %s",
 		agent.Name, latest, session.ID, session.Revision)
-	return r.replace(ctx, claim, stored, corev1.EventTypeNormal, message)
+	return r.replace(ctx, claim, stored, "revision_update", corev1.EventTypeNormal, message)
 }
 
 // resetSession replaces a ready Session that an Assignment marked for reset
@@ -295,7 +296,7 @@ func (r *AgentClaimReconciler) resetSession(
 		return ctrl.Result{}, true, r.failed(claim, err)
 	}
 	message := fmt.Sprintf("Resetting Session %s after assignment per resetPolicy %s", session.ID, claim.Spec.ResetPolicy)
-	return r.replace(ctx, claim, stored, corev1.EventTypeNormal, message)
+	return r.replace(ctx, claim, stored, "reset", corev1.EventTypeNormal, message)
 }
 
 // recover restores a crashed Session to its last snapshot, and replaces it
@@ -314,9 +315,11 @@ func (r *AgentClaimReconciler) recover(
 		if err := r.discard(ctx, session.ID); err != nil {
 			return ctrl.Result{}, true, r.failed(claim, err)
 		}
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, fmt.Sprintf("Session %s crashed beyond recovery", session.ID))
+		telemetry.RecordAgentClaimRecovery(ctx, "failed")
+		return r.replace(ctx, claim, stored, "crashed", corev1.EventTypeWarning, fmt.Sprintf("Session %s crashed beyond recovery", session.ID))
 	case errors.Is(err, kagent.ErrNotFound):
-		return r.replace(ctx, claim, stored, corev1.EventTypeWarning, fmt.Sprintf("Session %s no longer exists", session.ID))
+		telemetry.RecordAgentClaimRecovery(ctx, "failed")
+		return r.replace(ctx, claim, stored, "lost", corev1.EventTypeWarning, fmt.Sprintf("Session %s no longer exists", session.ID))
 	case errors.Is(err, kagent.ErrBusy):
 		recovering()
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, true, nil
@@ -328,6 +331,7 @@ func (r *AgentClaimReconciler) recover(
 		recovering()
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, true, nil
 	}
+	telemetry.RecordAgentClaimRecovery(ctx, "recovered")
 	r.Recorder.Eventf(claim, nil, corev1.EventTypeNormal, "SessionRecovered", "Recover",
 		"Restored Session %s to its last snapshot after a crash", session.ID)
 	return r.ready(ctx, claim, stored, agent, reverted)
@@ -337,7 +341,8 @@ func (r *AgentClaimReconciler) recover(
 // before anything is requested, so a request is never repeated under a number
 // that an earlier Session used.
 func (r *AgentClaimReconciler) replace(
-	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus, eventType, message string,
+	ctx context.Context, claim *kslipv1alpha1.AgentClaim, stored *kslipv1alpha1.AgentClaimStatus,
+	rebindReason, eventType, message string,
 ) (ctrl.Result, bool, error) {
 	claim.Status.Session = nil
 	claim.Status.Replacing = false
@@ -350,6 +355,7 @@ func (r *AgentClaimReconciler) replace(
 	if err := r.store(ctx, claim, stored); err != nil {
 		return ctrl.Result{}, true, err
 	}
+	telemetry.RecordAgentClaimRebind(ctx, rebindReason)
 	r.Recorder.Eventf(claim, nil, eventType, "Rebinding", "Rebind", "%s", message)
 	return ctrl.Result{}, false, nil
 }
@@ -396,6 +402,8 @@ func (r *AgentClaimReconciler) request(
 		if storeErr := r.store(ctx, claim, stored); storeErr != nil {
 			return ctrl.Result{}, storeErr
 		}
+		telemetry.RecordAgentClaimBinding(ctx, "failed")
+		telemetry.RecordAgentClaimRebind(ctx, "request_spent")
 		return ctrl.Result{}, err
 	case errors.Is(err, kagent.ErrBusy):
 		unbound(kslipv1alpha1.ReasonSessionCreating, "kagent is creating the Session")
@@ -414,6 +422,7 @@ func (r *AgentClaimReconciler) request(
 		return ctrl.Result{RequeueAfter: r.RetryInterval}, nil
 	}
 	if !wasBound {
+		telemetry.RecordAgentClaimBinding(ctx, "bound")
 		r.Recorder.Eventf(claim, nil, corev1.EventTypeNormal, "Bound", "Bind",
 			"Bound to Session %s at revision %s", session.ID, session.Revision)
 	}

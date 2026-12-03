@@ -331,6 +331,160 @@ func TestTargetAdvancedRepairRefreshesBaseCommit(t *testing.T) {
 	}
 }
 
+func TestRenderLandlessRepositoryRecipeAndDynamicLeaseOverride(t *testing.T) {
+	rec := recipe{
+		Inputs:  []string{"issue"},
+		Timeout: "30m",
+		Mode:    v1.PathLeaseOrdered,
+		Reads:   []v1.PathPattern{"api/**"},
+		Steps: []v1.WorkflowStep{
+			{
+				Name: "build",
+				Agent: &v1.WorkflowAgentStep{
+					Group:        "builder",
+					Instructions: "Open a PR branch for issue ${issue}.",
+				},
+			},
+			{
+				Name:      "verify",
+				DependsOn: []string{"build"},
+				Verify: &v1.WorkflowVerifyStep{
+					Verifier:        "unit-tests",
+					CandidateBranch: &v1.WorkflowFieldRef{Step: "build", Field: "candidateBranch"},
+					Commit:          &v1.WorkflowFieldRef{Step: "build", Field: "commit"},
+				},
+			},
+			{
+				Name:      "open-pr",
+				DependsOn: []string{"verify"},
+				Agent: &v1.WorkflowAgentStep{
+					Group:        "pr-author",
+					Instructions: "Open pull request.",
+				},
+			},
+		},
+	}
+	backlog := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:     "pr-team",
+			Repository:   "https://git.example.com/team/app.git",
+			TargetBranch: "main",
+		},
+	}
+	item := v1.WorkflowBacklogItem{
+		Name:   "pr-42",
+		Inputs: map[string]v1.WorkflowRecipeInput{"issue": "42"},
+		Lease: &v1.WorkflowLeaseOverride{
+			Mode:   v1.PathLeaseExclusive,
+			Reads:  []v1.PathPattern{"pkg/shared/**"},
+			Writes: []v1.PathPattern{"pkg/auth/**", "pkg/session/**"},
+		},
+	}
+
+	rendered, err := renderRecipe(rec, backlog, item, nil)
+	if err != nil {
+		t.Fatalf("render landless repository recipe with lease override: %v", err)
+	}
+	if rendered.RepositoryLease == nil {
+		t.Fatal("expected RepositoryLease")
+	}
+	if rendered.RepositoryLease.Mode != v1.PathLeaseExclusive {
+		t.Fatalf("Mode = %q, want Exclusive", rendered.RepositoryLease.Mode)
+	}
+	if len(rendered.RepositoryLease.Reads) != 1 || rendered.RepositoryLease.Reads[0] != "pkg/shared/**" {
+		t.Fatalf("Reads = %+v, want [pkg/shared/**]", rendered.RepositoryLease.Reads)
+	}
+	if len(rendered.RepositoryLease.Writes) != 2 || rendered.RepositoryLease.Writes[1] != "pkg/session/**" {
+		t.Fatalf("Writes = %+v, want 2 overridden write paths", rendered.RepositoryLease.Writes)
+	}
+
+	// Without item.Lease.Writes and with empty recipe writes, rendering must fail.
+	itemNoWrites := v1.WorkflowBacklogItem{Name: "missing-writes", Inputs: item.Inputs}
+	if _, err := renderRecipe(rec, backlog, itemNoWrites, nil); err == nil {
+		t.Fatal("renderRecipe succeeded with no write paths, want invalid recipe error")
+	}
+
+	// A landing step that is not last or lacks verification must still be rejected.
+	badLand := rec
+	badLand.Writes = []v1.PathPattern{"pkg/**"}
+	badLand.Steps = []v1.WorkflowStep{
+		{Name: "land", Land: &v1.WorkflowLandStep{Verification: "verify"}},
+		{Name: "after", DependsOn: []string{"land"}, Agent: &v1.WorkflowAgentStep{Group: "g", Instructions: "After."}},
+	}
+	if _, err := renderRecipe(badLand, backlog, itemNoWrites, nil); err == nil {
+		t.Fatal("renderRecipe accepted non-terminal land step, want invalid recipe error")
+	}
+}
+
+func TestRenderInstructionsExceed8192AndCompactRetryContextSafely(t *testing.T) {
+	// Instructions well above 8,192 characters render cleanly up to the 48 KiB prompt ceiling.
+	longInstructions := strings.Repeat("Detailed agent instructions line.\n", 600) // ~20 KiB
+	rec := recipe{
+		Inputs: []string{"task"},
+		Steps: []v1.WorkflowStep{{
+			Name:  "work",
+			Agent: &v1.WorkflowAgentStep{Group: "eng", Instructions: longInstructions},
+		}},
+	}
+	backlog := &v1.WorkflowBacklog{Spec: v1.WorkflowBacklogSpec{AgentSet: "team"}}
+	item := v1.WorkflowBacklogItem{Name: "long", Inputs: map[string]v1.WorkflowRecipeInput{"task": "refactor"}}
+
+	rendered, err := renderRecipe(rec, backlog, item, nil)
+	if err != nil {
+		t.Fatalf("render 20 KiB instructions: %v", err)
+	}
+	if len(rendered.Steps[0].Agent.Instructions) <= 8192 {
+		t.Fatalf("expected rendered instructions > 8192 bytes, got %d", len(rendered.Steps[0].Agent.Instructions))
+	}
+
+	// Near the 48 KiB ceiling, heavy carry-forward output and many prior attempts compact cleanly
+	// without failing the recipe or dropping declared inputs.
+	nearLimit := strings.Repeat("x", maxRenderedInstructionsBytes-512)
+	recNear := recipe{
+		Inputs: []string{"task"},
+		Steps: []v1.WorkflowStep{{
+			Name:  "work",
+			Agent: &v1.WorkflowAgentStep{Group: "eng", Instructions: nearLimit},
+		}},
+	}
+	prior := make([]v1.WorkflowBacklogAttempt, 6)
+	for i := range prior {
+		prior[i] = v1.WorkflowBacklogAttempt{
+			CandidateCommit: strings.Repeat("a", 40),
+			Message:         strings.Repeat("diagnostic detail ", 40),
+		}
+	}
+	cycleCtx := &ScheduleCycleContext{
+		Cycle:       4,
+		LastPhase:   "Succeeded",
+		LastReason:  "Completed",
+		LastMessage: strings.Repeat("cycle message ", 30),
+		PriorOutput: json.RawMessage(`{"blob":"` + strings.Repeat("z", 3500) + `"}`),
+	}
+	compacted, err := renderRecipeWithCycle(recNear, backlog, item, prior, cycleCtx)
+	if err != nil {
+		t.Fatalf("expected retry/carry-forward context to compact cleanly, got error: %v", err)
+	}
+	if len(compacted.Steps[0].Agent.Instructions) > maxRenderedInstructionsBytes {
+		t.Fatalf("compacted instructions = %d bytes, exceed %d", len(compacted.Steps[0].Agent.Instructions), maxRenderedInstructionsBytes)
+	}
+	ctx := parseInstructionContext(t, compacted.Steps[0].Agent.Instructions)
+	if ctx.Inputs["task"] != "refactor" {
+		t.Fatalf("declared inputs lost during compaction: %+v", ctx.Inputs)
+	}
+
+	// Base instructions that alone exceed 48 KiB are still rejected with ErrInvalidRecipe.
+	tooLong := recipe{
+		Steps: []v1.WorkflowStep{{
+			Name:  "work",
+			Agent: &v1.WorkflowAgentStep{Group: "eng", Instructions: strings.Repeat("a", maxRenderedInstructionsBytes+1)},
+		}},
+	}
+	if _, err := renderRecipe(tooLong, backlog, v1.WorkflowBacklogItem{Name: "oversized"}, nil); err == nil {
+		t.Fatal("renderRecipe accepted instructions exceeding 48 KiB, want error")
+	}
+}
+
 func parseInstructionContext(t *testing.T, instructions string) instructionContext {
 	t.Helper()
 	const marker = "Recipe inputs (JSON):\n"

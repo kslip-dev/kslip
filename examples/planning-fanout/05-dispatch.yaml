@@ -24,12 +24,15 @@ spec:
     component: component
     title: title
     instructions: instructions
+  readsField: reads
+  writesField: writes
   repository: https://git.example.com/team/checkout.git
   targetBranch: main
   gitCredentialsSecretRef:
     name: checkout-git-credentials
     key: authorization-header
   repairAttempts: 2
+  transientRetries: 2
   backlogTimeoutSeconds: 5400
   maxConcurrent: 4
   maxItemsPerRun: 6

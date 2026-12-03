@@ -6,6 +6,7 @@
 |---|---|
 | [Quickstart](quickstart.md) | Install kslip, watch PathLease conflict arbitration live, bind an AgentSet, and dispatch an Assignment. |
 | [Install](install.md) | Preparing kagent, building the image, installing the chart, reading metrics, uninstalling. |
+| [Observability and metrics](observability.md) | OpenTelemetry OTLP push, Prometheus `/metrics`, full controller metric catalog, and cardinality rules. |
 | [Designing agent teams and software factories](guides/software-factory.md) | Maker/judge separation, `resetPolicy` by role, direct landing vs. GitHub PR review, planning fan-out, and layering domain controllers. |
 | [Building controllers and verifiers](guides/controllers.md) | Condition checks, recipe instruction budgets, shared JSON Schemas, fail-fast MCP dispatchers, multi-mode verifiers, and circuit breaking. |
 | [Development](development.md) | Repository layout, changing the API, testing, and the checks a change must pass. |

@@ -132,6 +132,25 @@
             }
           }
         },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "metricsExporter": {
+              "type": "string"
+            },
+            "otlpEndpoint": {
+              "type": "string"
+            },
+            "otlpProtocol": {
+              "type": "string",
+              "enum": ["", "grpc", "http/protobuf"]
+            },
+            "metricExportInterval": {
+              "type": "string"
+            }
+          }
+        },
         "extraArgs": {
           "type": "array",
           "items": {

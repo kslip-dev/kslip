@@ -40,6 +40,7 @@ import (
 
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/pathset"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 var (
@@ -284,6 +285,14 @@ func (r *PathLeaseReconciler) report(
 	}
 	if status.Phase == previous {
 		return nil
+	}
+	telemetry.RecordPathLeaseTransition(ctx, string(status.Phase), string(lease.Spec.Mode))
+	if status.Phase == kslipv1alpha1.PathLeaseHeld && !lease.CreationTimestamp.IsZero() {
+		now := time.Now()
+		if r.Now != nil {
+			now = r.Now()
+		}
+		telemetry.RecordPathLeaseWait(ctx, string(lease.Spec.Mode), now.Sub(lease.CreationTimestamp.Time))
 	}
 	switch status.Phase {
 	case kslipv1alpha1.PathLeaseHeld:

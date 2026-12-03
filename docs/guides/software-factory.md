@@ -51,6 +51,9 @@ kslip supports two Git delivery topologies:
    [`WorkflowDispatch`](../concepts/workflowdispatch.md):
    - An authoring workflow runs `build -> (verify || ai-review) -> open-pr` and
      finishes immediately, releasing seats and path leases while humans review.
+     Repository-backed recipes can omit `land` to pin `baseCommit`, run
+     candidate `Verifier` Jobs, and open pull requests without landing directly
+     on the target branch.
    - An `Interval` `WorkflowSchedule` with `carryForwardOutput: true` inspects
      open managed PRs and ready issues, emitting structured arrays for
      `changesRequested`, `readyToMerge`, and `nextTasks`.
@@ -69,10 +72,11 @@ from execution:
 - Run the planning council (`research || audit -> prioritize -> plan`) under a
   non-Git `scope` lease with `carryForwardOutput: true`.
 - Let `WorkflowDispatch` route each item in `plan.workItems` to a specialist
-  `AgentSet` via `agentSetField`, falling back to a core team
+  `AgentSet` via `agentSetField`, supply per-item dynamic path leases via
+  `readsField`, `writesField`, and `modeField`, fall back to a core team
   (`fallbackToDefaultAgentSet: true`) when a specialist team has zero bound
-  seats, deduplicating active work with `dedupeKeyField`, and capping
-  concurrency with `maxConcurrent`.
+  seats, deduplicate active work with `dedupeKeyField`, and cap concurrency
+  with `maxConcurrent`.
 - Size the planning schedule's `cooldownSeconds` against downstream delivery
   duration. A planning loop that cycles faster than backlogs land wastes tokens
   re-evaluating in-flight items.

@@ -80,7 +80,9 @@ data:
               "component": {"type": "string", "minLength": 1},
               "title": {"type": "string", "minLength": 1},
               "targetAgentSet": {"type": "string", "minLength": 1},
-              "instructions": {"type": "string", "minLength": 1}
+              "instructions": {"type": "string", "minLength": 1},
+              "reads": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "writes": {"type": "array", "items": {"type": "string", "minLength": 1}}
             },
             "required": ["name", "issueNumber", "component", "title", "targetAgentSet", "instructions"]
           }

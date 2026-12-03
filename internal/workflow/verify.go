@@ -234,7 +234,10 @@ func (s runState) planVerificationAttempt(step *v1.WorkflowStepStatus) {
 	ordinal := len(evidence.Attempts) + 1
 	// Job names must fit the DNS label used for the Job's Pod selector.
 	key := s.childKey("verify", fmt.Sprintf("%d-%d", s.stepIndex(step.Name), ordinal))
-	evidence.Attempts = append(evidence.Attempts, v1.WorkflowVerificationAttempt{Job: key.Name})
+	evidence.Attempts = append(evidence.Attempts, v1.WorkflowVerificationAttempt{
+		Job:       key.Name,
+		StartedAt: new(metav1.NewTime(time.Now())),
+	})
 	step.Phase = v1.WorkflowStepRunning
 	step.Reason = "Verifying"
 }
@@ -405,7 +408,9 @@ func (s runState) failedVerification(ctx context.Context, job *batchv1.Job) (str
 
 func (s runState) finishVerification(spec *v1.WorkflowVerifyStep, step *v1.WorkflowStepStatus, outcome string) (bool, error) {
 	attempts := step.Verification.Attempts
-	attempts[len(attempts)-1].Outcome = outcome
+	last := &attempts[len(attempts)-1]
+	last.Outcome = outcome
+	last.FinishedAt = new(metav1.NewTime(time.Now()))
 	switch outcome {
 	case verificationPassed:
 		step.Phase = v1.WorkflowStepSucceeded

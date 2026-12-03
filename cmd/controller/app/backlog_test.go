@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -394,6 +395,148 @@ steps:
 	g.Expect(badQueue.Status.Phase).To(Equal(v1.BacklogPaused))
 	g.Expect(badQueue.Status.Reason).To(Equal("InvalidRecipe"))
 	g.Expect(badQueue.Status.Message).To(ContainSubstring("must be immutable"))
+}
+
+func TestLandlessRepositoryBacklogSucceedsAndSupportsDynamicLeaseAndTransientRetries(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "backlog-enhancements-"
+	createWorkflowTestObject(t, g, kube, ns)
+
+	immutable := true
+	recipeMap := &corev1.ConfigMap{
+		Immutable: &immutable,
+		Data: map[string]string{"recipe.yaml": `
+inputs: [issue]
+timeout: 30m
+mode: Ordered
+reads: ["api/**"]
+steps:
+  - name: build
+    agent:
+      group: builder
+      instructions: Build candidate for issue ${issue}.
+  - name: verify
+    dependsOn: [build]
+    verify:
+      verifier: unit-tests
+      candidateBranch: {step: build, field: candidateBranch}
+      commit: {step: build, field: commit}
+  - name: open-pr
+    dependsOn: [verify]
+    agent:
+      group: pr-author
+      instructions: Open PR for issue ${issue}.
+`},
+	}
+	recipeMap.Namespace, recipeMap.Name = ns.Name, "pr-landless-v1"
+	createWorkflowTestObject(t, g, kube, recipeMap)
+
+	// CEL rejects item.lease without scope or repository.
+	invalidLease := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:       "pr-team",
+			TimeoutSeconds: 600,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:   "bad",
+				Recipe: v1.WorkflowRecipeReference{Name: recipeMap.Name, Key: "recipe.yaml"},
+				Lease:  &v1.WorkflowLeaseOverride{Writes: []v1.PathPattern{"pkg/**"}},
+			}},
+		},
+	}
+	invalidLease.Namespace, invalidLease.Name = ns.Name, "invalid-lease-target"
+	g.Expect(kube.Create(ctx, invalidLease)).NotTo(Succeed())
+
+	backoffSeconds := int32(20)
+	queue := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:       "pr-team",
+			Repository:     "https://git.example.com/team/checkout.git",
+			TargetBranch:   "main",
+			TimeoutSeconds: 3600,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:   "issue-42",
+				Recipe: v1.WorkflowRecipeReference{Name: recipeMap.Name, Key: "recipe.yaml"},
+				Inputs: map[string]v1.WorkflowRecipeInput{"issue": "42"},
+				Lease: &v1.WorkflowLeaseOverride{
+					Mode:   v1.PathLeaseExclusive,
+					Writes: []v1.PathPattern{"pkg/auth/**", "pkg/tokens/**"},
+				},
+				RepairAttempts:          0,
+				TransientRetries:        2,
+				TransientBackoffSeconds: &backoffSeconds,
+			}},
+		},
+	}
+	queue.Namespace, queue.Name = ns.Name, "pr-landless-backlog"
+	createWorkflowTestObject(t, g, kube, queue)
+
+	now := time.Now()
+	key := client.ObjectKeyFromObject(queue)
+	reconcile := func(passes int) {
+		for range passes {
+			r := &backlog.Reconciler{Client: kube, APIReader: kube, Now: func() time.Time { return now }}
+			_, recErr := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			g.Expect(recErr).NotTo(HaveOccurred())
+		}
+		g.Expect(kube.Get(ctx, key, queue)).To(Succeed())
+	}
+
+	// Attempt 1 renders a RepositoryLease with dynamic overrides and no land step.
+	reconcile(4)
+	g.Expect(queue.Status.StartedAt).NotTo(BeNil())
+	attempt1 := newestBacklogRun(t, kube, queue)
+	g.Expect(attempt1.Spec.RepositoryLease).NotTo(BeNil())
+	g.Expect(attempt1.Spec.RepositoryLease.Mode).To(Equal(v1.PathLeaseExclusive))
+	g.Expect(attempt1.Spec.RepositoryLease.Writes).To(Equal([]v1.PathPattern{"pkg/auth/**", "pkg/tokens/**"}))
+
+	// Fail attempt 1 with a transient infrastructure error -> waits for backoff before attempt 2.
+	attempt1.Status.Phase = v1.WorkflowRunFailed
+	attempt1.Status.Reason = "VerificationInfrastructureError"
+	attempt1.Status.Message = "verifier pod evicted"
+	g.Expect(kube.Status().Update(ctx, attempt1)).To(Succeed())
+
+	reconcile(2)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogRunning))
+	g.Expect(queue.Status.Reason).To(Equal("WaitingForRetry"))
+	g.Expect(queue.Status.NextRetryAt).NotTo(BeNil())
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(1))
+	g.Expect(queue.Status.Items[0].Attempts[0].FinishedAt).NotTo(BeNil())
+
+	// Advance clock past 20s backoff -> attempt 2 is created.
+	now = now.Add(25 * time.Second)
+	reconcile(2)
+	g.Expect(queue.Status.NextRetryAt).To(BeNil())
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(2))
+	attempt2 := newestBacklogRun(t, kube, queue)
+	g.Expect(attempt2.UID).NotTo(Equal(attempt1.UID))
+
+	// Fail attempt 2 with a transient AssignmentFailed (SessionLost) -> retries after backoff.
+	attempt2.Status.Phase = v1.WorkflowRunFailed
+	attempt2.Status.Reason = "AssignmentFailed"
+	attempt2.Status.Message = "step build: SessionLost: The seat lost its selected Session"
+	g.Expect(kube.Status().Update(ctx, attempt2)).To(Succeed())
+
+	reconcile(2)
+	g.Expect(queue.Status.Reason).To(Equal("WaitingForRetry"))
+	now = now.Add(25 * time.Second)
+	reconcile(2)
+	g.Expect(queue.Status.Items[0].Attempts).To(HaveLen(3))
+	attempt3 := newestBacklogRun(t, kube, queue)
+
+	// Attempt 3 succeeds WITHOUT a LandedCommit -> landless repository backlog completes!
+	attempt3.Status.Phase = v1.WorkflowRunSucceeded
+	attempt3.Status.Reason = "Completed"
+	g.Expect(kube.Status().Update(ctx, attempt3)).To(Succeed())
+
+	reconcile(2)
+	g.Expect(queue.Status.Phase).To(Equal(v1.BacklogSucceeded))
+	g.Expect(queue.Status.Reason).To(Equal("Completed"))
+	g.Expect(queue.Status.FinishedAt).NotTo(BeNil())
+	g.Expect(queue.Status.LastPublishedCommit).To(BeEmpty())
 }
 
 func getBacklogSample(t *testing.T) *v1.WorkflowBacklog {

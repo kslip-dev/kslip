@@ -48,6 +48,7 @@ import (
 
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -531,7 +532,7 @@ func (r *Reconciler) observe(
 		if previous.TaskID == "" && task.ID != "" {
 			recordDispatch(work)
 		}
-		r.recordAssignmentTransition(work, previous.Phase)
+		r.recordAssignmentTransition(ctx, work, previous.Phase)
 	}
 	return changed(), err
 }
@@ -602,7 +603,7 @@ func (r *Reconciler) status(
 	if err := r.Status().Update(ctx, work); err != nil {
 		return err
 	}
-	r.recordAssignmentTransition(work, previous)
+	r.recordAssignmentTransition(ctx, work, previous)
 	return nil
 }
 
@@ -621,8 +622,20 @@ func syncAssignmentCondition(work *kslipv1alpha1.Assignment) {
 	})
 }
 
-func (r *Reconciler) recordAssignmentTransition(work *kslipv1alpha1.Assignment, previous kslipv1alpha1.AssignmentPhase) {
-	if r.Recorder == nil || previous == work.Status.Phase {
+func (r *Reconciler) recordAssignmentTransition(
+	ctx context.Context, work *kslipv1alpha1.Assignment, previous kslipv1alpha1.AssignmentPhase,
+) {
+	if previous == work.Status.Phase {
+		return
+	}
+	if work.Status.Phase.Terminal() {
+		dur := time.Duration(-1)
+		if !work.CreationTimestamp.IsZero() {
+			dur = max(0, time.Since(work.CreationTimestamp.Time))
+		}
+		telemetry.RecordAssignmentCompleted(ctx, string(work.Status.Phase), work.Status.Reason, dur)
+	}
+	if r.Recorder == nil {
 		return
 	}
 	reason := conditionReason(work.Status.Reason, string(work.Status.Phase))

@@ -53,6 +53,9 @@ type WorkflowDispatchSource struct {
 // +kubebuilder:validation:XValidation:rule="has(self.repository)==has(self.targetBranch)",message="set repository with targetBranch"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scope)&&has(self.repository))",message="set at most one of scope and repository"
 // +kubebuilder:validation:XValidation:rule="!has(self.gitCredentialsSecretRef)||has(self.repository)",message="credentials need repo"
+// +kubebuilder:validation:XValidation:rule="!has(self.readsField)||has(self.scope)||has(self.repository)",message="needs scope or repo"
+// +kubebuilder:validation:XValidation:rule="!has(self.writesField)||has(self.scope)||has(self.repository)",message="needs scope or repo"
+// +kubebuilder:validation:XValidation:rule="!has(self.modeField)||has(self.scope)||has(self.repository)",message="needs scope or repo"
 type WorkflowDispatchSpec struct {
 	// Source identifies the upstream WorkflowRuns and output array to fan out.
 	Source WorkflowDispatchSource `json:"source"`
@@ -95,6 +98,24 @@ type WorkflowDispatchSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=16
 	InputMappings map[string]string `json:"inputMappings,omitempty"`
+	// ReadsField names an optional field on each item supplying PathLease read
+	// patterns (a JSON string array or single string) that override the recipe's reads.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	ReadsField string `json:"readsField,omitempty"`
+	// WritesField names an optional field on each item supplying PathLease write
+	// patterns (a JSON string array or single string) that override the recipe's writes.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	WritesField string `json:"writesField,omitempty"`
+	// ModeField names an optional string field on each item supplying the PathLease
+	// mode (Ordered or Exclusive) that overrides the recipe's mode.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	ModeField string `json:"modeField,omitempty"`
 	// Scope identifies an optional non-Git PathLease domain passed to spawned
 	// WorkflowBacklogs. Mutually exclusive with repository.
 	// +optional
@@ -122,6 +143,18 @@ type WorkflowDispatchSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3
 	RepairAttempts int32 `json:"repairAttempts,omitempty"`
+	// TransientRetries sets the transient infrastructure retry budget on each
+	// spawned WorkflowBacklogItem.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=5
+	TransientRetries int32 `json:"transientRetries,omitempty"`
+	// TransientBackoffSeconds sets the delay before starting a transient retry on
+	// each spawned WorkflowBacklogItem.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=600
+	TransientBackoffSeconds *int32 `json:"transientBackoffSeconds,omitempty"`
 	// BacklogTimeoutSeconds sets timeoutSeconds on each spawned WorkflowBacklog.
 	// Defaults to 3600 seconds.
 	// +optional

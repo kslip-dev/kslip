@@ -40,9 +40,14 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 | `recipe` | Reference to an immutable recipe ConfigMap (`name`, `key`). |
 | `inputs` | Static base recipe inputs merged with `inputMappings`. |
 | `inputMappings` | Maps recipe input parameter names to top-level item JSON field names (up to 16 combined inputs). |
+| `readsField` | Optional item field holding PathLease read patterns (JSON string array or single string) that override the recipe's `reads` via `item.lease.reads`. Requires `scope` or `repository`. |
+| `writesField` | Optional item field holding PathLease write patterns (JSON string array or single string) that override the recipe's `writes` via `item.lease.writes`. Requires `scope` or `repository`. |
+| `modeField` | Optional item field holding the PathLease mode (`Ordered` or `Exclusive`) that overrides the recipe's `mode` via `item.lease.mode`. Requires `scope` or `repository`. |
 | `scope` | Optional non-Git PathLease scope passed to spawned backlogs. Mutually exclusive with `repository`. |
 | `repository`, `targetBranch`, `gitCredentialsSecretRef` | Optional Git repository target passed to spawned backlogs. Mutually exclusive with `scope`. |
 | `repairAttempts` | Repair retry budget (0 to 3) passed to each spawned `WorkflowBacklogItem`. |
+| `transientRetries` | Transient infrastructure retry budget (0 to 5) passed to each spawned `WorkflowBacklogItem`. |
+| `transientBackoffSeconds` | Optional backoff delay in seconds (0 to 600, default 30) before each transient retry on spawned backlogs. |
 | `backlogTimeoutSeconds` | Timeout in seconds for each spawned `WorkflowBacklog` (defaults to 3600). |
 | `maxConcurrent` | Maximum active owned `WorkflowBacklog`s at once (defaults to 4, max 32). |
 | `maxItemsPerRun` | Maximum items fanned out from one source `WorkflowRun` (defaults to 8, max 16). |

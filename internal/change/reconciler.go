@@ -40,6 +40,7 @@ import (
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/gitlimit"
 	"github.com/kslip-dev/kslip/internal/seat"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -120,7 +121,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !equality.Semantic.DeepEqual(run.stored, &change.Status) {
 		updateErr := r.Status().Update(ctx, change)
 		if updateErr == nil {
-			r.recordChangeTransition(change, run.stored.Phase)
+			r.recordChangeTransition(ctx, change, run.stored.Phase)
 		}
 		err = errors.Join(err, updateErr)
 	}
@@ -149,8 +150,18 @@ func syncChangeCondition(change *v1.Change) {
 	})
 }
 
-func (r *Reconciler) recordChangeTransition(change *v1.Change, previous v1.ChangePhase) {
-	if r.Recorder == nil || previous == change.Status.Phase {
+func (r *Reconciler) recordChangeTransition(ctx context.Context, change *v1.Change, previous v1.ChangePhase) {
+	if previous == change.Status.Phase {
+		return
+	}
+	if change.Status.Phase.Terminal() {
+		dur := time.Duration(-1)
+		if !change.CreationTimestamp.IsZero() {
+			dur = max(0, time.Since(change.CreationTimestamp.Time))
+		}
+		telemetry.RecordChangeCompleted(ctx, string(change.Status.Phase), change.Status.Reason, dur)
+	}
+	if r.Recorder == nil {
 		return
 	}
 	reason := change.Status.Reason

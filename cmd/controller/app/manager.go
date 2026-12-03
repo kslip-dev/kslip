@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/kslip-dev/kslip/internal/kagent"
 	"github.com/kslip-dev/kslip/internal/schedule"
 	"github.com/kslip-dev/kslip/internal/seat"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 	"github.com/kslip-dev/kslip/internal/workflow"
 )
 
@@ -79,6 +81,21 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	if err := opts.VerifierPods.Validate(); err != nil {
 		return nil, err
 	}
+	telCfg := opts.Telemetry
+	telCfg.ServiceVersion = BuildInfo().Version
+	telCfg.EnablePrometheus = opts.MetricsBindAddress != "" && opts.MetricsBindAddress != "0"
+	if err := telCfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate telemetry options: %w", err)
+	}
+	telProvider, err := telemetry.Init(context.Background(), telCfg, ctrlmetrics.Registry)
+	if err != nil {
+		return nil, fmt.Errorf("initialize telemetry: %w", err)
+	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, telProvider.Shutdown(context.Background()))
+		}
+	}()
 	sessions, err := kagent.NewClient(opts.Kagent)
 	if err != nil {
 		return nil, err
@@ -177,19 +194,29 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	if err := addWorkControllers(mgr, opts, gateway); err != nil {
 		return nil, err
 	}
-	return &controllerManager{Manager: mgr, sessions: sessions, gateway: gateway}, nil
+	if mp := telProvider.MeterProvider(); mp != nil {
+		reg, err := telemetry.RegisterInventoryMetrics(mp, mgr.GetCache())
+		if err != nil {
+			return nil, fmt.Errorf("register inventory metrics: %w", err)
+		}
+		telProvider.TrackRegistration(reg)
+	}
+	return &controllerManager{Manager: mgr, sessions: sessions, gateway: gateway, telemetry: telProvider}, nil
 }
 
 type controllerManager struct {
 	ctrl.Manager
-	sessions *kagent.Client
-	gateway  *kagent.Gateway
+	sessions  *kagent.Client
+	gateway   *kagent.Gateway
+	telemetry *telemetry.Provider
 }
 
 func (m *controllerManager) Start(ctx context.Context) error {
 	// Keep connections available while the reconcilers drain.
 	err := m.Manager.Start(ctx)
-	return errors.Join(err, m.gateway.Close(), m.sessions.Close())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(err, m.telemetry.Shutdown(shutdownCtx), m.gateway.Close(), m.sessions.Close())
 }
 
 func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway) error {

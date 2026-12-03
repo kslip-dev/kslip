@@ -55,6 +55,18 @@ controller:
       scrapeTimeout: ""
       # Skip TLS certificate verification for self-signed metrics certificates.
       insecureSkipVerify: true
+  telemetry:
+    # Comma-separated OpenTelemetry metric exporters: prometheus, otlp, or none.
+    # Empty defers to OTEL_METRICS_EXPORTER (prometheus when metrics are enabled,
+    # plus otlp when an OTLP endpoint is configured).
+    metricsExporter: ""
+    # OTLP collector endpoint for metrics export (for example,
+    # http://otel-collector.monitoring.svc.cluster.local:4317).
+    otlpEndpoint: ""
+    # OTLP transport protocol for metrics export: grpc or http/protobuf.
+    otlpProtocol: ""
+    # OTLP periodic export interval (for example, 30s). Empty uses the SDK default.
+    metricExportInterval: ""
   # Additional command-line arguments for the controller manager.
   extraArgs: []
   # Trusted verifier names and their image references pinned by SHA-256 digest.

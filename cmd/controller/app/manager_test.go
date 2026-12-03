@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,7 @@ import (
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/kagent"
 	"github.com/kslip-dev/kslip/internal/kagent/fake"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 	"github.com/kslip-dev/kslip/internal/testenv"
 )
 
@@ -324,7 +326,20 @@ func TestManagerServesMetricsWithoutAuthenticationWhenInsecure(t *testing.T) {
 	start(t, opts)
 
 	g.Eventually(func(g Gomega) {
-		g.Expect(status(g, http.DefaultClient, "http://"+opts.MetricsBindAddress+"/metrics")).To(Equal(http.StatusOK))
+		resp, err := http.Get("http://" + opts.MetricsBindAddress + "/metrics")
+		g.Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = resp.Body.Close() }()
+		g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		body, err := io.ReadAll(resp.Body)
+		g.Expect(err).NotTo(HaveOccurred())
+		text := string(body)
+		g.Expect(text).To(ContainSubstring("kslip_build_info"))
+		g.Expect(text).To(ContainSubstring("kslip_agentclaims"))
+		g.Expect(text).To(ContainSubstring("kslip_agentset_replicas"))
+		g.Expect(text).To(ContainSubstring("kslip_workflow_runs"))
+		g.Expect(text).To(ContainSubstring("kslip_workflow_backlogs"))
+		g.Expect(text).To(ContainSubstring("kslip_workflow_schedules"))
+		g.Expect(text).To(ContainSubstring("kslip_workflow_dispatches"))
 	}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 }
 
@@ -386,6 +401,10 @@ func TestOptionsFlags(t *testing.T) {
 		"--callback-url=http://kslip-callback.kslip-system.svc:8080",
 		"--callback-jwks-url=http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		"--callback-issuer=kagent",
+		"--otel-metrics-exporter=prometheus,otlp",
+		"--otel-exporter-otlp-endpoint=http://otel-collector.monitoring.svc:4317",
+		"--otel-exporter-otlp-protocol=grpc",
+		"--otel-metric-export-interval=30s",
 	})).To(Succeed())
 	g.Expect(parsed).To(Equal(Options{
 		MetricsBindAddress:      ":8443",
@@ -405,6 +424,12 @@ func TestOptionsFlags(t *testing.T) {
 		CallbackURL:         "http://kslip-callback.kslip-system.svc:8080",
 		CallbackKeysURL:     "http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		CallbackIssuer:      "kagent",
+		Telemetry: telemetry.Config{
+			MetricsExporter: "prometheus,otlp",
+			OTLPEndpoint:    "http://otel-collector.monitoring.svc:4317",
+			OTLPProtocol:    "grpc",
+			ExportInterval:  30 * time.Second,
+		},
 	}))
 }
 

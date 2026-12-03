@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 	"github.com/kslip-dev/kslip/internal/workflow"
 )
 
@@ -68,6 +69,8 @@ type Options struct {
 	Verifiers string
 	// VerifierPods configures verifier isolation and source delivery.
 	VerifierPods workflow.VerifierPodOptions
+	// Telemetry configures OpenTelemetry metrics export and Prometheus bridging.
+	Telemetry telemetry.Config
 
 	// skipNameValidation lets one process build several managers, which tests
 	// do and the binary does not.
@@ -125,6 +128,7 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"ServiceAccount for source delivery.")
 	fs.StringVar(&o.VerifierPods.SourceCA, "verifier-source-ca", o.VerifierPods.SourceCA,
 		"ConfigMap containing the source service ca.crt.")
+	o.Telemetry.AddFlags(fs)
 }
 
 func (o Options) validateCallbacks() error {

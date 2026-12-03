@@ -34,19 +34,29 @@ import (
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/change"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
-	backlogFinalizer = "kslip.dev/workflowbacklog"
-	runFinalizer     = "kslip.dev/backlog-run"
-	reconcileSoon    = time.Millisecond
-	waitInterval     = 5 * time.Second
+	backlogFinalizer        = "kslip.dev/workflowbacklog"
+	runFinalizer            = "kslip.dev/backlog-run"
+	reconcileSoon           = time.Millisecond
+	waitInterval            = 5 * time.Second
+	defaultTransientBackoff = 30 * time.Second
 )
 
 // Reconciler advances one child at a time and records its outcome before advancing.
 type Reconciler struct {
 	client.Client
 	APIReader client.Reader
+	Now       func() time.Time
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 type backlogState struct {
@@ -95,9 +105,47 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	stored := object.Status.DeepCopy()
 	result, err := (backlogState{Reconciler: r, backlog: object}).advance(ctx)
 	if !equality.Semantic.DeepEqual(stored, &object.Status) {
-		err = errors.Join(err, r.Status().Update(ctx, object))
+		updateErr := r.Status().Update(ctx, object)
+		if updateErr == nil {
+			recordBacklogMetrics(ctx, object, stored)
+		}
+		err = errors.Join(err, updateErr)
 	}
 	return result, err
+}
+
+func recordBacklogMetrics(ctx context.Context, backlog *v1.WorkflowBacklog, previous *v1.WorkflowBacklogStatus) {
+	if previous.Phase != backlog.Status.Phase {
+		switch backlog.Status.Phase {
+		case v1.BacklogSucceeded, v1.BacklogCanceled, v1.BacklogTimedOut:
+			dur := time.Duration(-1)
+			if backlog.Status.FinishedAt != nil {
+				if backlog.Status.StartedAt != nil {
+					dur = max(0, backlog.Status.FinishedAt.Sub(backlog.Status.StartedAt.Time))
+				} else if !backlog.CreationTimestamp.IsZero() {
+					dur = max(0, backlog.Status.FinishedAt.Sub(backlog.CreationTimestamp.Time))
+				}
+			}
+			telemetry.RecordWorkflowBacklogCompleted(ctx, backlog.Status.Phase, backlog.Status.Reason, dur)
+		case v1.BacklogPaused:
+			telemetry.RecordWorkflowBacklogCompleted(ctx, backlog.Status.Phase, backlog.Status.Reason, -1)
+		}
+	}
+	if len(backlog.Status.Items) > 0 && len(backlog.Status.Items) == len(previous.Items) {
+		currItem := backlog.Status.Items[len(backlog.Status.Items)-1]
+		prevItem := previous.Items[len(previous.Items)-1]
+		if len(currItem.Attempts) == len(prevItem.Attempts)+1 && len(prevItem.Attempts) > 0 {
+			last := prevItem.Attempts[len(prevItem.Attempts)-1]
+			switch {
+			case last.Reason == reasonTargetAdvanced:
+				telemetry.RecordWorkflowBacklogRetry(ctx, "target_advanced", last.Reason)
+			case repairableRejection(last.Reason):
+				telemetry.RecordWorkflowBacklogRetry(ctx, "repair", last.Reason)
+			case transientFailure(&last):
+				telemetry.RecordWorkflowBacklogRetry(ctx, "transient", last.Reason)
+			}
+		}
+	}
 }
 
 func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
@@ -108,9 +156,11 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 	switch {
 	case b.Spec.Cancel || !b.DeletionTimestamp.IsZero():
 		b.Status.Phase, b.Status.Reason = v1.BacklogStopping, "Canceled"
+		b.Status.NextRetryAt = nil
 		return soon(), nil
-	case b.Status.Deadline != nil && !time.Now().Before(b.Status.Deadline.Time):
+	case b.Status.Deadline != nil && !s.now().Before(b.Status.Deadline.Time):
 		b.Status.Phase, b.Status.Reason = v1.BacklogStopping, "DeadlineExceeded"
+		b.Status.NextRetryAt = nil
 		return soon(), nil
 	case b.Status.Phase == v1.BacklogPaused:
 		return s.wait(), nil
@@ -120,6 +170,7 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 		}
 		b.Status.Deadline = new(metav1.NewTime(b.CreationTimestamp.Add(time.Duration(b.Spec.TimeoutSeconds) * time.Second)))
 		b.Status.Phase = v1.BacklogRunning
+		b.Status.StartedAt = new(metav1.NewTime(s.now()))
 		return soon(), nil
 	}
 
@@ -169,9 +220,38 @@ func validateBacklog(spec v1.WorkflowBacklogSpec) error {
 		if names[item.Name] || len(validation.IsDNS1123Label(item.Name)) != 0 {
 			return fmt.Errorf("invalid or repeated item name %q", item.Name)
 		}
+		if err := validateBacklogItem(item, hasRepo || hasScope); err != nil {
+			return fmt.Errorf("item %q: %w", item.Name, err)
+		}
 		names[item.Name] = true
 	}
 	return nil
+}
+
+func validateBacklogItem(item v1.WorkflowBacklogItem, hasLeaseTarget bool) error {
+	if item.RepairAttempts < 0 || item.RepairAttempts > 3 {
+		return errors.New("repairAttempts must be between 0 and 3")
+	}
+	if item.TransientRetries < 0 || item.TransientRetries > 5 {
+		return errors.New("transientRetries must be between 0 and 5")
+	}
+	if item.TransientBackoffSeconds != nil && (*item.TransientBackoffSeconds < 0 || *item.TransientBackoffSeconds > 600) {
+		return errors.New("transientBackoffSeconds must be between 0 and 600")
+	}
+	if item.Lease == nil {
+		return nil
+	}
+	if !hasLeaseTarget {
+		return errors.New("lease override requires repository or scope")
+	}
+	if item.Lease.Mode != "" && item.Lease.Mode != v1.PathLeaseOrdered && item.Lease.Mode != v1.PathLeaseExclusive {
+		return errors.New("lease mode must be Ordered or Exclusive")
+	}
+	writes := item.Lease.Writes
+	if len(writes) == 0 {
+		writes = []v1.PathPattern{"**"}
+	}
+	return change.ValidateLeasePaths(item.Lease.Reads, writes)
 }
 
 func (s backlogState) current() (*v1.WorkflowBacklogItemStatus, *v1.WorkflowBacklogAttempt) {
@@ -203,7 +283,11 @@ func (s backlogState) plan(ctx context.Context, index int, current *v1.WorkflowB
 		current = &b.Status.Items[index]
 	}
 	name := fmt.Sprintf("backlog-%s-%d-%d", b.UID, index+1, len(current.Attempts)+1)
-	current.Attempts = append(current.Attempts, v1.WorkflowBacklogAttempt{RunName: name})
+	current.Attempts = append(current.Attempts, v1.WorkflowBacklogAttempt{
+		RunName:   name,
+		StartedAt: new(metav1.NewTime(s.now())),
+	})
+	b.Status.NextRetryAt = nil
 	b.Status.Reason = ""
 	b.Status.Message = ""
 	return soon(), nil
@@ -219,10 +303,15 @@ func (s backlogState) observe(
 	case apierrors.IsNotFound(err) && !create && attempt.RunUID == "":
 		return s.finishStop(), nil
 	case apierrors.IsNotFound(err) || errors.Is(err, errForeignRun):
-		attempt.Phase, attempt.Reason = v1.WorkflowRunFailed, "RunLost"
+		attempt.Phase, attempt.Reason = v1.WorkflowRunFailed, reasonRunLost
 		attempt.Message = "the active WorkflowRun disappeared or was replaced"
+		attempt.FinishedAt = new(metav1.NewTime(s.now()))
 		if !create {
 			return s.finishStop(), nil
+		}
+		item := s.backlog.Spec.Items[len(s.backlog.Status.Items)-1]
+		if withinTransientBudget(current.Attempts, item.TransientRetries) {
+			return soon(), nil
 		}
 		return s.pause(attempt.Reason, errors.New(attempt.Message)), nil
 	case err != nil:
@@ -238,6 +327,11 @@ func (s backlogState) observe(
 		}
 		return s.wait(), nil
 	}
+	if run.Status.FinishedAt != nil {
+		attempt.FinishedAt = run.Status.FinishedAt.DeepCopy()
+	} else {
+		attempt.FinishedAt = new(metav1.NewTime(s.now()))
+	}
 	s.recordOutcome(run, attempt)
 	// Persist the outcome before releasing the child's deletion protection.
 	return soon(), nil
@@ -246,32 +340,93 @@ func (s backlogState) observe(
 func (s backlogState) advanceAfterRun(
 	ctx context.Context, current *v1.WorkflowBacklogItemStatus, attempt *v1.WorkflowBacklogAttempt,
 ) (ctrl.Result, error) {
-	if err := s.releaseRun(ctx, attempt); err != nil {
+	run, err := s.releaseRun(ctx, attempt)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	index := len(s.backlog.Status.Items) - 1
 	item := s.backlog.Spec.Items[index]
 	hasRepo := s.backlog.Spec.Repository != ""
-	completed := attempt.Phase == v1.WorkflowRunSucceeded && (!hasRepo || attempt.LandedCommit != "")
+	expectsLanding := s.expectsLanding(ctx, item, run, hasRepo, attempt)
+	completed := attempt.Phase == v1.WorkflowRunSucceeded && (!expectsLanding || attempt.LandedCommit != "")
 	switch {
 	case completed:
+		s.backlog.Status.NextRetryAt = nil
 		if index == len(s.backlog.Spec.Items)-1 {
 			s.backlog.Status.Phase, s.backlog.Status.Reason = v1.BacklogSucceeded, "Completed"
+			s.backlog.Status.FinishedAt = new(metav1.NewTime(s.now()))
 			return ctrl.Result{}, nil
 		}
 		return s.plan(ctx, index+1, nil)
 	case repairableRejection(attempt.Reason) && withinRepairBudget(current.Attempts, item.RepairAttempts):
 		return s.plan(ctx, index, current)
+	case transientFailure(attempt) && withinTransientBudget(current.Attempts, item.TransientRetries):
+		return s.scheduleTransientRetry(ctx, index, item, current, attempt)
 	default:
-		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt, hasRepo))), nil
+		s.backlog.Status.NextRetryAt = nil
+		return s.pause("ItemBlocked", fmt.Errorf("item %s: %s", item.Name, outcomeMessage(attempt, expectsLanding))), nil
 	}
+}
+
+func (s backlogState) expectsLanding(
+	ctx context.Context, item v1.WorkflowBacklogItem, run *v1.WorkflowRun, hasRepo bool, attempt *v1.WorkflowBacklogAttempt,
+) bool {
+	if !hasRepo || attempt.Phase != v1.WorkflowRunSucceeded {
+		return false
+	}
+	if run != nil {
+		return hasLandStep(run.Spec.Steps)
+	}
+	if doc, _, err := s.loadRecipe(ctx, item); err == nil {
+		return hasLandStep(doc.Steps)
+	}
+	return true
+}
+
+func (s backlogState) scheduleTransientRetry(
+	ctx context.Context, index int, item v1.WorkflowBacklogItem,
+	current *v1.WorkflowBacklogItemStatus, attempt *v1.WorkflowBacklogAttempt,
+) (ctrl.Result, error) {
+	backoff := effectiveTransientBackoff(item)
+	now := s.now()
+	if backoff > 0 {
+		if s.backlog.Status.NextRetryAt == nil {
+			base := now
+			if attempt.FinishedAt != nil && !attempt.FinishedAt.IsZero() {
+				base = attempt.FinishedAt.Time
+			}
+			retryAt := base.Add(backoff)
+			if retryAt.After(now) {
+				s.backlog.Status.NextRetryAt = new(metav1.NewTime(retryAt))
+				s.backlog.Status.Reason = "WaitingForRetry"
+				s.backlog.Status.Message = fmt.Sprintf("retrying item %s after %s", item.Name, attempt.Reason)
+				return s.waitUntil(retryAt), nil
+			}
+		} else if now.Before(s.backlog.Status.NextRetryAt.Time) {
+			return s.waitUntil(s.backlog.Status.NextRetryAt.Time), nil
+		}
+	}
+	return s.plan(ctx, index, current)
+}
+
+func effectiveTransientBackoff(item v1.WorkflowBacklogItem) time.Duration {
+	if item.TransientBackoffSeconds != nil {
+		return time.Duration(*item.TransientBackoffSeconds) * time.Second
+	}
+	return defaultTransientBackoff
 }
 
 // Attempt reasons that let an item retry instead of pausing.
 const (
-	reasonVerificationRejected = "VerificationRejected"
-	reasonGateRejected         = "GateRejected"
-	reasonTargetAdvanced       = "TargetAdvanced"
+	reasonVerificationRejected            = "VerificationRejected"
+	reasonGateRejected                    = "GateRejected"
+	reasonTargetAdvanced                  = "TargetAdvanced"
+	reasonVerificationInfrastructureError = "VerificationInfrastructureError"
+	reasonVerificationLost                = "VerificationLost"
+	reasonRunLost                         = "RunLost"
+	reasonAssignmentLost                  = "AssignmentLost"
+	reasonLeaseLost                       = "LeaseLost"
+	reasonAssignmentFailed                = "AssignmentFailed"
 )
 
 func repairableRejection(reason string) bool {
@@ -297,6 +452,53 @@ func withinRepairBudget(attempts []v1.WorkflowBacklogAttempt, repairAttempts int
 	return rejected <= int(repairAttempts) && advanced <= 2*int(repairAttempts)
 }
 
+func transientFailure(attempt *v1.WorkflowBacklogAttempt) bool {
+	if attempt == nil || attempt.Phase != v1.WorkflowRunFailed {
+		return false
+	}
+	switch attempt.Reason {
+	case reasonVerificationInfrastructureError, reasonVerificationLost,
+		reasonRunLost, reasonAssignmentLost, reasonLeaseLost:
+		return true
+	case reasonAssignmentFailed:
+		return isTransientAssignmentFailure(attempt.Message)
+	default:
+		return false
+	}
+}
+
+func isTransientAssignmentFailure(msg string) bool {
+	rest := msg
+	if after, ok := strings.CutPrefix(rest, "step "); ok {
+		if _, afterColon, found := strings.Cut(after, ": "); found {
+			rest = afterColon
+		}
+	}
+	subReason := rest
+	if before, _, found := strings.Cut(rest, ":"); found {
+		subReason = before
+	}
+	switch strings.TrimSpace(subReason) {
+	case "SessionLost", "ClaimLost", "TaskLost", "FAILED":
+		return true
+	default:
+		return false
+	}
+}
+
+func withinTransientBudget(attempts []v1.WorkflowBacklogAttempt, transientRetries int32) bool {
+	if transientRetries <= 0 {
+		return false
+	}
+	transient := 0
+	for i := range attempts {
+		if transientFailure(&attempts[i]) {
+			transient++
+		}
+	}
+	return transient <= int(transientRetries)
+}
+
 func outcomeMessage(attempt *v1.WorkflowBacklogAttempt, hasRepo bool) string {
 	if attempt.Message != "" {
 		return attempt.Message
@@ -318,7 +520,7 @@ func (s backlogState) stop(ctx context.Context) (ctrl.Result, error) {
 	if !attempt.Phase.Terminal() {
 		return s.observe(ctx, current, attempt, false)
 	}
-	if err := s.releaseRun(ctx, attempt); err != nil {
+	if _, err := s.releaseRun(ctx, attempt); err != nil {
 		return ctrl.Result{}, err
 	}
 	return s.finishStop(), nil
@@ -329,12 +531,15 @@ func (s backlogState) finishStop() ctrl.Result {
 	if s.backlog.Status.Reason == "DeadlineExceeded" {
 		s.backlog.Status.Phase = v1.BacklogTimedOut
 	}
+	s.backlog.Status.NextRetryAt = nil
+	s.backlog.Status.FinishedAt = new(metav1.NewTime(s.now()))
 	// Terminal reconciliation also handles deletion of the backlog itself.
 	return soon()
 }
 
 func (s backlogState) pause(reason string, err error) ctrl.Result {
 	s.backlog.Status.Phase, s.backlog.Status.Reason = v1.BacklogPaused, reason
+	s.backlog.Status.NextRetryAt = nil
 	detail := err.Error()
 	if len(detail) > 1024 {
 		detail = strings.ToValidUTF8(detail[:1024], "") + "…"
@@ -351,7 +556,15 @@ func (s backlogState) wait() ctrl.Result {
 	if s.backlog.Status.Deadline == nil {
 		return ctrl.Result{}
 	}
-	return ctrl.Result{RequeueAfter: max(reconcileSoon, min(waitInterval, time.Until(s.backlog.Status.Deadline.Time)))}
+	return ctrl.Result{RequeueAfter: max(reconcileSoon, min(waitInterval, s.backlog.Status.Deadline.Sub(s.now())))}
+}
+
+func (s backlogState) waitUntil(target time.Time) ctrl.Result {
+	delay := target.Sub(s.now())
+	if s.backlog.Status.Deadline != nil {
+		delay = min(delay, s.backlog.Status.Deadline.Sub(s.now()))
+	}
+	return ctrl.Result{RequeueAfter: max(reconcileSoon, delay)}
 }
 
 func soon() ctrl.Result {

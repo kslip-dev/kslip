@@ -190,7 +190,8 @@ func TestPlanningFanoutExampleEndToEnd(t *testing.T) {
 			`{"issueNumber":11,"title":"Rate limits","priority":"P2","component":"api","scopeSummary":"Add API rate limits"}]}`,
 		"plan": `{"cycleSummary":"Two parallel tracks.","workItems":[` +
 			`{"name":"wal-checkpoints","issueNumber":10,"component":"storage","title":"WAL checkpoints",` +
-			`"targetAgentSet":"storage-eng","instructions":"Add WAL checkpoints."},` +
+			`"targetAgentSet":"storage-eng","instructions":"Add WAL checkpoints.",` +
+			`"reads":["api/v1/**"],"writes":["internal/storage/**","pkg/wal/**"]},` +
 			`{"name":"api-rate-limits","issueNumber":11,"component":"api","title":"Rate limits",` +
 			`"targetAgentSet":"missing-api-eng","instructions":"Add API rate limits."}]}`,
 	}, nil)
@@ -210,11 +211,22 @@ func TestPlanningFanoutExampleEndToEnd(t *testing.T) {
 	}
 	g.Expect(byItem["wal-checkpoints"].Spec.AgentSet).To(Equal("storage-eng"))
 	g.Expect(byItem["api-rate-limits"].Spec.AgentSet).To(Equal("core-eng"))
+	g.Expect(byItem["wal-checkpoints"].Spec.Items[0].Lease).NotTo(BeNil())
+	g.Expect(byItem["wal-checkpoints"].Spec.Items[0].Lease.Writes).To(Equal([]v1.PathPattern{"internal/storage/**", "pkg/wal/**"}))
+	g.Expect(byItem["wal-checkpoints"].Spec.Items[0].TransientRetries).To(Equal(int32(2)))
+	g.Expect(byItem["api-rate-limits"].Spec.Items[0].Lease).To(BeNil())
 
-	// Confirm both dispatched backlogs render track-deliver-v1 cleanly.
-	for _, bl := range byItem {
+	// Confirm both dispatched backlogs render track-deliver-v1 cleanly, applying dynamic overrides where provided.
+	for name, bl := range byItem {
 		advanceBacklog(t, kube, bl, 4)
 		g.Expect(bl.Status.Phase).To(Equal(v1.BacklogRunning))
+		run := newestBacklogRun(t, kube, bl)
+		if name == "wal-checkpoints" {
+			g.Expect(run.Spec.RepositoryLease.Reads).To(Equal([]v1.PathPattern{"api/v1/**"}))
+			g.Expect(run.Spec.RepositoryLease.Writes).To(Equal([]v1.PathPattern{"internal/storage/**", "pkg/wal/**"}))
+		} else {
+			g.Expect(run.Spec.RepositoryLease.Writes).To(Equal([]v1.PathPattern{"internal/api/**"}))
+		}
 	}
 }
 
