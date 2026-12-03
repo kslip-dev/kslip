@@ -196,12 +196,16 @@ controller:
     go-pubsub: "registry.example.com/team/go-pubsub-verifier@sha256:<digest>"
 ```
 
-The image entrypoint receives `KSLIP_REPOSITORY`, `KSLIP_TARGET_BRANCH`,
-`KSLIP_BASE_COMMIT`, `KSLIP_CANDIDATE_BRANCH`, and
-`KSLIP_CANDIDATE_COMMIT`. It verifies the checkout identity and runs the
-required suite. Exit zero means the required checks passed. Exit one means
-the candidate failed. Other exits and Jobs that cannot complete are
-infrastructure errors. For a rejection, write a short diagnostic to
+Every verifier Job entrypoint receives `KSLIP_RUN_NAME`, `KSLIP_RUN_UID`, and
+`KSLIP_STEP_NAME`, plus `KSLIP_INPUTS` (compact JSON of merged `verify.params`
+and `inputsFrom`), `KSLIP_PARAM_<NAME>` for each static parameter, and
+`KSLIP_INPUT_<NAME>` for each scalar dependency input. Candidate verification
+steps (setting `candidateBranch` and `commit` alongside `spec.repositoryLease`)
+also receive `KSLIP_REPOSITORY`, `KSLIP_TARGET_BRANCH`, `KSLIP_BASE_COMMIT`,
+`KSLIP_CANDIDATE_BRANCH`, and `KSLIP_CANDIDATE_COMMIT`, and check the exact
+candidate on its recorded base. Exit zero means the required checks passed.
+Exit one means the candidate failed. Other exits and Jobs that cannot complete
+are infrastructure errors. For a rejection, write a short diagnostic to
 `/dev/termination-log`.
 
 Verifier Jobs run in the WorkflowRun namespace as an unprivileged user

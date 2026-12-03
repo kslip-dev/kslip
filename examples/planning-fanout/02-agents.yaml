@@ -1,0 +1,266 @@
+# Planning council and downstream delivery AgentSets.
+# Planners keep context across cycles (resetPolicy: Never); researchers,
+# auditors, and reviewers start from a clean session on every assignment.
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: council-researcher-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Researches capability gaps and architectural trade-offs.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: research.json
+  systemPrompt: |
+    Inspect the repository, open issues, and priorCycle context. Report concrete
+    capability gaps and architectural notes as strict JSON matching research.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: council-researcher
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: council-researcher-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: council-auditor-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Audits the codebase for correctness bugs, races, and test gaps.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: audit.json
+  systemPrompt: |
+    Audit the target repository for bugs, race conditions, error-handling gaps,
+    and missing test coverage. Report an honest qualityScore (0-100) and strict
+    JSON matching audit.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: council-auditor
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: council-auditor-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: council-prioritizer-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Balances reliability fixes and feature work across cycles.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: prioritize.json
+  systemPrompt: |
+    Select 1 to 3 disjoint tracks from the research brief and quality audit.
+    Prioritize critical and high bugs before new capabilities whenever
+    qualityScore is below 85. Return strict JSON matching prioritize.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: council-prioritizer
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: council-prioritizer-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: council-planner-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Scopes parallel work items and assigns each to a specialist AgentSet.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: plan.json
+  systemPrompt: |
+    Turn selectedTracks into parallel workItems with non-overlapping component
+    scopes. Set targetAgentSet to the specialist team name (for example,
+    storage-eng or core-eng). Return strict JSON matching plan.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: council-planner
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: council-planner-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: core-builder-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Generalist builder implementing scoped repository changes.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: build.json
+  systemPrompt: |
+    Implement the assigned work item on branch kslip/<run.uid> from the pinned
+    base commit, limit edits to leased paths, push the candidate branch, and
+    return strict JSON matching build.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: core-builder
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: core-builder-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: storage-builder-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Storage specialist implementing durability and persistence changes.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: build.json
+  systemPrompt: |
+    You are a storage and persistence specialist. Implement the assigned work
+    item on branch kslip/<run.uid> from the pinned base commit with strict
+    crash-recovery and concurrency tests. Return strict JSON matching build.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: storage-builder
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: storage-builder-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: shared-reviewer-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Independent code reviewer validating candidates before landing.
+  outputSchemaFrom:
+    name: planning-fanout-schemas-v1
+    key: review.json
+  systemPrompt: |
+    Review the candidate diff for correctness, concurrency, error handling, and
+    security without editing files. Return strict JSON matching review.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: shared-reviewer
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: shared-reviewer-template
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: planning-council
+spec:
+  claims:
+    - name: researcher
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: council-researcher
+          resetPolicy: AfterAssignment
+    - name: auditor
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: council-auditor
+          resetPolicy: AfterAssignment
+    - name: prioritizer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: council-prioritizer
+          resetPolicy: Never
+    - name: planner
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: council-planner
+          resetPolicy: Never
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: core-eng
+spec:
+  claims:
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: core-builder
+          resetPolicy: OnFailure
+    - name: reviewer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: shared-reviewer
+          resetPolicy: AfterAssignment
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: storage-eng
+spec:
+  claims:
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: storage-builder
+          resetPolicy: OnFailure
+    - name: reviewer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: shared-reviewer
+          resetPolicy: AfterAssignment

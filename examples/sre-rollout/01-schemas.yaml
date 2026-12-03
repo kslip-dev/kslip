@@ -1,0 +1,32 @@
+# Immutable Draft-07 JSON Schemas for non-Git rollout observation and SLO verdicts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-rollout-schemas-v1
+immutable: true
+data:
+  observation.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {"type": "string", "minLength": 1},
+        "errorRatePct": {"type": "number", "minimum": 0},
+        "p99Ms": {"type": "integer", "minimum": 0},
+        "unhealthyPods": {"type": "integer", "minimum": 0},
+        "anomalies": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["revision", "errorRatePct", "p99Ms", "unhealthyPods", "anomalies", "summary"]
+    }
+  verdict.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "healthy": {"type": "boolean"},
+        "action": {"type": "string", "enum": ["promote", "hold", "rollback"]},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["healthy", "action", "summary"]
+    }

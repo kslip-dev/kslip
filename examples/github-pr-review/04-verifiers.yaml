@@ -1,0 +1,23 @@
+# Cluster-scoped, digest-pinned verifiers for the GitHub PR lifecycle.
+# Replace each image digest with your published image digest.
+apiVersion: kslip.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: app-tests
+spec:
+  image: registry.example.com/team/app-tests@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  description: Deterministic unit and integration test runner for candidate branches.
+  allowedNamespaces:
+    - team-a
+  defaultTimeoutSeconds: 600
+---
+apiVersion: kslip.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: pr-approval-gate
+spec:
+  image: registry.example.com/team/pr-approval-gate@sha256:1111111111111111111111111111111111111111111111111111111111111111
+  description: Verifies non-bot human approval, exact head SHA, and passing checks via GitHub API.
+  allowedNamespaces:
+    - team-a
+  defaultTimeoutSeconds: 120

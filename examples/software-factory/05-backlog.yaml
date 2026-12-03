@@ -1,0 +1,32 @@
+# Ordered delivery backlog executing checkout-deliver-v1 with cumulative repair retries.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowBacklog
+metadata:
+  name: checkout-release-delivery
+spec:
+  agentSet: checkout-factory
+  repository: https://git.example.com/team/checkout.git
+  targetBranch: main
+  gitCredentialsSecretRef:
+    name: checkout-git-credentials
+    key: authorization-header
+  timeoutSeconds: 7200
+  items:
+    - name: retry-idempotency
+      recipe:
+        name: checkout-deliver-v1
+        key: recipe.yaml
+      inputs:
+        component: payments
+        summary: Enforce idempotency keys on payment retries
+        task: Deduplicate payment charge attempts by idempotency key and add unit tests.
+      repairAttempts: 2
+    - name: tax-rounding
+      recipe:
+        name: checkout-deliver-v1
+        key: recipe.yaml
+      inputs:
+        component: billing
+        summary: Round tax lines with half-even precision
+        task: Apply half-even rounding per invoice line item and add boundary tests.
+      repairAttempts: 2

@@ -1,0 +1,57 @@
+# Immutable non-Git rollout validation recipe: observe -> slo-probe -> evaluate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-rollout-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [service, ring, revision]
+    timeout: 20m
+    mode: Exclusive
+    writes: ["rollout/${ring}/**"]
+    steps:
+      - name: observe
+        recipePath: rollout/telemetry/observe
+        agent:
+          group: observer
+          instructions: |
+            Inspect live telemetry, pod health, and error logs for service=${service},
+            ring=${ring}, revision=${revision}. Compare against priorCycle when
+            present and return strict JSON matching observation.json.
+        output:
+          schemaFrom:
+            name: sre-rollout-schemas-v1
+            key: observation.json
+      - name: slo-probe
+        recipePath: rollout/verify/slo-probe
+        dependsOn: [observe]
+        inputsFrom:
+          observedErrorRate: {step: observe, field: errorRatePct}
+          observedP99Ms: {step: observe, field: p99Ms}
+        verify:
+          verifier: slo-probe
+          params:
+            service: "${service}"
+            ring: "${ring}"
+            revision: "${revision}"
+          infrastructureRetries: 1
+      - name: evaluate
+        recipePath: rollout/gate/evaluate
+        dependsOn: [slo-probe]
+        inputsFrom:
+          errorRatePct: {step: observe, field: errorRatePct}
+          p99Ms: {step: observe, field: p99Ms}
+          unhealthyPods: {step: observe, field: unhealthyPods}
+          observation: {step: observe, field: summary}
+        agent:
+          group: evaluator
+          instructions: |
+            Decide whether service=${service} revision=${revision} in ring=${ring}
+            meets SLO budgets given the observation and passing synthetic probe.
+            Return strict JSON matching verdict.json.
+        output:
+          schemaFrom:
+            name: sre-rollout-schemas-v1
+            key: verdict.json
+        successWhen: "output.healthy == true && output.action != 'rollback'"

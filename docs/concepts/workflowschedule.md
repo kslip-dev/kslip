@@ -47,13 +47,13 @@ kubectl --namespace team-a apply -f config/samples/workflowschedule-continuous.y
 | `repository`, `targetBranch`, `gitCredentialsSecretRef` | Optional Git target for repository-backed continuous recipes, mutually exclusive with `scope`. |
 | `mode` | `Interval` (default) or `Continuous`. |
 | `intervalSeconds` | Cadence in seconds for `Interval` mode (10 to 86400). |
-| `cooldownSeconds` | Pause after a succeeded cycle in `Continuous` mode (defaults to 10s). |
+| `cooldownSeconds` | Pause after a succeeded cycle in `Continuous` mode (defaults to 10s). Size this against downstream delivery duration when pairing with `WorkflowDispatch` so planning cycles do not churn on in-flight work. |
 | `failureBackoffSeconds` | Pause after a failed or canceled cycle before retrying (defaults to 60s). |
 | `concurrencyPolicy` | `Forbid` (default) skips overlapping `Interval` runs; `Replace` cancels the active run when the next interval arrives. |
 | `suspend` | Set `true` to pause new cycles while retaining status and history. |
 | `maxCycles` | Optional total cycle cap (`0` runs indefinitely). |
 | `historyLimit` | Number of finished child `WorkflowRun`s retained before older runs are deleted (defaults to 10, max 50). |
-| `carryForwardOutput` | Passes the prior cycle's outcome and bounded last-step JSON output (up to 4 KiB) into `Recipe inputs (JSON)` as `priorCycle`. |
+| `carryForwardOutput` | Passes the prior cycle's outcome and bounded last-step JSON output (up to 4 KiB) into `Recipe inputs (JSON)` as `priorCycle`. Keep base step instructions concise so rendered instructions stay within the 8,192-character limit after `priorCycle` is appended. |
 
 ## Status and events
 

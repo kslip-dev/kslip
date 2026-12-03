@@ -1,0 +1,18 @@
+# Continuous black-box QA loop carrying findings forward across cycles.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowSchedule
+metadata:
+  name: checkout-continuous-qa
+spec:
+  agentSet: checkout-factory
+  recipe:
+    name: checkout-qa-v1
+    key: recipe.yaml
+  inputs:
+    target: staging/checkout
+  scope: staging/checkout
+  mode: Continuous
+  cooldownSeconds: 120
+  failureBackoffSeconds: 300
+  historyLimit: 10
+  carryForwardOutput: true

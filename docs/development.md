@@ -30,7 +30,8 @@ Every other tool installs into `bin/` at a version pinned in the `Makefile`.
 | `internal/testenv` | The Kubernetes control plane that runs during integration tests. |
 | `config/crd/bases` | Generated CustomResourceDefinitions. |
 | `config/rbac` | Generated RBAC rules of the controller manager. |
-| `config/samples` | Example resources. |
+| `config/samples` | Single-resource example manifests and the sample pub/sub verifier. |
+| `examples` | Multi-resource examples covering quickstart, software factories, GitHub PR review, planning fan-out, and non-Git rollouts. |
 | `charts/kslip` | The Helm chart. Its `crds/` and `files/` directories hold copies of the generated manifests. |
 | `test/chart` | Tests that render the chart and check the result against an API server. |
 | `test/e2e` | End-to-end tests and the configuration of the cluster they run in. |

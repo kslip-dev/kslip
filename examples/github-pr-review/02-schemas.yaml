@@ -1,0 +1,127 @@
+# Immutable Draft-07 JSON Schemas for the GitHub PR lifecycle.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr-workflow-schemas-v1
+immutable: true
+data:
+  pr-candidate.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidateBranch": {"type": "string", "minLength": 1},
+        "headSha": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["candidateBranch", "headSha", "summary"]
+    }
+  ai-review.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approved": {"type": "boolean"},
+        "testedCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["approved", "testedCommit", "score", "summary"]
+    }
+  pr-opened.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prNumber": {"type": "integer", "minimum": 1},
+        "prUrl": {"type": "string", "minLength": 1},
+        "headBranch": {"type": "string", "minLength": 1},
+        "headSha": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "issueNumber": {"type": "integer", "minimum": 1},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["prNumber", "prUrl", "headBranch", "headSha", "issueNumber", "summary"]
+    }
+  pr-revised.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prNumber": {"type": "integer", "minimum": 1},
+        "headBranch": {"type": "string", "minLength": 1},
+        "headSha": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "addressedComments": {"type": "integer", "minimum": 0},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["prNumber", "headBranch", "headSha", "addressedComments", "summary"]
+    }
+  pr-merged.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "merged": {"type": "boolean"},
+        "prNumber": {"type": "integer", "minimum": 1},
+        "mergeCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "issueNumber": {"type": "integer", "minimum": 1},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["merged", "prNumber", "mergeCommit", "issueNumber", "summary"]
+    }
+  pr-triage.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {"type": "string", "minLength": 1},
+        "changesRequested": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "prNumber": {"type": "integer", "minimum": 1},
+              "headBranch": {"type": "string", "minLength": 1},
+              "headSha": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+              "issueNumber": {"type": "integer", "minimum": 1},
+              "component": {"type": "string", "minLength": 1},
+              "reviewFeedback": {"type": "string", "minLength": 1}
+            },
+            "required": ["name", "prNumber", "headBranch", "headSha", "issueNumber", "component", "reviewFeedback"]
+          }
+        },
+        "readyToMerge": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "prNumber": {"type": "integer", "minimum": 1},
+              "headBranch": {"type": "string", "minLength": 1},
+              "headSha": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+              "issueNumber": {"type": "integer", "minimum": 1},
+              "title": {"type": "string", "minLength": 1}
+            },
+            "required": ["name", "prNumber", "headBranch", "headSha", "issueNumber", "title"]
+          }
+        },
+        "nextTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "issueNumber": {"type": "integer", "minimum": 1},
+              "component": {"type": "string", "minLength": 1},
+              "title": {"type": "string", "minLength": 1},
+              "instructions": {"type": "string", "minLength": 1}
+            },
+            "required": ["name", "issueNumber", "component", "title", "instructions"]
+          }
+        }
+      },
+      "required": ["summary", "changesRequested", "readyToMerge", "nextTasks"]
+    }

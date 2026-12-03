@@ -1,0 +1,68 @@
+# Optional dual-model + RemoteMCPServer overlay.
+# Swaps kagent AgentTemplates to delegate implementation and review to an MCP
+# tool server while pairing a fast builder ModelConfig with a high-reasoning
+# reviewer ModelConfig. No kslip AgentSet, recipe, or backlog manifest changes.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: code-tools
+spec:
+  description: External code execution and review MCP server.
+  protocol: STREAMABLE_HTTP
+  url: https://code-tools.team-a.svc.cluster.local:8443/mcp
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: code-tools-credentials
+        key: authorization-header
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-builder-template
+spec:
+  modelConfig:
+    name: fast-builder-model
+  description: Builder seat delegating scoped implementation to code-tools MCP.
+  outputSchemaFrom:
+    name: checkout-factory-schemas-v1
+    key: build.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: code-tools
+        tools:
+          - implement_candidate
+  systemPrompt: |
+    For every assignment, call `implement_candidate` once with the repository,
+    base commit, candidate branch `kslip/<run.uid>`, and assignment instructions.
+    Return ONLY the JSON object returned by the tool.
+    If the tool is unavailable or returns an error, reply with one line
+    `TOOL_ERROR: <reason>` and stop without retrying or improvising.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-reviewer-template
+spec:
+  modelConfig:
+    name: high-reasoning-model
+  description: Reviewer seat delegating candidate diff review to code-tools MCP.
+  outputSchemaFrom:
+    name: checkout-factory-schemas-v1
+    key: review.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: code-tools
+        tools:
+          - review_candidate
+  systemPrompt: |
+    For every assignment, call `review_candidate` once with the repository,
+    base commit, `inputs.candidateBranch`, and `inputs.candidateCommit`.
+    Never alter the returned commit SHA, score, or approval decision.
+    If the tool is unavailable or returns an error, reply with one line
+    `TOOL_ERROR: <reason>` and stop without retrying or improvising.

@@ -1,0 +1,113 @@
+# Interval watcher plus three WorkflowDispatches driving revision, merge, and continuation.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowSchedule
+metadata:
+  name: pr-watcher
+spec:
+  agentSet: pr-team
+  recipe:
+    name: pr-watch-v1
+    key: recipe.yaml
+  inputs:
+    repository: acme/checkout
+    wipLimit: "2"
+  scope: pr-watcher/acme-checkout
+  mode: Interval
+  intervalSeconds: 120
+  concurrencyPolicy: Forbid
+  historyLimit: 10
+  carryForwardOutput: true
+---
+# Dispatches PR revision backlogs when human reviewers request changes.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowDispatch
+metadata:
+  name: pr-revise-fanout
+spec:
+  source:
+    scheduleName: pr-watcher
+    step: triage
+    itemsField: changesRequested
+  defaultAgentSet: pr-team
+  dedupeKeyField: prNumber
+  itemNameField: name
+  recipe:
+    name: pr-revise-v1
+    key: recipe.yaml
+  inputs:
+    repository: acme/checkout
+  inputMappings:
+    prNumber: prNumber
+    headBranch: headBranch
+    headSha: headSha
+    issueNumber: issueNumber
+    component: component
+    reviewFeedback: reviewFeedback
+  scope: github.com/acme/checkout
+  repairAttempts: 2
+  backlogTimeoutSeconds: 3600
+  maxConcurrent: 4
+  maxItemsPerRun: 6
+  historyLimit: 20
+---
+# Dispatches serialized merge backlogs once human approval and checks are green.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowDispatch
+metadata:
+  name: pr-merge-fanout
+spec:
+  source:
+    scheduleName: pr-watcher
+    step: triage
+    itemsField: readyToMerge
+  defaultAgentSet: pr-team
+  dedupeKeyField: prNumber
+  itemNameField: name
+  recipe:
+    name: pr-merge-v1
+    key: recipe.yaml
+  inputs:
+    apiBase: https://api.github.com
+    repository: acme/checkout
+  inputMappings:
+    prNumber: prNumber
+    headBranch: headBranch
+    headSha: headSha
+    issueNumber: issueNumber
+    title: title
+  scope: github.com/acme/checkout
+  repairAttempts: 0
+  backlogTimeoutSeconds: 1200
+  maxConcurrent: 1
+  maxItemsPerRun: 4
+  historyLimit: 20
+---
+# Continues delivery by opening new PRs for ready issues whenever WIP capacity opens up.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowDispatch
+metadata:
+  name: pr-open-fanout
+spec:
+  source:
+    scheduleName: pr-watcher
+    step: triage
+    itemsField: nextTasks
+  defaultAgentSet: pr-team
+  dedupeKeyField: issueNumber
+  itemNameField: name
+  recipe:
+    name: pr-open-v1
+    key: recipe.yaml
+  inputs:
+    repository: acme/checkout
+  inputMappings:
+    issueNumber: issueNumber
+    component: component
+    title: title
+    instructions: instructions
+  scope: github.com/acme/checkout
+  repairAttempts: 2
+  backlogTimeoutSeconds: 3600
+  maxConcurrent: 2
+  maxItemsPerRun: 4
+  historyLimit: 20

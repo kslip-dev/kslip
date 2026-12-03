@@ -1,0 +1,73 @@
+# Optional direct WorkflowRun demonstrating spec.repositoryLease without a
+# land step: builds, runs candidate verification and AI pre-review in parallel,
+# opens a PR, and releases the lease immediately so human review happens async.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowRun
+metadata:
+  name: pr-open-issue-101
+spec:
+  agentSet: pr-team
+  timeout: 45m
+  repositoryLease:
+    repository: https://github.com/acme/checkout.git
+    gitCredentialsSecretRef:
+      name: checkout-git-credentials
+      key: authorization-header
+    targetBranch: main
+    mode: Ordered
+    reads:
+      - "**"
+    writes:
+      - internal/payments/**
+  steps:
+    - name: build
+      agent:
+        group: builder
+        instructions: |
+          Implement issue #101 (idempotent retry keys) on branch
+          kslip/<run.uid> from the pinned base commit, run tests, commit, and
+          push only the candidate branch.
+      output:
+        schemaFrom:
+          name: pr-workflow-schemas-v1
+          key: pr-candidate.json
+    - name: verify
+      dependsOn: [build]
+      verify:
+        verifier: app-tests
+        candidateBranch: {step: build, field: candidateBranch}
+        commit: {step: build, field: headSha}
+        params:
+          component: payments
+        infrastructureRetries: 1
+    - name: ai-review
+      dependsOn: [build]
+      inputsFrom:
+        candidateBranch: {step: build, field: candidateBranch}
+        headSha: {step: build, field: headSha}
+      agent:
+        group: reviewer
+        instructions: |
+          Review inputs.candidateBranch at inputs.headSha for correctness and
+          security before opening a pull request.
+      output:
+        schemaFrom:
+          name: pr-workflow-schemas-v1
+          key: ai-review.json
+      successWhen: "output.approved == true && output.score >= 75 && output.testedCommit == inputs.headSha"
+    - name: open-pr
+      dependsOn: [verify, ai-review]
+      inputsFrom:
+        headBranch: {step: build, field: candidateBranch}
+        headSha: {step: build, field: headSha}
+        buildSummary: {step: build, field: summary}
+        reviewSummary: {step: ai-review, field: summary}
+      agent:
+        group: pr-author
+        instructions: |
+          Open a pull request in acme/checkout from inputs.headBranch into main
+          for issue #101, add label `kslip-managed`, and request human review.
+      output:
+        schemaFrom:
+          name: pr-workflow-schemas-v1
+          key: pr-opened.json

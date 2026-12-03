@@ -1,0 +1,213 @@
+# Immutable recipes for the full GitHub PR lifecycle:
+#   1. pr-open-v1:   build -> (verify || ai-review) -> open-pr
+#   2. pr-revise-v1: revise -> (verify || ai-review) -> reply-pr
+#   3. pr-merge-v1:  verify-approval -> merge-pr  (Exclusive on branches/main)
+#   4. pr-watch-v1:  triage open PRs and pick next ready issues
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr-open-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [repository, issueNumber, component, title, instructions]
+    timeout: 45m
+    mode: Ordered
+    reads: ["internal/shared/**"]
+    writes: ["internal/${component}/**"]
+    steps:
+      - name: build
+        recipePath: pr/implement/build
+        agent:
+          group: builder
+          instructions: |
+            Implement issue #${issueNumber} (${title}) in ${repository} on
+            branch kslip/issue-${issueNumber}. Limit edits to
+            internal/${component}/**, run tests, commit, and push the branch.
+            Address any priorAttempts diagnostics on retries.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-candidate.json
+      - name: verify
+        recipePath: pr/gate/verify
+        dependsOn: [build]
+        inputsFrom:
+          candidateBranch: {step: build, field: candidateBranch}
+          candidateCommit: {step: build, field: headSha}
+        verify:
+          verifier: app-tests
+          params:
+            repository: "${repository}"
+            component: "${component}"
+          infrastructureRetries: 1
+      - name: ai-review
+        recipePath: pr/gate/ai-review
+        dependsOn: [build]
+        inputsFrom:
+          candidateBranch: {step: build, field: candidateBranch}
+          headSha: {step: build, field: headSha}
+        agent:
+          group: reviewer
+          instructions: |
+            Review inputs.candidateBranch at inputs.headSha before opening a
+            pull request for human review. Approve only with score >= 75 and
+            zero correctness or security defects.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: ai-review.json
+        successWhen: "output.approved == true && output.score >= 75 && output.testedCommit == inputs.headSha"
+      - name: open-pr
+        recipePath: pr/publish/open-pr
+        dependsOn: [verify, ai-review]
+        inputsFrom:
+          headBranch: {step: build, field: candidateBranch}
+          headSha: {step: build, field: headSha}
+          buildSummary: {step: build, field: summary}
+          reviewSummary: {step: ai-review, field: summary}
+        agent:
+          group: pr-author
+          instructions: |
+            Open a pull request in ${repository} from inputs.headBranch into
+            main for issue #${issueNumber} (${title}). Add label `kslip-managed`,
+            summarize verification and pre-review results, and request human review.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-opened.json
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr-revise-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [repository, prNumber, headBranch, headSha, issueNumber, component, reviewFeedback]
+    timeout: 45m
+    mode: Exclusive
+    writes: ["prs/${prNumber}/**", "internal/${component}/**"]
+    steps:
+      - name: revise
+        recipePath: pr/revise/revise
+        agent:
+          group: builder
+          instructions: |
+            Check out branch ${headBranch} at ${headSha} in ${repository},
+            address every human review comment on PR #${prNumber} summarized in
+            Recipe inputs, run tests, commit, and push the updated branch.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-candidate.json
+      - name: verify
+        recipePath: pr/gate/verify
+        dependsOn: [revise]
+        inputsFrom:
+          candidateBranch: {step: revise, field: candidateBranch}
+          candidateCommit: {step: revise, field: headSha}
+        verify:
+          verifier: app-tests
+          params:
+            repository: "${repository}"
+            component: "${component}"
+          infrastructureRetries: 1
+      - name: ai-review
+        recipePath: pr/gate/ai-review
+        dependsOn: [revise]
+        inputsFrom:
+          candidateBranch: {step: revise, field: candidateBranch}
+          headSha: {step: revise, field: headSha}
+        agent:
+          group: reviewer
+          instructions: |
+            Verify that PR #${prNumber} at inputs.headSha resolves every human
+            review comment without introducing regressions. Approve only with
+            score >= 75.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: ai-review.json
+        successWhen: "output.approved == true && output.score >= 75 && output.testedCommit == inputs.headSha"
+      - name: reply-pr
+        recipePath: pr/publish/reply-pr
+        dependsOn: [verify, ai-review]
+        inputsFrom:
+          headBranch: {step: revise, field: candidateBranch}
+          headSha: {step: revise, field: headSha}
+          summary: {step: revise, field: summary}
+        agent:
+          group: pr-author
+          instructions: |
+            Post a concise reply on PR #${prNumber} in ${repository} noting the
+            new commit inputs.headSha and addressed comments, and re-request
+            human review.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-revised.json
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr-merge-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [apiBase, repository, prNumber, headBranch, headSha, issueNumber, title]
+    timeout: 15m
+    mode: Exclusive
+    writes: ["branches/main"]
+    steps:
+      - name: verify-approval
+        recipePath: pr/gate/verify-approval
+        verify:
+          verifier: pr-approval-gate
+          params:
+            api_base: "${apiBase}"
+            repository: "${repository}"
+            pr_number: "${prNumber}"
+            head_sha: "${headSha}"
+            min_approvals: "1"
+            require_checks: "true"
+            exclude_author: "kslip-bot"
+          infrastructureRetries: 1
+      - name: merge-pr
+        recipePath: pr/publish/merge-pr
+        dependsOn: [verify-approval]
+        agent:
+          group: merger
+          instructions: |
+            Merge PR #${prNumber} (${title}) in ${repository} using compare-and-swap
+            sha=${headSha}, delete branch ${headBranch}, and close issue #${issueNumber}.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-merged.json
+        successWhen: "output.merged == true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pr-watch-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [repository, wipLimit]
+    timeout: 10m
+    mode: Exclusive
+    writes: ["prs/triage"]
+    steps:
+      - name: triage
+        recipePath: pr/watch/triage
+        agent:
+          group: watcher
+          instructions: |
+            Poll open `kslip-managed` pull requests and `ready` issues in
+            ${repository} (wipLimit=${wipLimit}). Emit changesRequested,
+            readyToMerge, and nextTasks as strict JSON matching pr-triage.json.
+        output:
+          schemaFrom:
+            name: pr-workflow-schemas-v1
+            key: pr-triage.json

@@ -1,0 +1,132 @@
+# Immutable planning cycle recipe: (research || audit) -> prioritize -> plan.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: planning-cycle-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [product]
+    timeout: 30m
+    mode: Exclusive
+    writes: ["council/planning/**"]
+    steps:
+      - name: research
+        recipePath: planning/discover/research
+        agent:
+          group: researcher
+          instructions: |
+            Inspect product=${product}, open issues, and priorCycle context.
+            Identify capability gaps and architecture recommendations.
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: research.json
+      - name: audit
+        recipePath: planning/discover/audit
+        agent:
+          group: auditor
+          instructions: |
+            Audit product=${product} for correctness bugs, race conditions, and
+            missing test coverage. Report bugsFound and an honest qualityScore.
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: audit.json
+      - name: prioritize
+        recipePath: planning/select/prioritize
+        dependsOn: [research, audit]
+        inputsFrom:
+          researchSummary: {step: research, field: summary}
+          capabilityGaps: {step: research, field: capabilityGaps}
+          qualityScore: {step: audit, field: qualityScore}
+          bugsFound: {step: audit, field: bugsFound}
+        agent:
+          group: prioritizer
+          instructions: |
+            Combine the research brief and quality audit for product=${product}.
+            Select 1 to 3 disjoint tracks, prioritizing critical and high bugs
+            when qualityScore < 85.
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: prioritize.json
+      - name: plan
+        recipePath: planning/scope/plan
+        dependsOn: [prioritize]
+        inputsFrom:
+          architectureNotes: {step: research, field: architectureNotes}
+          selectedTracks: {step: prioritize, field: selectedTracks}
+        agent:
+          group: planner
+          instructions: |
+            Turn inputs.selectedTracks into concrete workItems with disjoint
+            component scopes and concise implementation instructions. Assign
+            each item to a targetAgentSet (such as storage-eng or core-eng).
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: plan.json
+---
+# Immutable delivery recipe fanned out by WorkflowDispatch/planning-fanout.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: track-deliver-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [product, issueNumber, component, title, instructions]
+    timeout: 45m
+    mode: Ordered
+    reads: ["**"]
+    writes: ["internal/${component}/**"]
+    steps:
+      - name: build
+        recipePath: deliver/implement/build
+        agent:
+          group: builder
+          instructions: |
+            Implement the scoped work item in Recipe inputs on branch
+            kslip/<run.uid> from the pinned base commit. Restrict edits to
+            internal/${component}/**, run tests, commit, and push only the
+            candidate branch. Address every priorAttempts diagnostic on retries.
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: build.json
+      - name: verify
+        recipePath: deliver/gate/verify
+        dependsOn: [build]
+        verify:
+          verifier: checkout-blackbox
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}
+          params:
+            component: "${component}"
+          infrastructureRetries: 1
+      - name: review
+        recipePath: deliver/gate/review
+        dependsOn: [build]
+        inputsFrom:
+          candidateBranch: {step: build, field: candidateBranch}
+          candidateCommit: {step: build, field: commit}
+        agent:
+          group: reviewer
+          instructions: |
+            Review inputs.candidateCommit on inputs.candidateBranch strictly
+            within the leased component scope. Approve only with score >= 75
+            and zero correctness or security defects.
+        output:
+          schemaFrom:
+            name: planning-fanout-schemas-v1
+            key: review.json
+        successWhen: "output.approved == true && output.score >= 75 && output.testedCommit == inputs.candidateCommit"
+      - name: land
+        recipePath: deliver/publish/land
+        dependsOn: [verify, review]
+        land:
+          verification: verify
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}
+          allowDisjointRebase: true

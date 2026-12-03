@@ -1,0 +1,12 @@
+# Cluster-scoped, digest-pinned verification Job image.
+# Replace the image reference and digest with your published verifier image.
+apiVersion: kslip.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: checkout-blackbox
+spec:
+  image: registry.example.com/team/checkout-verifier@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  description: Independent contract and regression verifier for checkout.
+  allowedNamespaces:
+    - team-a
+  defaultTimeoutSeconds: 600

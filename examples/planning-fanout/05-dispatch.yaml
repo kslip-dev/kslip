@@ -1,0 +1,36 @@
+# Native fan-out watching WorkflowSchedule/planning-loop completions and
+# creating parallel WorkflowBacklogs across specialist AgentSets.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowDispatch
+metadata:
+  name: planning-fanout
+spec:
+  source:
+    scheduleName: planning-loop
+    step: plan
+    itemsField: workItems
+  defaultAgentSet: core-eng
+  agentSetField: targetAgentSet
+  fallbackToDefaultAgentSet: true
+  dedupeKeyField: issueNumber
+  itemNameField: name
+  recipe:
+    name: track-deliver-v1
+    key: recipe.yaml
+  inputs:
+    product: checkout
+  inputMappings:
+    issueNumber: issueNumber
+    component: component
+    title: title
+    instructions: instructions
+  repository: https://git.example.com/team/checkout.git
+  targetBranch: main
+  gitCredentialsSecretRef:
+    name: checkout-git-credentials
+    key: authorization-header
+  repairAttempts: 2
+  backlogTimeoutSeconds: 5400
+  maxConcurrent: 4
+  maxItemsPerRun: 6
+  historyLimit: 20
