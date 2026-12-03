@@ -1,0 +1,104 @@
+# Immutable delivery recipe: build -> (verify || review) -> land.
+# Uses mode: Ordered with allowDisjointRebase: true so disjoint work lands
+# without pausing the backlog when another team advances unrelated paths.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-deliver-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [component, summary, task]
+    timeout: 45m
+    mode: Ordered
+    reads: ["**"]
+    writes: ["internal/${component}/**"]
+    steps:
+      - name: build
+        recipePath: deliver/implement/build
+        agent:
+          group: builder
+          instructions: |
+            Implement the task in the supplied repository on branch
+            kslip/<run.uid> from the pinned base commit. Restrict edits to
+            leased write paths, run local tests, commit, and push only the
+            candidate branch. If priorAttempts is present in Recipe inputs,
+            address every diagnostic while keeping earlier fixes intact.
+        output:
+          schemaFrom:
+            name: checkout-factory-schemas-v1
+            key: build.json
+      - name: verify
+        recipePath: deliver/gate/verify
+        dependsOn: [build]
+        verify:
+          verifier: checkout-blackbox
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}
+          params:
+            component: "${component}"
+            mode: candidate
+          infrastructureRetries: 1
+      - name: review
+        recipePath: deliver/gate/review
+        dependsOn: [build]
+        inputsFrom:
+          candidateBranch: {step: build, field: candidateBranch}
+          candidateCommit: {step: build, field: commit}
+        agent:
+          group: reviewer
+          instructions: |
+            Inspect the diff from base to inputs.candidateCommit on branch
+            inputs.candidateBranch. Check correctness, concurrency, error
+            handling, and security. Approve only with score >= 75 and no
+            correctness or security defects.
+        output:
+          schemaFrom:
+            name: checkout-factory-schemas-v1
+            key: review.json
+        successWhen: "output.approved == true && output.score >= 75 && output.testedCommit == inputs.candidateCommit"
+      - name: land
+        recipePath: deliver/publish/land
+        dependsOn: [verify, review]
+        land:
+          verification: verify
+          candidateBranch: {step: build, field: candidateBranch}
+          commit: {step: build, field: commit}
+          allowDisjointRebase: true
+---
+# Immutable continuous QA recipe: blackbox -> probe.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-qa-v1
+immutable: true
+data:
+  recipe.yaml: |
+    inputs: [target]
+    timeout: 25m
+    mode: Exclusive
+    writes: ["eval/**"]
+    steps:
+      - name: blackbox
+        recipePath: qa/eval/blackbox
+        agent:
+          group: qa
+          instructions: |
+            Run independent black-box evaluation on the target service. Review
+            priorCycle in Recipe inputs to check regressions and select a new
+            failure mode each cycle.
+        output:
+          schemaFrom:
+            name: checkout-factory-schemas-v1
+            key: qa.json
+      - name: probe
+        recipePath: qa/verify/probe
+        dependsOn: [blackbox]
+        inputsFrom:
+          testedCommit: {step: blackbox, field: testedCommit}
+        verify:
+          verifier: checkout-blackbox
+          params:
+            mode: post-cycle
+            target: "${target}"
+          infrastructureRetries: 1

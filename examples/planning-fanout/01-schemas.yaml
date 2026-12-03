@@ -1,0 +1,113 @@
+# Immutable Draft-07 JSON Schemas for planning and fan-out delivery steps.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: planning-fanout-schemas-v1
+immutable: true
+data:
+  research.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {"type": "string", "minLength": 1},
+        "capabilityGaps": {"type": "array", "items": {"type": "string"}},
+        "architectureNotes": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["summary", "capabilityGaps", "architectureNotes"]
+    }
+  audit.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {"type": "string", "minLength": 1},
+        "qualityScore": {"type": "integer", "minimum": 0, "maximum": 100},
+        "bugsFound": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+              "title": {"type": "string", "minLength": 1},
+              "location": {"type": "string", "minLength": 1}
+            },
+            "required": ["severity", "title", "location"]
+          }
+        }
+      },
+      "required": ["summary", "qualityScore", "bugsFound"]
+    }
+  prioritize.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cycleSummary": {"type": "string", "minLength": 1},
+        "selectedTracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "issueNumber": {"type": "integer", "minimum": 1},
+              "title": {"type": "string", "minLength": 1},
+              "priority": {"type": "string", "enum": ["P0", "P1", "P2"]},
+              "component": {"type": "string", "minLength": 1},
+              "scopeSummary": {"type": "string", "minLength": 1}
+            },
+            "required": ["issueNumber", "title", "priority", "component", "scopeSummary"]
+          }
+        }
+      },
+      "required": ["cycleSummary", "selectedTracks"]
+    }
+  plan.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cycleSummary": {"type": "string", "minLength": 1},
+        "workItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "issueNumber": {"type": "integer", "minimum": 1},
+              "component": {"type": "string", "minLength": 1},
+              "title": {"type": "string", "minLength": 1},
+              "targetAgentSet": {"type": "string", "minLength": 1},
+              "instructions": {"type": "string", "minLength": 1}
+            },
+            "required": ["name", "issueNumber", "component", "title", "targetAgentSet", "instructions"]
+          }
+        }
+      },
+      "required": ["cycleSummary", "workItems"]
+    }
+  build.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidateBranch": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["candidateBranch", "commit", "summary"]
+    }
+  review.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approved": {"type": "boolean"},
+        "testedCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["approved", "testedCommit", "score", "summary"]
+    }

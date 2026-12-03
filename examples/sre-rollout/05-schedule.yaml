@@ -1,0 +1,20 @@
+# Recurring Interval schedule validating the canary ring under an Exclusive scope lease.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowSchedule
+metadata:
+  name: checkout-canary-watch
+spec:
+  agentSet: sre-rollout
+  recipe:
+    name: sre-rollout-v1
+    key: recipe.yaml
+  inputs:
+    service: checkout
+    ring: canary
+    revision: v2.14.0
+  scope: prod/checkout
+  mode: Interval
+  intervalSeconds: 300
+  concurrencyPolicy: Forbid
+  historyLimit: 10
+  carryForwardOutput: true

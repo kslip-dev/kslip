@@ -1,0 +1,44 @@
+# Immutable shared Draft-07 JSON Schemas referenced by both kagent
+# AgentTemplates (outputSchemaFrom) and kslip recipes (output.schemaFrom).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-factory-schemas-v1
+immutable: true
+data:
+  build.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidateBranch": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["candidateBranch", "commit", "summary"]
+    }
+  review.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approved": {"type": "boolean"},
+        "testedCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "summary": {"type": "string", "minLength": 1}
+      },
+      "required": ["approved", "testedCommit", "score", "summary"]
+    }
+  qa.json: |
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": {"type": "boolean"},
+        "testedCommit": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+        "summary": {"type": "string", "minLength": 1},
+        "bugsFound": {"type": "array", "items": {"type": "string"}},
+        "nextFocus": {"type": "string"}
+      },
+      "required": ["passed", "testedCommit", "summary", "bugsFound", "nextFocus"]
+    }

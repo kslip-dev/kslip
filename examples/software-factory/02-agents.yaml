@@ -1,0 +1,148 @@
+# kagent Agents and kslip AgentSet separating maker and judge roles by resetPolicy:
+#   - architect: Never (retains long-horizon design context across assignments)
+#   - builder:   OnFailure (retains clean workspace context; resets after failures)
+#   - reviewer:  AfterAssignment (fresh context for independent code review)
+#   - qa:        AfterAssignment (fresh context for independent black-box evaluation)
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-architect-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Principal architect maintaining design context and interface boundaries.
+  systemPrompt: |
+    You are the team architect. Scope changes cleanly, keep interface contracts
+    explicit, and return strict JSON matching the requested output schema.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: checkout-architect
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: checkout-architect-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-builder-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Scoped builder implementing changes within leased repository paths.
+  outputSchemaFrom:
+    name: checkout-factory-schemas-v1
+    key: build.json
+  systemPrompt: |
+    Implement the assigned change on branch kslip/<run.uid> from the pinned
+    base commit. Touch only leased write paths, run local tests, commit and
+    push only the candidate branch, and return strict JSON matching build.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: checkout-builder
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: checkout-builder-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-reviewer-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Independent code reviewer gating candidate commits before landing.
+  outputSchemaFrom:
+    name: checkout-factory-schemas-v1
+    key: review.json
+  systemPrompt: |
+    Review the candidate diff strictly for correctness, concurrency, error
+    handling, and security. Never modify the repository. Approve only when the
+    candidate has zero correctness or security defects and scores at least 75.
+    Return strict JSON matching review.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: checkout-reviewer
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: checkout-reviewer-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: checkout-qa-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Independent QA seat running adversarial black-box checks.
+  outputSchemaFrom:
+    name: checkout-factory-schemas-v1
+    key: qa.json
+  systemPrompt: |
+    Run independent black-box checks against the target repository. Inspect
+    priorCycle in the recipe inputs to confirm fixes and choose a new edge case
+    each cycle. Return strict JSON matching qa.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: checkout-qa
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: checkout-qa-template
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: checkout-factory
+spec:
+  claims:
+    - name: architect
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: checkout-architect
+          rebindPolicy: Always
+          resetPolicy: Never
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: checkout-builder
+          rebindPolicy: Always
+          resetPolicy: OnFailure
+    - name: reviewer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: checkout-reviewer
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment
+    - name: qa
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: checkout-qa
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment

@@ -1,0 +1,12 @@
+# Cluster-scoped, digest-pinned synthetic SLO probe image.
+# Replace the image reference and digest with your published probe image.
+apiVersion: kslip.dev/v1alpha1
+kind: Verifier
+metadata:
+  name: slo-probe
+spec:
+  image: registry.example.com/team/slo-probe@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  description: Deterministic latency and error-rate synthetic probe for rollout rings.
+  allowedNamespaces:
+    - team-a
+  defaultTimeoutSeconds: 300

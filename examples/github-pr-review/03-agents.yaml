@@ -1,0 +1,239 @@
+# Least-privilege kagent Agents and kslip AgentSet for GitHub PR delivery.
+# Only the merger seat binds merge_pull_request; reviewers and watchers are
+# strictly read-only and reset their sessions after every assignment.
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: pr-builder-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Implements changes and addresses human PR review comments on feature branches.
+  outputSchemaFrom:
+    name: pr-workflow-schemas-v1
+    key: pr-candidate.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: github-mcp
+        tools:
+          - pull_request_read
+  systemPrompt: |
+    Implement the assigned task or address the human PR review feedback on the
+    feature branch, run local tests, commit, and push only the feature branch.
+    Never merge to the target branch. Return strict JSON matching pr-candidate.json.
+    If a required tool is unavailable or fails, reply `TOOL_ERROR: <reason>` and stop.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-builder
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: pr-builder-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: pr-reviewer-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Read-only pre-review gate validating candidates before human review.
+  outputSchemaFrom:
+    name: pr-workflow-schemas-v1
+    key: ai-review.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: github-mcp
+        tools:
+          - pull_request_read
+          - get_file_contents
+  systemPrompt: |
+    Review the candidate branch diff for correctness, tests, security, and
+    completeness against any human review comments. Never modify files or merge.
+    Approve only with score >= 75 and zero correctness or security defects.
+    Return strict JSON matching ai-review.json.
+    If a required tool is unavailable or fails, reply `TOOL_ERROR: <reason>` and stop.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-reviewer
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: pr-reviewer-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: pr-author-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Opens pull requests, posts revision summaries, and requests human reviewers.
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: github-mcp
+        tools:
+          - create_pull_request
+          - update_pull_request
+          - add_issue_comment
+          - pull_request_read
+  systemPrompt: |
+    Open or update the GitHub pull request using the exact candidate branch and
+    commit SHA supplied in inputs. Apply the `kslip-managed` label, link the
+    issue, and request human review. Never merge pull requests.
+    Return ONLY strict JSON matching the step's output schema.
+    If a required tool is unavailable or fails, reply `TOOL_ERROR: <reason>` and stop.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-author
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: pr-author-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: pr-watcher-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Read-only watcher triaging open managed PRs and selecting the next issue.
+  outputSchemaFrom:
+    name: pr-workflow-schemas-v1
+    key: pr-triage.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: github-mcp
+        tools:
+          - list_pull_requests
+          - pull_request_read
+          - list_issues
+  systemPrompt: |
+    Inspect open pull requests labeled `kslip-managed` and open issues labeled
+    `ready`. Compare with priorCycle to detect newly merged PRs and avoid
+    re-emitting unchanged PRs. Populate:
+    - changesRequested: open PRs with an active human CHANGES_REQUESTED review
+      newer than the latest commit.
+    - readyToMerge: open non-draft PRs with human APPROVED review on the current
+      headSha, no active CHANGES_REQUESTED, and passing required checks.
+    - nextTasks: unassigned `ready` issues when open managed PR count is below
+      wipLimit.
+    Return strict JSON matching pr-triage.json.
+    If a required tool is unavailable or fails, reply `TOOL_ERROR: <reason>` and stop.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-watcher
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: pr-watcher-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: pr-merger-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Merges verified, human-approved pull requests pinned to their approved headSha.
+  outputSchemaFrom:
+    name: pr-workflow-schemas-v1
+    key: pr-merged.json
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: github-mcp
+        tools:
+          - merge_pull_request
+          - pull_request_read
+          - update_issue
+  systemPrompt: |
+    Call `merge_pull_request` once with the exact `prNumber` and `sha` equal to
+    the approved `headSha` supplied in Recipe inputs so GitHub rejects any
+    unreviewed push. Close or label the linked issue after a confirmed merge,
+    and return strict JSON matching pr-merged.json.
+    If a required tool is unavailable or fails, reply `TOOL_ERROR: <reason>` and stop.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-merger
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: pr-merger-template
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: pr-team
+spec:
+  claims:
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: pr-builder
+          rebindPolicy: Always
+          resetPolicy: OnFailure
+    - name: reviewer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: pr-reviewer
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment
+    - name: pr-author
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: pr-author
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment
+    - name: watcher
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: pr-watcher
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment
+    - name: merger
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: pr-merger
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment

@@ -1,0 +1,77 @@
+# Non-Git SRE team with fresh sessions per rollout check.
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: sre-observer-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Collects pod health, error rate, and latency telemetry for a rollout ring.
+  outputSchemaFrom:
+    name: sre-rollout-schemas-v1
+    key: observation.json
+  systemPrompt: |
+    Collect live error rate, p99 latency, pod readiness, and log anomalies for
+    the service, ring, and revision supplied in Recipe inputs (and compare with
+    priorCycle when present). Return strict JSON matching observation.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: sre-observer
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: sre-observer-template
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: sre-evaluator-template
+spec:
+  modelConfig:
+    name: default-model
+  description: Evaluates telemetry and probe results against rollout SLO budgets.
+  outputSchemaFrom:
+    name: sre-rollout-schemas-v1
+    key: verdict.json
+  systemPrompt: |
+    Evaluate whether the rollout ring satisfies SLO budgets using the telemetry
+    observation, passing synthetic probe, and priorCycle trend. Recommend
+    promote, hold, or rollback as strict JSON matching verdict.json.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: sre-evaluator
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: sre-evaluator-template
+---
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: sre-rollout
+spec:
+  claims:
+    - name: observer
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: sre-observer
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment
+    - name: evaluator
+      replicas: 1
+      template:
+        spec:
+          agentRef:
+            name: sre-evaluator
+          rebindPolicy: Always
+          resetPolicy: AfterAssignment

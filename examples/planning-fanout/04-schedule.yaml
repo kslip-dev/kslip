@@ -1,0 +1,19 @@
+# Continuous planning schedule sized to match downstream delivery duration so
+# planning cycles do not churn while backlogs are still building.
+apiVersion: kslip.dev/v1alpha1
+kind: WorkflowSchedule
+metadata:
+  name: planning-loop
+spec:
+  agentSet: planning-council
+  recipe:
+    name: planning-cycle-v1
+    key: recipe.yaml
+  inputs:
+    product: checkout
+  scope: org/planning
+  mode: Continuous
+  cooldownSeconds: 1500
+  failureBackoffSeconds: 120
+  historyLimit: 10
+  carryForwardOutput: true

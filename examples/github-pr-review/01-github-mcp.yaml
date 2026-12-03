@@ -1,0 +1,17 @@
+# GitHub RemoteMCPServer bound to a namespace Secret for Authorization.
+# Create Secret/github-mcp-credentials out-of-band with key `authorization-header`
+# holding `Bearer <github-token>`, or point `url` at a self-hosted GitHub MCP server.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: github-mcp
+spec:
+  description: GitHub MCP server for pull request authoring, review, and merging.
+  protocol: STREAMABLE_HTTP
+  url: https://api.githubcopilot.com/mcp/
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: github-mcp-credentials
+        key: authorization-header

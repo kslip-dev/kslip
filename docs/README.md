@@ -6,8 +6,20 @@
 |---|---|
 | [Quickstart](quickstart.md) | Install kslip, watch PathLease conflict arbitration live, bind an AgentSet, and dispatch an Assignment. |
 | [Install](install.md) | Preparing kagent, building the image, installing the chart, reading metrics, uninstalling. |
+| [Designing agent teams and software factories](guides/software-factory.md) | Maker/judge separation, `resetPolicy` by role, direct landing vs. GitHub PR review, planning fan-out, and layering domain controllers. |
+| [Building controllers and verifiers](guides/controllers.md) | Condition checks, recipe instruction budgets, shared JSON Schemas, fail-fast MCP dispatchers, multi-mode verifiers, and circuit breaking. |
 | [Development](development.md) | Repository layout, changing the API, testing, and the checks a change must pass. |
 | [Chart values](../charts/kslip/README.md) | Every setting the Helm chart accepts. |
+
+## Examples
+
+| Directory | Demonstrates |
+|---|---|
+| [`examples/quickstart`](../examples/quickstart/) | `PathLease` conflict arbitration, `AgentSet` binding, and `Assignment` dispatch. |
+| [`examples/software-factory`](../examples/software-factory/) | Autonomous delivery (`build -> verify || review -> land`), continuous QA, and dual-model MCP overlays. |
+| [`examples/github-pr-review`](../examples/github-pr-review/) | GitHub pull requests, human review and revision loops, digest-pinned approval verifier, serialized agent merge, and continuation. |
+| [`examples/planning-fanout`](../examples/planning-fanout/) | Continuous planning council (`WorkflowSchedule`) fanning out work via `WorkflowDispatch` across specialist `AgentSet`s. |
+| [`examples/sre-rollout`](../examples/sre-rollout/) | Non-Git recurring canary validation (`observe -> slo-probe -> evaluate`) under an `Exclusive` scope lease. |
 
 ## Concepts
 
