@@ -37,7 +37,7 @@ const (
 	workflowStopUnconfirmed = "StopUnconfirmed"
 	waitingForAgentSet      = "WaitingForAgentSet"
 	waitingForSeat          = "WaitingForSeat"
-	maxPromptBytes          = 48 << 10
+	maxPromptBytes          = 64 << 10
 )
 
 type seatSelection struct {

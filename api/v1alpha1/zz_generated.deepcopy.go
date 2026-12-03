@@ -1265,6 +1265,10 @@ func (in *WorkflowDispatchStatus) DeepCopyInto(out *WorkflowDispatchStatus) {
 		*out = make([]types.UID, len(*in))
 		copy(*out, *in)
 	}
+	if in.ProcessedThrough != nil {
+		in, out := &in.ProcessedThrough, &out.ProcessedThrough
+		*out = (*in).DeepCopy()
+	}
 	if in.LastSourceRun != nil {
 		in, out := &in.LastSourceRun, &out.LastSourceRun
 		*out = new(WorkflowDispatchSourceRun)

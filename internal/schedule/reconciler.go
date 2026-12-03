@@ -55,6 +55,9 @@ const (
 	recipeDigestAnnotation       = "kslip.dev/recipe-digest"
 	recipeNameAnnotation         = "kslip.dev/recipe"
 	scheduleCycleAnnotation      = "kslip.dev/schedule-cycle"
+	scheduleReplacedAnnotation   = "kslip.dev/schedule-replaced"
+	reasonReplaced               = "Replaced"
+	reasonTargetAdvanced         = "TargetAdvanced"
 )
 
 var scopeKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)+$`)
@@ -69,6 +72,7 @@ type Reconciler struct {
 
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowschedules,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowschedules/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowschedules/finalizers,verbs=update
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=get;list;watch;create;update;delete
 
 // SetupWithManager watches WorkflowSchedules and their owned WorkflowRuns.
@@ -141,6 +145,10 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 		if pruneErr := r.pruneHistory(ctx, sched); pruneErr != nil {
 			return ctrl.Result{}, pruneErr
 		}
+	} else if sched.Status.Cycles > int64(effectiveHistoryLimit(sched)) {
+		if pruneErr := r.pruneHistory(ctx, sched); pruneErr != nil {
+			return ctrl.Result{}, pruneErr
+		}
 	}
 
 	if sched.Spec.Suspend {
@@ -199,6 +207,10 @@ func (r *Reconciler) observeActive(
 	sched.Status.ActiveRunUID = run.UID
 	if !run.Status.Phase.Terminal() {
 		if r.shouldReplace(sched, now) && !run.Spec.Cancel {
+			if run.Annotations == nil {
+				run.Annotations = map[string]string{}
+			}
+			run.Annotations[scheduleReplacedAnnotation] = "true"
 			run.Spec.Cancel = true
 			if err := r.Update(ctx, run); err != nil {
 				return false, ctrl.Result{}, err
@@ -208,12 +220,16 @@ func (r *Reconciler) observeActive(
 		return false, ctrl.Result{RequeueAfter: waitInterval}, nil
 	}
 
+	reason := run.Status.Reason
+	if run.Status.Phase == v1.WorkflowRunCanceled && run.Annotations[scheduleReplacedAnnotation] == "true" {
+		reason = reasonReplaced
+	}
 	last := &v1.WorkflowScheduleLastRun{
 		Cycle:        sched.Status.Cycles,
 		RunName:      run.Name,
 		RunUID:       run.UID,
 		Phase:        run.Status.Phase,
-		Reason:       run.Status.Reason,
+		Reason:       reason,
 		Message:      run.Status.Message,
 		LandedCommit: landedCommit(run),
 		FinishedAt:   new(metav1.NewTime(now)),
@@ -221,8 +237,11 @@ func (r *Reconciler) observeActive(
 	if sched.Spec.CarryForwardOutput {
 		last.Output = finalStepOutput(run)
 	}
-	if last.LandedCommit != "" {
+	switch {
+	case last.LandedCommit != "":
 		sched.Status.LastPublishedCommit = last.LandedCommit
+	case last.Reason == reasonTargetAdvanced:
+		sched.Status.LastPublishedCommit = ""
 	}
 	r.recordFinished(sched, last)
 	return true, ctrl.Result{RequeueAfter: reconcileSoon}, nil
@@ -245,13 +264,22 @@ func (r *Reconciler) recordFinished(sched *v1.WorkflowSchedule, last *v1.Workflo
 }
 
 func (r *Reconciler) shouldReplace(sched *v1.WorkflowSchedule, now time.Time) bool {
-	if sched.Spec.Mode == v1.WorkflowScheduleContinuous ||
+	if sched.Spec.Suspend ||
+		(sched.Spec.MaxCycles > 0 && sched.Status.Cycles >= sched.Spec.MaxCycles) ||
+		sched.Spec.Mode == v1.WorkflowScheduleContinuous ||
 		sched.Spec.ConcurrencyPolicy != v1.WorkflowScheduleReplace ||
 		sched.Status.LastScheduledTime == nil || sched.Spec.IntervalSeconds <= 0 {
 		return false
 	}
 	due := sched.Status.LastScheduledTime.Add(time.Duration(sched.Spec.IntervalSeconds) * time.Second)
 	return !now.Before(due)
+}
+
+func effectiveHistoryLimit(sched *v1.WorkflowSchedule) int32 {
+	if sched.Spec.HistoryLimit > 0 {
+		return sched.Spec.HistoryLimit
+	}
+	return defaultHistoryLimit
 }
 
 func (r *Reconciler) launchNextCycle(ctx context.Context, sched *v1.WorkflowSchedule, now time.Time) (ctrl.Result, error) {
@@ -295,6 +323,11 @@ func (r *Reconciler) launchNextCycle(ctx context.Context, sched *v1.WorkflowSche
 		existing := &v1.WorkflowRun{}
 		if getErr := r.reader().Get(ctx, client.ObjectKeyFromObject(run), existing); getErr != nil {
 			return ctrl.Result{}, getErr
+		}
+		if !metav1.IsControlledBy(existing, sched) {
+			setReady(sched, metav1.ConditionFalse, "InvalidWorkflowRun",
+				fmt.Sprintf("WorkflowRun %s already exists and is not owned by this schedule", existing.Name))
+			return ctrl.Result{RequeueAfter: waitInterval}, nil
 		}
 		run = existing
 	case apierrors.IsInvalid(err), apierrors.IsForbidden(err):
@@ -365,7 +398,10 @@ func nextRunTime(sched *v1.WorkflowSchedule, now time.Time) time.Time {
 	if sched.Spec.FailureBackoffSeconds != nil {
 		backoff = time.Duration(*sched.Spec.FailureBackoffSeconds) * time.Second
 	}
-	lastFailed := sched.Status.LastRun != nil && sched.Status.LastRun.Phase != v1.WorkflowRunSucceeded
+	lastReplaced := sched.Status.LastRun != nil &&
+		sched.Status.LastRun.Phase == v1.WorkflowRunCanceled &&
+		sched.Status.LastRun.Reason == reasonReplaced
+	lastFailed := sched.Status.LastRun != nil && sched.Status.LastRun.Phase != v1.WorkflowRunSucceeded && !lastReplaced
 	var finishedAt time.Time
 	if sched.Status.LastRun != nil && sched.Status.LastRun.FinishedAt != nil {
 		finishedAt = sched.Status.LastRun.FinishedAt.Time

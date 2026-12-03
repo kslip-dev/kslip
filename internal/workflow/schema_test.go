@@ -98,6 +98,23 @@ func TestWorkflowRetriesTransientSchemaRead(t *testing.T) {
 	}
 }
 
+func TestOutputSchemasRespectsFinishByDeadline(t *testing.T) {
+	builder, key := schemaRunClient(t, nil)
+	kube := builder.Build()
+	run := &v1.WorkflowRun{}
+	if err := kube.Get(t.Context(), key, run); err != nil {
+		t.Fatal(err)
+	}
+	run.Spec.FinishBy = new(metav1.NewTime(time.Now().Add(-time.Second)))
+	if err := kube.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	s := runState{Reconciler: &Reconciler{Client: kube}, run: run}
+	if _, err := s.outputSchemas(t.Context()); !errors.Is(err, errSchemaResolutionTimedOut) {
+		t.Fatalf("outputSchemas err = %v, want errSchemaResolutionTimedOut", err)
+	}
+}
+
 func schemaRunClient(t *testing.T, data map[string]string) (*fake.ClientBuilder, client.ObjectKey) {
 	t.Helper()
 	scheme := runtime.NewScheme()

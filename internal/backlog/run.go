@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -101,7 +100,7 @@ func (s backlogState) checkActive(ctx context.Context) error {
 		return err
 	}
 	if live.UID != s.backlog.UID || live.Spec.Cancel || !live.DeletionTimestamp.IsZero() ||
-		live.Status.Phase != v1.BacklogRunning || !time.Now().Before(live.Status.Deadline.Time) {
+		live.Status.Phase != v1.BacklogRunning || !s.now().Before(live.Status.Deadline.Time) {
 		return errStopping
 	}
 	return nil

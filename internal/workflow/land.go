@@ -225,6 +225,13 @@ func (s runState) recoverPush(ctx context.Context, spec v1.WorkflowStep, step *v
 		credRef = s.run.Spec.RepositoryLease.GitCredentialsSecretRef
 	}
 	authHeader, err := change.ResolveGitCredentials(ctx, s.reader(), s.run.Namespace, credRef)
+	if errors.Is(err, change.ErrInvalidCredentials) {
+		step.Push = nil
+		if s.run.Status.Phase == v1.WorkflowRunStopping {
+			return true, nil
+		}
+		return s.fail(step, "InvalidCredentials", err), nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("confirm Git push: %w", err)
 	}

@@ -65,7 +65,9 @@ rules:
   - assignments/finalizers
   - changes/finalizers
   - workflowbacklogs/finalizers
+  - workflowdispatches/finalizers
   - workflowruns/finalizers
+  - workflowschedules/finalizers
   verbs:
   - update
 - apiGroups:

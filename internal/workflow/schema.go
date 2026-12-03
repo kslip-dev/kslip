@@ -49,7 +49,11 @@ func (s runState) outputSchemas(ctx context.Context) (map[string]string, error) 
 		// Spec validation reports this error before dispatch.
 		return nil, nil
 	}
-	if !time.Now().Before(s.run.CreationTimestamp.Add(timeout)) {
+	deadline := s.run.CreationTimestamp.Add(timeout)
+	if s.run.Spec.FinishBy != nil && s.run.Spec.FinishBy.Time.Before(deadline) {
+		deadline = s.run.Spec.FinishBy.Time
+	}
+	if !time.Now().Before(deadline) {
 		return nil, errSchemaResolutionTimedOut
 	}
 	return s.resolveOutputSchemas(ctx)

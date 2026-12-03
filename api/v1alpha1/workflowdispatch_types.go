@@ -219,6 +219,14 @@ type WorkflowDispatchStatus struct {
 	// +kubebuilder:validation:MaxItems=50
 	// +optional
 	ProcessedRunUIDs []types.UID `json:"processedRunUIDs,omitempty"`
+	// ProcessedThrough records the completion timestamp of the oldest source
+	// WorkflowRun evicted from ProcessedRunUIDs.
+	// +optional
+	ProcessedThrough *metav1.Time `json:"processedThrough,omitempty"`
+	// ProcessedThroughUID breaks ties for source WorkflowRuns that finished at
+	// ProcessedThrough.
+	// +optional
+	ProcessedThroughUID types.UID `json:"processedThroughUID,omitempty"`
 	// LastSourceRun summarizes the latest processed upstream WorkflowRun.
 	// +optional
 	LastSourceRun *WorkflowDispatchSourceRun `json:"lastSourceRun,omitempty"`

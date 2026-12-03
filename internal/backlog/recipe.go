@@ -181,6 +181,10 @@ type instructionContext struct {
 func LoadAndRenderScheduleRecipe(
 	ctx context.Context, reader client.Reader, schedule *v1.WorkflowSchedule, cycleCtx ScheduleCycleContext,
 ) (v1.WorkflowRunSpec, string, error) {
+	lastPublished := schedule.Status.LastPublishedCommit
+	if schedule.Status.LastRun != nil && schedule.Status.LastRun.Reason == reasonTargetAdvanced {
+		lastPublished = ""
+	}
 	synthetic := &v1.WorkflowBacklog{
 		Spec: v1.WorkflowBacklogSpec{
 			AgentSet:                schedule.Spec.AgentSet,
@@ -190,7 +194,7 @@ func LoadAndRenderScheduleRecipe(
 			TargetBranch:            schedule.Spec.TargetBranch,
 		},
 		Status: v1.WorkflowBacklogStatus{
-			LastPublishedCommit: schedule.Status.LastPublishedCommit,
+			LastPublishedCommit: lastPublished,
 		},
 	}
 	synthetic.Namespace = schedule.Namespace
@@ -242,7 +246,7 @@ func renderRecipeWithCycle(
 		if base == "" {
 			base = backlog.Status.BaseCommit
 		}
-		if len(prior) > 0 && prior[len(prior)-1].Reason == reasonTargetAdvanced {
+		if slices.ContainsFunc(prior, func(a v1.WorkflowBacklogAttempt) bool { return a.Reason == reasonTargetAdvanced }) {
 			base = ""
 		}
 		spec.RepositoryLease = &v1.WorkflowRepositoryLease{

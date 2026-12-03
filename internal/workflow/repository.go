@@ -118,6 +118,9 @@ func (s runState) reserveRepository(ctx context.Context) (bool, error) {
 		s.run.Status.Reason = waitingForLease
 		return false, nil
 	}
+	if s.run.Status.Reason == waitingForLease {
+		s.run.Status.Reason = ""
+	}
 	if s.run.Status.BaseCommit == "" {
 		return s.captureBase(ctx, repository, lease)
 	}

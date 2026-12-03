@@ -26,6 +26,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -163,8 +164,32 @@ func recoveringRunClient(t *testing.T, g Gomega, run *v1.WorkflowRun, repository
 	lease.Name, lease.Namespace, lease.UID = name, run.Namespace, run.Status.Steps[1].LeaseUID
 
 	scheme := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
 	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run, lease).WithObjects(run, lease).Build(), lease
+}
+
+func TestWorkflowRunStoppingUnblocksWhenCredentialsSecretIsMissing(t *testing.T) {
+	g := NewWithT(t)
+	repo := "https://git.example.com/acme/repo.git"
+	run := recoveringRun(repo, "main", strings.Repeat("a", 40), strings.Repeat("b", 40))
+	run.Spec.Steps[1].Land.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "deleted-secret"}
+	run.Status.Phase = v1.WorkflowRunStopping
+	run.Status.Reason = "Canceled"
+
+	kube, lease := recoveringRunClient(t, g, run, repo)
+	reconciler := &Reconciler{Client: kube}
+	key := client.ObjectKeyFromObject(run)
+
+	// Pass 1 clears Push on ErrInvalidCredentials; Pass 2 releases the lease and settles.
+	for range 2 {
+		_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		g.Expect(err).NotTo(HaveOccurred())
+	}
+	g.Expect(kube.Get(t.Context(), key, run)).To(Succeed())
+	g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunCanceled))
+	g.Expect(run.Status.Steps[1].Push).To(BeNil())
+	g.Expect(apierrors.IsNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(lease), &v1.PathLease{}))).To(BeTrue())
 }
 
 func recoveryGit(t *testing.T, bare string, args ...string) string {

@@ -473,6 +473,17 @@ spec:
                 maxItems: 50
                 type: array
                 x-kubernetes-list-type: atomic
+              processedThrough:
+                description: |-
+                  ProcessedThrough records the completion timestamp of the oldest source
+                  WorkflowRun evicted from ProcessedRunUIDs.
+                format: date-time
+                type: string
+              processedThroughUID:
+                description: |-
+                  ProcessedThroughUID breaks ties for source WorkflowRuns that finished at
+                  ProcessedThrough.
+                type: string
             type: object
         required:
         - spec
