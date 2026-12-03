@@ -175,6 +175,13 @@ func (r *AgentClaimReconciler) observe(
 	case kagent.SessionReady:
 		return r.ready(ctx, claim, stored, agent, session)
 	case kagent.SessionCreating:
+		if agent != nil && claim.Status.Session.AgentUID != "" && claim.Status.Session.AgentUID != string(agent.UID) {
+			if err := r.discard(ctx, id); err != nil {
+				return ctrl.Result{}, true, r.failed(claim, err)
+			}
+			message := fmt.Sprintf("Agent %q was created again; Session %s belongs to its predecessor", agent.Name, id)
+			return r.replace(ctx, claim, stored, "agent_recreated", corev1.EventTypeWarning, message)
+		}
 		// Repeating the request drives the creation forward.
 		return ctrl.Result{}, false, nil
 	case kagent.SessionCrashed:
@@ -426,7 +433,10 @@ func (r *AgentClaimReconciler) request(
 		r.Recorder.Eventf(claim, nil, corev1.EventTypeNormal, "Bound", "Bind",
 			"Bound to Session %s at revision %s", session.ID, session.Revision)
 	}
-	result, _, err := r.ready(ctx, claim, stored, agent, session)
+	result, settled, err := r.ready(ctx, claim, stored, agent, session)
+	if !settled && err == nil && result.RequeueAfter == 0 {
+		result.RequeueAfter = r.RetryInterval
+	}
 	return result, err
 }
 

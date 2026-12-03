@@ -21,7 +21,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -256,14 +255,14 @@ func liveStatus(lease *kslipv1alpha1.PathLease, waitingFor, mergeAfter []string)
 	if len(waitingFor) > 0 {
 		status.Phase = kslipv1alpha1.PathLeasePending
 		held(metav1.ConditionFalse, kslipv1alpha1.ReasonWaitingForEarlierLeases,
-			"Waiting for earlier leases on the same paths: "+strings.Join(waitingFor, ", "))
+			"Waiting for earlier leases on the same paths: "+boundedNameList(waitingFor))
 		mergeReady(metav1.ConditionFalse, kslipv1alpha1.ReasonLeaseNotHeld, "The lease is not held")
 		return status
 	}
 	held(metav1.ConditionTrue, kslipv1alpha1.ReasonLeaseHeld, "No earlier lease keeps this one waiting")
 	if len(mergeAfter) > 0 {
 		mergeReady(metav1.ConditionFalse, kslipv1alpha1.ReasonEarlierLeasesMergeFirst,
-			"The work of earlier leases on the same paths merges first: "+strings.Join(mergeAfter, ", "))
+			"The work of earlier leases on the same paths merges first: "+boundedNameList(mergeAfter))
 		return status
 	}
 	mergeReady(metav1.ConditionTrue, kslipv1alpha1.ReasonNoEarlierConflicts, "No earlier lease on the same paths remains")
@@ -299,7 +298,7 @@ func (r *PathLeaseReconciler) report(
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeNormal, "Held", "Hold", "The lease is held")
 	case kslipv1alpha1.PathLeasePending:
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeNormal, "Waiting", "Wait",
-			"Waiting for earlier leases on the same paths: %s", strings.Join(status.WaitingFor, ", "))
+			"Waiting for earlier leases on the same paths: %s", boundedNameList(status.WaitingFor))
 	case kslipv1alpha1.PathLeaseExpired:
 		r.Recorder.Eventf(lease, nil, corev1.EventTypeWarning, "Expired", "Expire", "The lease was not renewed in time")
 	}

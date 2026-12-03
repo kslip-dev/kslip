@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -351,4 +352,38 @@ func TestReceiverChecksSignedNotices(t *testing.T) {
 	g.Expect(notices.events).To(Receive(&queued))
 	g.Expect(queued.Object.GetNamespace()).To(Equal("team-a"))
 	g.Expect(queued.Object.GetName()).To(Equal("checkout-builder-0"))
+}
+
+func TestReceiverRejectsMissingBearerBeforeBodyAndCoolsDownFailedJWKS(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+	var fetches atomic.Int32
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(failing.Close)
+
+	verifier := &Verifier{KeysURL: failing.URL, Now: func() time.Time { return now }}
+	receiver := &Receiver{
+		Notices:  NewNoticeQueue(),
+		BaseURL:  controllerURL,
+		Verifier: verifier,
+	}
+	path := "/a2a/callbacks/team-a/checkout-builder-0"
+
+	// Missing Bearer header must return 401 even when body is invalid JSON.
+	g.Expect(notify(receiver, http.MethodPost, path, "{not-json", "")).To(Equal(http.StatusUnauthorized))
+
+	// Failed JWKS fetch cools down for keyRefreshInterval instead of hammering upstream.
+	kagent := newSigner(t)
+	tok := kagent.token(map[string]any{"alg": "EdDSA", "kid": "missing-key"}, valid(now))
+	g.Expect(verifier.Verify(t.Context(), tok, controllerURL+path, "task-1")).To(HaveOccurred())
+	g.Expect(verifier.Verify(t.Context(), tok, controllerURL+path, "task-1")).To(MatchError(ContainSubstring("temporarily unavailable")))
+	g.Expect(fetches.Load()).To(Equal(int32(1)))
+
+	// After cooldown elapses, another fetch attempt is made.
+	now = now.Add(keyRefreshInterval)
+	g.Expect(verifier.Verify(t.Context(), tok, controllerURL+path, "task-1")).To(HaveOccurred())
+	g.Expect(fetches.Load()).To(Equal(int32(2)))
 }

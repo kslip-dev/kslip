@@ -392,19 +392,16 @@ func (r *Reconciler) send(ctx context.Context, work *kslipv1alpha1.Assignment, n
 	if until := work.Status.SendUntil; until != nil && now.Before(until.Time) {
 		return ctrl.Result{RequeueAfter: min(pollInterval, until.Sub(now))}, nil
 	}
-	previousSend := work.Status.SendUntil
+	workflowDeadline, reason, err := r.workflowCutoff(ctx, work)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
+		return r.stop(ctx, work, time.Now(), reason)
+	}
 	work.Status.SendUntil = new(metav1.NewTime(now.Add(sendTimeout)))
 	if err := r.Status().Update(ctx, work); err != nil {
 		return ctrl.Result{}, err
-	}
-	workflowDeadline, reason, err := r.workflowCutoff(ctx, work)
-	if err != nil || reason != "" {
-		// This attempt did not call kagent. Keep any earlier attempt for recovery.
-		work.Status.SendUntil = previousSend
-		if err != nil {
-			return ctrl.Result{}, errors.Join(err, r.Status().Update(ctx, work))
-		}
-		return r.stop(ctx, work, time.Now(), reason)
 	}
 	message := kagent.Message{
 		ID: string(work.UID), Text: work.Spec.Text, CallbackURL: r.callbackURL(work),
@@ -538,7 +535,7 @@ func (r *Reconciler) observe(
 }
 
 func setResult(work *kslipv1alpha1.Assignment, task *kagent.Task) {
-	work.Status.Text = shorten(task.Text, maxResultText)
+	work.Status.Text = shorten(strings.ToValidUTF8(task.Text, ""), maxResultText)
 	work.Status.Data = ""
 	data := task.Data
 	if len(data) == 0 && task.State == kagent.TaskCompleted && len(task.Text) > maxResultText && len(task.Text) <= maxJSONResultText {
@@ -697,7 +694,7 @@ func shorten(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	for !utf8.RuneStart(text[limit]) {
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
 		limit--
 	}
 	return text[:limit]
