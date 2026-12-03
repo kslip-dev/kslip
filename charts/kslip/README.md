@@ -1,5 +1,7 @@
 # kslip Helm chart
 
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kslip)](https://artifacthub.io/packages/search?repo=kslip)
+
 Installs the kslip controller manager and the kslip
 CustomResourceDefinitions.
 

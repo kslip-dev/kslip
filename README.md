@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://github.com/kslip-dev/kslip/actions/workflows/ci.yaml"><img alt="CI" src="https://github.com/kslip-dev/kslip/actions/workflows/ci.yaml/badge.svg" /></a>
   <a href="https://github.com/kslip-dev/kslip/releases"><img alt="Release" src="https://img.shields.io/github/v/release/kslip-dev/kslip" /></a>
+  <a href="https://artifacthub.io/packages/search?repo=kslip"><img alt="Artifact Hub" src="https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kslip" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/kslip-dev/kslip"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/kslip-dev/kslip/badge" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" /></a>
   <a href="https://kslip.dev"><img alt="Docs: kslip.dev" src="https://img.shields.io/badge/docs-kslip.dev-0284c7.svg" /></a>
