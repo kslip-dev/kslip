@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kslip-dev/kslip/internal/kagent"
+	"github.com/kslip-dev/kslip/internal/workflow"
 )
 
 // Options configures the controller manager.
@@ -65,6 +66,8 @@ type Options struct {
 	CallbackIssuer string
 	// Verifiers is a JSON map of registered verifier names to immutable images.
 	Verifiers string
+	// VerifierPods configures verifier isolation and source delivery.
+	VerifierPods workflow.VerifierPodOptions
 
 	// skipNameValidation lets one process build several managers, which tests
 	// do and the binary does not.
@@ -112,6 +115,16 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"The issuer a signed notification names. When empty, any issuer is accepted.")
 	fs.StringVar(&o.Verifiers, "verifiers", o.Verifiers,
 		"JSON map of operator-registered verifier names to images pinned by SHA-256 digest.")
+	fs.StringVar(&o.VerifierPods.RuntimeClassName, "verifier-runtime-class", o.VerifierPods.RuntimeClassName,
+		"RuntimeClass for verifier Pods.")
+	fs.StringVar(&o.VerifierPods.SourceURL, "verifier-source-url", o.VerifierPods.SourceURL,
+		"HTTPS origin serving run-bound Git inputs.")
+	fs.StringVar(&o.VerifierPods.SourceImage, "verifier-source-image", o.VerifierPods.SourceImage,
+		"Digest-pinned source init container.")
+	fs.StringVar(&o.VerifierPods.SourceAccount, "verifier-source-account", o.VerifierPods.SourceAccount,
+		"ServiceAccount for source delivery.")
+	fs.StringVar(&o.VerifierPods.SourceCA, "verifier-source-ca", o.VerifierPods.SourceCA,
+		"ConfigMap containing the source service ca.crt.")
 }
 
 func (o Options) validateCallbacks() error {

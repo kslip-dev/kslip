@@ -144,6 +144,27 @@
             "type": "string"
           }
         },
+        "verifierRuntimeClassName": {
+          "type": "string"
+        },
+        "verifierSource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            },
+            "serviceAccount": {
+              "type": "string"
+            },
+            "caConfigMap": {
+              "type": "string"
+            }
+          }
+        },
         "env": {
           "type": "array",
           "items": {
@@ -160,6 +181,9 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "url": {
+              "type": "string"
             },
             "jwksURL": {
               "type": "string"
