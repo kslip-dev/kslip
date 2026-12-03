@@ -247,3 +247,60 @@ func TestGitLandDisjointAutoRebaseAndOverlapRejection(t *testing.T) {
 	g.Expect(result.BaseCommit).To(Equal(overlapTip))
 	g.Expect(f.base()).To(Equal(overlapTip))
 }
+
+func TestGitLandExpectedBaseIdempotencyAndEdgeCases(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	f.git(f.bare, "config", "uploadpack.allowFilter", "true")
+
+	baseSHA := f.initial
+	candSHA := f.commit("task", baseSHA)
+	a := GitMerger{CheckLease: acceptLease}
+	writes := []v1.PathPattern{"**"}
+
+	// Invalid ExpectedBase is rejected before invoking Git.
+	bad := f.input(nil)
+	bad.ExpectedBase = "--flag-injection"
+	bad.Commit = candSHA
+	_, err := a.Land(t.Context(), bad, writes)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("full SHA"))
+
+	// First land succeeds; repeating with the original ExpectedBase reports AlreadyLanded.
+	in := f.input(nil)
+	in.ExpectedBase = baseSHA
+	in.Commit = candSHA
+	first, err := a.Land(t.Context(), in, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(first.Commit).To(Equal(candSHA))
+	g.Expect(first.AlreadyLanded).To(BeFalse())
+
+	repeat, err := a.Land(t.Context(), in, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(repeat.Moved).To(BeFalse())
+	g.Expect(repeat.AlreadyLanded).To(BeTrue())
+	g.Expect(repeat.Commit).To(Equal(candSHA))
+
+	// Unreachable ExpectedBase with AllowDisjointRebase returns Moved=true rather than exit 128 error.
+	f.git(f.work, "switch", "--force-create", "task2", candSHA)
+	g.Expect(os.WriteFile(filepath.Join(f.work, "next.txt"), []byte("next\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "next.txt")
+	f.git(f.work, "commit", "-m", "Next commit")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/task2")
+	cand2 := f.git(f.work, "rev-parse", "HEAD")
+
+	missing := f.input(nil)
+	missing.TaskBranch = "task2"
+	missing.Commit = cand2
+	missing.ExpectedBase = strings.Repeat("f", 40)
+	missing.AllowDisjointRebase = true
+	res, err := a.Land(t.Context(), missing, writes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.Moved).To(BeTrue())
+
+	// Suffix-colliding tag must not confuse ReadBranchTipWithAuth.
+	f.git(f.bare, "update-ref", "refs/tags/refs/heads/main", baseSHA)
+	tip, err := ReadBranchTipWithAuth(t.Context(), in.Repository, "main", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(tip).To(Equal(candSHA))
+}

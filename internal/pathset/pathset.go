@@ -47,14 +47,22 @@ type Pattern struct {
 }
 
 // Parse reads a pattern. A pattern has at least one segment, and no segment
-// is empty, so it neither starts nor ends with a slash.
+// is empty, ".", "..", or contains a NUL byte.
 func Parse(pattern string) (Pattern, error) {
 	if pattern == "" {
 		return Pattern{}, errors.New("pattern is empty")
 	}
+	if strings.ContainsRune(pattern, '\x00') {
+		return Pattern{}, fmt.Errorf("pattern %q contains a NUL byte", pattern)
+	}
 	segments := strings.Split(pattern, "/")
-	if slices.Contains(segments, "") {
-		return Pattern{}, fmt.Errorf("pattern %q has an empty segment", pattern)
+	for _, segment := range segments {
+		switch segment {
+		case "":
+			return Pattern{}, fmt.Errorf("pattern %q has an empty segment", pattern)
+		case ".", "..":
+			return Pattern{}, fmt.Errorf("pattern %q contains relative segment %q", pattern, segment)
+		}
 	}
 	return Pattern{segments: segments}, nil
 }
@@ -137,6 +145,9 @@ func matchGlob(glob, segment string) bool {
 
 // Intersects reports whether some path is described by both patterns.
 func Intersects(a, b Pattern) bool {
+	if len(a.segments) == 0 || len(b.segments) == 0 {
+		return false
+	}
 	search := intersection{a: a.segments, b: b.segments, seen: map[[2]int]bool{}}
 	return search.from(0, 0)
 }

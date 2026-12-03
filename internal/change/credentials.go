@@ -81,7 +81,7 @@ func ResolveGitCredentials(
 		return "", fmt.Errorf("%w: Secret %q has no key %q", ErrInvalidCredentials, ref.Name, key)
 	}
 	header := strings.TrimRight(string(raw), "\r\n")
-	if header == "" || strings.ContainsAny(header, "\r\n") || !strings.Contains(header, ":") {
+	if header == "" || strings.ContainsAny(header, "\r\n\x00") || !strings.Contains(header, ":") {
 		return "", fmt.Errorf("%w: Secret %q key %q must hold a single HTTP header line", ErrInvalidCredentials, ref.Name, key)
 	}
 	return header, nil

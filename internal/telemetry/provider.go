@@ -363,13 +363,11 @@ func newOTLPExporter(ctx context.Context, cfg Config) (sdkmetric.Exporter, error
 		return nil, err
 	}
 	endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
-	hasEnvEndpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")) != "" ||
-		strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != ""
 
 	switch protocol {
 	case protocolHTTPProtobuf:
 		var opts []otlpmetrichttp.Option
-		if endpoint != "" && !hasEnvEndpoint {
+		if endpoint != "" {
 			opts = append(opts, otlpHTTPOptions(endpoint)...)
 		}
 		exp, err := otlpmetrichttp.New(ctx, opts...)
@@ -379,7 +377,7 @@ func newOTLPExporter(ctx context.Context, cfg Config) (sdkmetric.Exporter, error
 		return exp, nil
 	default:
 		var opts []otlpmetricgrpc.Option
-		if endpoint != "" && !hasEnvEndpoint {
+		if endpoint != "" {
 			opts = append(opts, otlpGRPCOptions(endpoint)...)
 		}
 		exp, err := otlpmetricgrpc.New(ctx, opts...)
@@ -399,7 +397,10 @@ func otlpGRPCOptions(endpoint string) []otlpmetricgrpc.Option {
 
 func otlpHTTPOptions(endpoint string) []otlpmetrichttp.Option {
 	if parsed, err := url.Parse(endpoint); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
-		return []otlpmetrichttp.Option{otlpmetrichttp.WithEndpointURL(endpoint)}
+		if parsed.Path == "" {
+			parsed.Path = "/v1/metrics"
+		}
+		return []otlpmetrichttp.Option{otlpmetrichttp.WithEndpointURL(parsed.String())}
 	}
 	return []otlpmetrichttp.Option{otlpmetrichttp.WithEndpoint(endpoint)}
 }
@@ -454,8 +455,9 @@ func (p skipFamilies) Produce(ctx context.Context) ([]metricdata.ScopeMetrics, e
 	scopes, err := p.inner.Produce(ctx)
 	families, gerr := p.skip.Gather()
 	if gerr != nil {
-		otel.Handle(fmt.Errorf("gather OpenTelemetry metric families to skip: %w", gerr))
-		return nil, err
+		wrapped := fmt.Errorf("gather OpenTelemetry metric families to skip: %w", gerr)
+		otel.Handle(wrapped)
+		return nil, errors.Join(err, wrapped)
 	}
 	skip := familyNames(families)
 	for i := range scopes {

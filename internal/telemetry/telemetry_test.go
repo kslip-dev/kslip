@@ -18,10 +18,15 @@ package telemetry
 
 import (
 	"context"
+	"flag"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	promclient "github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -321,4 +326,136 @@ func TestSkipFamiliesAndPadEmptyExponentialHistograms(t *testing.T) {
 	if len(hist.DataPoints[0].PositiveBucket.Counts) != 1 || hist.DataPoints[0].PositiveBucket.Counts[0] != 0 {
 		t.Fatalf("expected 1 zero-count positive bucket, got %+v", hist.DataPoints[0].PositiveBucket.Counts)
 	}
+
+	// Gather error from skip Gatherer must be surfaced, not swallowed as nil.
+	failing := skipFamilies{
+		inner: inner,
+		skip: promclient.GathererFunc(func() ([]*dto.MetricFamily, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	}
+	if _, err := failing.Produce(t.Context()); err == nil {
+		t.Fatal("expected skipFamilies.Produce to surface skip Gatherer error")
+	}
+}
+
+func TestOTLPHTTPDefaultPathAndFlagPrecedence(t *testing.T) {
+	var gotPath atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath.Store(r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_METRICS_EXPORTER", "")
+	// Explicit Config.OTLPEndpoint must override env vars.
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:1/wrong")
+
+	reg := promclient.NewRegistry()
+	ctx := t.Context()
+	p, err := Init(ctx, Config{
+		ServiceVersion:  "v0.0.1-test",
+		MetricsExporter: "otlp",
+		OTLPEndpoint:    srv.URL,
+		OTLPProtocol:    "http/protobuf",
+		ExportInterval:  time.Hour,
+	}, reg)
+	if err != nil {
+		t.Fatalf("Init OTLP HTTP: %v", err)
+	}
+	if !p.OTLPEnabled() || p.PrometheusEnabled() {
+		t.Fatalf("got prom=%v otlp=%v, want prom=false otlp=true", p.PrometheusEnabled(), p.OTLPEnabled())
+	}
+	RecordAgentClaimBinding(ctx, "bound")
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if path, _ := gotPath.Load().(string); path != "/v1/metrics" {
+		t.Fatalf("OTLP HTTP request path = %q, want /v1/metrics", path)
+	}
+}
+
+func TestOTLPHTTPCustomPathPreserved(t *testing.T) {
+	var gotPath atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath.Store(r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_METRICS_EXPORTER", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+
+	reg := promclient.NewRegistry()
+	ctx := t.Context()
+	p, err := Init(ctx, Config{
+		MetricsExporter: "otlp",
+		OTLPEndpoint:    srv.URL + "/custom/otlp",
+		OTLPProtocol:    "http/protobuf",
+		ExportInterval:  time.Hour,
+	}, reg)
+	if err != nil {
+		t.Fatalf("Init OTLP HTTP custom path: %v", err)
+	}
+	RecordAgentClaimBinding(ctx, "bound")
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if path, _ := gotPath.Load().(string); path != "/custom/otlp" {
+		t.Fatalf("OTLP HTTP custom path = %q, want /custom/otlp", path)
+	}
+}
+
+func TestInitDisabledAndGRPCAndFlags(t *testing.T) {
+	var cfg Config
+	fs := flag.NewFlagSet("telemetry", flag.ContinueOnError)
+	cfg.AddFlags(fs)
+	if err := fs.Parse([]string{
+		"--otel-metrics-exporter=none",
+		"--otel-exporter-otlp-endpoint=localhost:4317",
+		"--otel-exporter-otlp-protocol=grpc",
+		"--otel-metric-export-interval=15s",
+	}); err != nil {
+		t.Fatalf("Parse flags: %v", err)
+	}
+	if cfg.MetricsExporter != "none" || cfg.OTLPEndpoint != "localhost:4317" ||
+		cfg.OTLPProtocol != "grpc" || cfg.ExportInterval != 15*time.Second {
+		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	p, err := Init(t.Context(), Config{EnablePrometheus: true}, promclient.NewRegistry())
+	if err != nil {
+		t.Fatalf("Init disabled: %v", err)
+	}
+	if p.PrometheusEnabled() || p.OTLPEnabled() || p.MeterProvider() != nil {
+		t.Fatalf("disabled provider state: prom=%v otlp=%v mp=%v", p.PrometheusEnabled(), p.OTLPEnabled(), p.MeterProvider())
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown disabled: %v", err)
+	}
+
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_METRICS_EXPORTER", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	grpcProvider, err := Init(t.Context(), Config{
+		MetricsExporter: "otlp",
+		OTLPEndpoint:    "http://127.0.0.1:4317",
+		OTLPProtocol:    "grpc",
+		ExportInterval:  time.Hour,
+	}, promclient.NewRegistry())
+	if err != nil {
+		t.Fatalf("Init OTLP gRPC: %v", err)
+	}
+	if !grpcProvider.OTLPEnabled() {
+		t.Fatal("expected OTLP gRPC enabled")
+	}
+	cancelCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_ = grpcProvider.Shutdown(cancelCtx)
 }

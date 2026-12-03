@@ -553,6 +553,9 @@ func terminal(phase string) bool {
 }
 
 func (s backlogState) wait() ctrl.Result {
+	if s.backlog.Status.Phase == v1.BacklogStopping {
+		return ctrl.Result{RequeueAfter: waitInterval}
+	}
 	if s.backlog.Status.Deadline == nil {
 		return ctrl.Result{}
 	}

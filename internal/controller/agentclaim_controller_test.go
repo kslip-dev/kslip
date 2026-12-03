@@ -543,3 +543,35 @@ func TestSamplesAreAccepted(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentClaimReplacesCreatingSessionWhenAgentIsRecreated(t *testing.T) {
+	s := newSeat(t).withAgent("rev-1")
+	kagentAPI.SetCreateSteps(2)
+	t.Cleanup(func() { kagentAPI.SetCreateSteps(1) })
+
+	s.withClaim(kslipv1alpha1.RebindAlways)
+	var firstSessionID string
+	s.g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), s.claim)).To(Succeed())
+		g.Expect(s.claim.Status.Session).NotTo(BeNil())
+		g.Expect(s.claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimPending))
+		firstSessionID = s.claim.Status.Session.ID
+	}).Should(Succeed())
+
+	// Delete and recreate the Agent while its Session is still Creating.
+	s.g.Expect(kube.Delete(ctx, s.agent)).To(Succeed())
+	s.g.Eventually(func(g Gomega) {
+		g.Expect(apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(s.agent), &kagentv1alpha3.Agent{}))).To(BeTrue())
+	}).Should(Succeed())
+
+	kagentAPI.SetCreateSteps(1)
+	recreated := s.addAgent("builder", "rev-1")
+
+	s.g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(s.claim), s.claim)).To(Succeed())
+		g.Expect(s.claim.Status.Phase).To(Equal(kslipv1alpha1.AgentClaimBound))
+		g.Expect(s.claim.Status.Session).NotTo(BeNil())
+		g.Expect(s.claim.Status.Session.AgentUID).To(Equal(string(recreated.UID)))
+		g.Expect(s.claim.Status.Session.ID).NotTo(Equal(firstSessionID))
+	}).Should(Succeed())
+}

@@ -92,6 +92,7 @@ func validateVerifySpec(
 	if len(step.Params) > maxVerifyParams {
 		return fmt.Errorf("verify params cannot exceed %d entries", maxVerifyParams)
 	}
+	seenParamEnv := make(map[string]string, len(step.Params))
 	for name, value := range step.Params {
 		if !verifyParamName.MatchString(name) {
 			return fmt.Errorf("verify param name %q must start with a letter and use letters, digits, or underscores", name)
@@ -99,14 +100,25 @@ func validateVerifySpec(
 		if len(value) > maxVerifyParamValueBytes {
 			return fmt.Errorf("verify param %q exceeds %d bytes", name, maxVerifyParamValueBytes)
 		}
+		upper := strings.ToUpper(name)
+		if prev, dup := seenParamEnv[upper]; dup {
+			return fmt.Errorf("verify params %q and %q collide as environment variable KSLIP_PARAM_%s", prev, name, upper)
+		}
+		seenParamEnv[upper] = name
 		if _, dup := inputsFrom[name]; dup {
 			return fmt.Errorf("verify input %q cannot appear in both params and inputsFrom", name)
 		}
 	}
+	seenInputEnv := make(map[string]string, len(inputsFrom))
 	for alias := range inputsFrom {
 		if alias == "" || len(alias) > 128 {
 			return errors.New("input names must contain between 1 and 128 bytes")
 		}
+		upper := strings.ToUpper(alias)
+		if prev, dup := seenInputEnv[upper]; dup {
+			return fmt.Errorf("verify inputsFrom %q and %q collide as environment variable KSLIP_INPUT_%s", prev, alias, upper)
+		}
+		seenInputEnv[upper] = alias
 	}
 	return nil
 }

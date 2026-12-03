@@ -41,7 +41,7 @@ const (
 // any run of characters within the segment.
 // +kubebuilder:validation:MinLength=1
 // +kubebuilder:validation:MaxLength=256
-// +kubebuilder:validation:Pattern=`^[^/]+(/[^/]+)*$`
+// +kubebuilder:validation:Pattern=`^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*$`
 type PathPattern string
 
 // PathLeaseSpec describes the paths a piece of work touches.

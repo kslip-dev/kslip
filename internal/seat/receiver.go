@@ -80,6 +80,15 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		http.NotFound(w, request)
 		return
 	}
+	var token string
+	if r.Verifier != nil {
+		var found bool
+		token, found = strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+		if !found || token == "" {
+			http.Error(w, "the notice is not signed", http.StatusUnauthorized)
+			return
+		}
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, request.Body, noticeLimit))
 	if err != nil {
 		http.Error(w, "the notice could not be read", http.StatusBadRequest)
@@ -92,11 +101,6 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 
 	if r.Verifier != nil {
-		token, found := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
-		if !found {
-			http.Error(w, "the notice is not signed", http.StatusUnauthorized)
-			return
-		}
 		audience := strings.TrimSuffix(r.BaseURL, "/") + request.URL.EscapedPath()
 		if err := r.Verifier.Verify(request.Context(), token, audience, received.StatusUpdate.TaskID); err != nil {
 			http.Error(w, "the notice is not signed by kagent: "+err.Error(), http.StatusUnauthorized)
@@ -104,7 +108,9 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 
-	notifications.WithLabelValues(r.Notices.offer(seat)).Inc()
+	if r.Notices != nil {
+		notifications.WithLabelValues(r.Notices.offer(seat)).Inc()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -133,10 +139,12 @@ type Verifier struct {
 	// Now returns the present time. Nil selects time.Now.
 	Now func() time.Time
 
-	mu      sync.RWMutex
-	fetchMu sync.Mutex
-	keys    map[string]ed25519.PublicKey
-	fetched time.Time
+	mu          sync.RWMutex
+	fetchOnce   sync.Once
+	fetchSem    chan struct{}
+	keys        map[string]ed25519.PublicKey
+	fetched     time.Time
+	lastFailure time.Time
 }
 
 // claims is the part of a notice token the Verifier checks.
@@ -237,8 +245,15 @@ func (v *Verifier) key(ctx context.Context, id string) (ed25519.PublicKey, error
 		return key, nil
 	}
 
-	v.fetchMu.Lock()
-	defer v.fetchMu.Unlock()
+	v.fetchOnce.Do(func() {
+		v.fetchSem = make(chan struct{}, 1)
+	})
+	select {
+	case v.fetchSem <- struct{}{}:
+		defer func() { <-v.fetchSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	now := time.Now()
 	if v.Now != nil {
@@ -247,6 +262,7 @@ func (v *Verifier) key(ctx context.Context, id string) (ed25519.PublicKey, error
 	v.mu.RLock()
 	key, known = v.keys[id]
 	recentlyFetched := !v.fetched.IsZero() && now.Sub(v.fetched) < keyRefreshInterval
+	recentlyFailed := !v.lastFailure.IsZero() && now.Sub(v.lastFailure) < keyRefreshInterval
 	v.mu.RUnlock()
 	if known {
 		return key, nil
@@ -254,12 +270,21 @@ func (v *Verifier) key(ctx context.Context, id string) (ed25519.PublicKey, error
 	if recentlyFetched {
 		return nil, fmt.Errorf("the token is signed with key %q, which kagent does not publish", id)
 	}
+	if recentlyFailed {
+		return nil, errors.New("kagent signing keys are temporarily unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	keys, err := v.fetch(ctx)
 	if err != nil {
+		v.mu.Lock()
+		v.lastFailure = now
+		v.mu.Unlock()
 		return nil, fmt.Errorf("fetch kagent's signing keys: %w", err)
 	}
 	v.mu.Lock()
-	v.keys, v.fetched = keys, now
+	v.keys, v.fetched, v.lastFailure = keys, now, time.Time{}
 	key, known = v.keys[id]
 	v.mu.Unlock()
 	if known {

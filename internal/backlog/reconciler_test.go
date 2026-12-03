@@ -17,7 +17,11 @@ limitations under the License.
 package backlog
 
 import (
+	"strings"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 )
@@ -124,5 +128,56 @@ func TestTransientFailureClassificationAndBudget(t *testing.T) {
 	}
 	if withinTransientBudget(mixed[:1], 0) {
 		t.Fatal("TransientRetries=0 must disallow transient retries")
+	}
+}
+
+func TestBacklogStoppingAfterDeadlineDoesNotBusyLoop(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	s := backlogState{
+		Reconciler: &Reconciler{Now: func() time.Time { return now }},
+		backlog: &v1.WorkflowBacklog{
+			Status: v1.WorkflowBacklogStatus{
+				Phase:    v1.BacklogStopping,
+				Reason:   "DeadlineExceeded",
+				Deadline: new(metav1.NewTime(now.Add(-time.Minute))),
+			},
+		},
+	}
+	res := s.wait()
+	if res.RequeueAfter != waitInterval {
+		t.Fatalf("stopping wait() RequeueAfter = %s, want %s", res.RequeueAfter, waitInterval)
+	}
+}
+
+func TestRenderRecipeDoesNotRevertBaseCommitAfterTargetAdvancedAndRepair(t *testing.T) {
+	staleSHA := strings.Repeat("a", 40)
+	bl := &v1.WorkflowBacklog{
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:     "crew",
+			Repository:   "https://github.com/acme/app.git",
+			TargetBranch: "main",
+		},
+		Status: v1.WorkflowBacklogStatus{
+			LastPublishedCommit: staleSHA,
+		},
+	}
+	doc := recipe{
+		Mode:   v1.PathLeaseOrdered,
+		Writes: []v1.PathPattern{"pkg/**"},
+		Steps: []v1.WorkflowStep{{
+			Name:  "build",
+			Agent: &v1.WorkflowAgentStep{Group: "builder", Instructions: "Work"},
+		}},
+	}
+	prior := []v1.WorkflowBacklogAttempt{
+		{Phase: v1.WorkflowRunFailed, Reason: reasonTargetAdvanced},
+		{Phase: v1.WorkflowRunFailed, Reason: "VerificationRejected"},
+	}
+	spec, err := renderRecipe(doc, bl, v1.WorkflowBacklogItem{Name: "item-2"}, prior)
+	if err != nil {
+		t.Fatalf("renderRecipe: %v", err)
+	}
+	if spec.RepositoryLease == nil || spec.RepositoryLease.BaseCommit != "" {
+		t.Fatalf("expected BaseCommit to stay empty after prior TargetAdvanced, got %+v", spec.RepositoryLease)
 	}
 }

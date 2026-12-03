@@ -149,6 +149,18 @@ func (run changeRun) retryMerge(task *v1.ChangeTaskStatus, err error) (bool, err
 	if errors.Is(err, errChangeStopped) || errors.Is(err, ErrLeaseUnavailable) {
 		return false, err
 	}
+	if errors.Is(err, ErrInvalidCredentials) {
+		run.stop("InvalidCredentials", err.Error())
+		return true, nil
+	}
+	if errors.Is(err, ErrTargetMissing) {
+		run.stop("TargetMissing", fmt.Sprintf("merge %s: %v", task.Branch, err))
+		return true, nil
+	}
+	if errors.Is(err, ErrCandidateChanged) {
+		run.stop("BranchMissing", fmt.Sprintf("merge %s: %v", task.Branch, err))
+		return true, nil
+	}
 	if errors.Is(err, ErrOutsideLease) {
 		run.stop("OutsideLease", fmt.Sprintf("merge %s: %v", task.Branch, err))
 		return true, nil

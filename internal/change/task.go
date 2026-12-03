@@ -47,6 +47,9 @@ func (run changeRun) build(ctx context.Context) (ctrl.Result, error) {
 		run.change.Status.Message = "all task commits are on the base branch"
 		return ctrl.Result{}, nil
 	}
+	if builders == 0 {
+		return run.stop("InvalidChange", "Change has no builder seats"), nil
+	}
 	start := first - first%builders
 	end := min(start+builders, len(tasks))
 	next := run.wait(renewInterval)

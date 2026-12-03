@@ -445,3 +445,31 @@ func TestVerifyStepResolvesClusterVerifierCRDAndNamespacePolicy(t *testing.T) {
 	g.Expect(deniedRun.Status.Reason).To(Equal("VerifierUnavailable"))
 	g.Expect(deniedRun.Status.Message).To(ContainSubstring("not allowed in namespace"))
 }
+
+func TestValidateVerifySpecRejectsCaseCollidingEnvNames(t *testing.T) {
+	g := NewWithT(t)
+	err := validateVerifySpec(&v1.WorkflowVerifyStep{
+		Verifier: "unit",
+		Params:   map[string]string{"foo": "1", "FOO": "2"},
+	}, nil, nil)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("collide"))
+
+	err = validateVerifySpec(&v1.WorkflowVerifyStep{
+		Verifier: "unit",
+	}, map[string]v1.WorkflowFieldRef{
+		"sha": {Step: "build", Field: "commit"},
+		"SHA": {Step: "build", Field: "commit"},
+	}, nil)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("collide"))
+}
+
+func TestAgentPromptAllowsMaxInstructionsPlusContext(t *testing.T) {
+	g := NewWithT(t)
+	instructions := strings.Repeat("x", 48<<10)
+	prompt, err := agentPrompt(instructions, "run-1", "uid-1", map[string]any{"k": "v"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(len(prompt)).To(BeNumerically(">", 48<<10))
+	g.Expect(len(prompt)).To(BeNumerically("<=", maxPromptBytes))
+}

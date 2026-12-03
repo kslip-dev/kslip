@@ -28,6 +28,10 @@ set -o pipefail
 
 output=$1
 version=$2
+case "${output}" in
+  /*) ;;
+  *) output="$(pwd)/${output}" ;;
+esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null
 

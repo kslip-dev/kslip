@@ -124,7 +124,7 @@ spec:
                               any run of characters within the segment.
                             maxLength: 256
                             minLength: 1
-                            pattern: ^[^/]+(/[^/]+)*$
+                            pattern: ^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*$
                             type: string
                           maxItems: 64
                           type: array
@@ -140,7 +140,7 @@ spec:
                               any run of characters within the segment.
                             maxLength: 256
                             minLength: 1
-                            pattern: ^[^/]+(/[^/]+)*$
+                            pattern: ^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*$
                             type: string
                           maxItems: 64
                           type: array

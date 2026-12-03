@@ -41,8 +41,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
@@ -78,6 +81,7 @@ type Reconciler struct {
 
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowdispatches,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowdispatches/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kslip.dev,resources=workflowdispatches/finalizers,verbs=update
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowbacklogs,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=kslip.dev,resources=workflowruns,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kslip.dev,resources=agentsets,verbs=get;list;watch
@@ -85,10 +89,26 @@ type Reconciler struct {
 // SetupWithManager watches WorkflowDispatches, their owned WorkflowBacklogs, and
 // source WorkflowRuns in the same namespace.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	succeededRun := predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			run, ok := e.Object.(*v1.WorkflowRun)
+			return ok && run.Status.Phase == v1.WorkflowRunSucceeded
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			newRun, ok := e.ObjectNew.(*v1.WorkflowRun)
+			if !ok || newRun.Status.Phase != v1.WorkflowRunSucceeded {
+				return false
+			}
+			oldRun, ok := e.ObjectOld.(*v1.WorkflowRun)
+			return !ok || oldRun.Status.Phase != v1.WorkflowRunSucceeded
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.WorkflowDispatch{}).
 		Owns(&v1.WorkflowBacklog{}).
-		Watches(&v1.WorkflowRun{}, handler.EnqueueRequestsFromMapFunc(r.dispatchesForRun)).
+		Watches(&v1.WorkflowRun{}, handler.EnqueueRequestsFromMapFunc(r.dispatchesForRun), builder.WithPredicates(succeededRun)).
 		Complete(r)
 }
 
@@ -112,7 +132,7 @@ func (r *Reconciler) dispatchesForRun(ctx context.Context, obj client.Object) []
 		return nil
 	}
 	var list v1.WorkflowDispatchList
-	if err := r.reader().List(ctx, &list, client.InNamespace(run.Namespace)); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(run.Namespace)); err != nil {
 		return nil
 	}
 	var reqs []reconcile.Request
@@ -155,7 +175,16 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 		return err
 	}
 	disp.Status.ActiveBacklogs = active
-	if err := r.pruneHistory(ctx, disp, finished); err != nil {
+
+	pendingRuns, runsByUID, err := r.pendingSourceRuns(ctx, disp)
+	if err != nil {
+		return err
+	}
+	pendingUIDs := make(map[string]bool, len(pendingRuns))
+	for i := range pendingRuns {
+		pendingUIDs[string(pendingRuns[i].UID)] = true
+	}
+	if err := r.pruneHistory(ctx, disp, finished, pendingUIDs); err != nil {
 		return err
 	}
 
@@ -171,10 +200,6 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 		return nil
 	}
 
-	pendingRuns, err := r.pendingSourceRuns(ctx, disp)
-	if err != nil {
-		return err
-	}
 	if len(pendingRuns) == 0 {
 		setReady(disp, metav1.ConditionTrue, "Watching",
 			fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
@@ -195,6 +220,13 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 		run := &pendingRuns[i]
 		dispatched, skipped, hitCap, procErr := r.dispatchSourceRun(ctx, disp, run, activeKeys, agentSets, maxConc-len(active))
 		if procErr != nil {
+			if apierrors.IsInvalid(procErr) || apierrors.IsForbidden(procErr) {
+				if refreshed, _, _, listErr := r.inspectOwnedBacklogs(ctx, disp); listErr == nil {
+					disp.Status.ActiveBacklogs = refreshed
+				}
+				setReady(disp, metav1.ConditionFalse, "InvalidBacklog", procErr.Error())
+				return nil
+			}
 			return procErr
 		}
 		if hitCap {
@@ -207,7 +239,7 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 				fmt.Sprintf("dispatched %d item(s) from %s; waiting for capacity", dispatched, run.Name))
 			return nil
 		}
-		recordProcessedRun(disp, run, dispatched, skipped, r.now())
+		recordProcessedRun(disp, run, runsByUID, dispatched, skipped, r.now())
 		telemetry.RecordWorkflowDispatchRun(ctx, "processed")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "SourceProcessed", "Dispatch",
@@ -256,39 +288,78 @@ func isBacklogActive(phase string) bool {
 	return phase == "" || phase == v1.BacklogRunning || phase == v1.BacklogStopping
 }
 
-func (r *Reconciler) pruneHistory(ctx context.Context, disp *v1.WorkflowDispatch, finished []v1.WorkflowBacklog) error {
+func (r *Reconciler) pruneHistory(
+	ctx context.Context, disp *v1.WorkflowDispatch, finished []v1.WorkflowBacklog, pendingUIDs map[string]bool,
+) error {
 	limit := int(disp.Spec.HistoryLimit)
 	if limit <= 0 {
 		limit = defaultHistoryLimit
 	}
-	if len(finished) <= limit {
+	// Keep finished backlogs for source runs still being drained across passes
+	// so partial-capacity dispatch never forgets an already-dispatched item.
+	prunable := make([]v1.WorkflowBacklog, 0, len(finished))
+	for _, bl := range finished {
+		if srcUID := bl.Annotations[dispatchSourceUIDAnnotation]; srcUID != "" && pendingUIDs[srcUID] {
+			continue
+		}
+		prunable = append(prunable, bl)
+	}
+	if len(prunable) <= limit {
 		return nil
 	}
-	slices.SortFunc(finished, func(a, b v1.WorkflowBacklog) int {
+	slices.SortFunc(prunable, func(a, b v1.WorkflowBacklog) int {
 		if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	for i := range len(finished) - limit {
-		if err := client.IgnoreNotFound(r.Delete(ctx, &finished[i])); err != nil {
+	for i := range len(prunable) - limit {
+		if err := client.IgnoreNotFound(r.Delete(ctx, &prunable[i])); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *Reconciler) pendingSourceRuns(ctx context.Context, disp *v1.WorkflowDispatch) ([]v1.WorkflowRun, error) {
+func effectiveFinishedAt(run *v1.WorkflowRun) time.Time {
+	if run.Status.FinishedAt != nil && !run.Status.FinishedAt.IsZero() {
+		return run.Status.FinishedAt.Time
+	}
+	return run.CreationTimestamp.Time
+}
+
+func atOrBeforeCursor(run *v1.WorkflowRun, through *metav1.Time, throughUID types.UID) bool {
+	if through == nil {
+		return false
+	}
+	fin := effectiveFinishedAt(run)
+	if fin.Before(through.Time) {
+		return true
+	}
+	if fin.Equal(through.Time) && throughUID != "" && run.UID <= throughUID {
+		return true
+	}
+	return false
+}
+
+func (r *Reconciler) pendingSourceRuns(
+	ctx context.Context, disp *v1.WorkflowDispatch,
+) ([]v1.WorkflowRun, map[types.UID]v1.WorkflowRun, error) {
 	var list v1.WorkflowRunList
 	if err := r.reader().List(ctx, &list, client.InNamespace(disp.Namespace)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	runsByUID := make(map[types.UID]v1.WorkflowRun, len(list.Items))
 	var pending []v1.WorkflowRun
 	for _, run := range list.Items {
 		if run.Status.Phase != v1.WorkflowRunSucceeded || run.DeletionTimestamp != nil {
 			continue
 		}
+		runsByUID[run.UID] = run
 		if slices.Contains(disp.Status.ProcessedRunUIDs, run.UID) {
+			continue
+		}
+		if atOrBeforeCursor(&run, disp.Status.ProcessedThrough, disp.Status.ProcessedThroughUID) {
 			continue
 		}
 		if matchesSource(disp.Spec.Source, &run) {
@@ -296,12 +367,15 @@ func (r *Reconciler) pendingSourceRuns(ctx context.Context, disp *v1.WorkflowDis
 		}
 	}
 	slices.SortFunc(pending, func(a, b v1.WorkflowRun) int {
-		if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
+		if c := effectiveFinishedAt(&a).Compare(effectiveFinishedAt(&b)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.UID, b.UID); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	return pending, nil
+	return pending, runsByUID, nil
 }
 
 func (r *Reconciler) boundAgentSets(ctx context.Context, namespace string) (map[string]int32, error) {
@@ -337,14 +411,19 @@ func (r *Reconciler) dispatchSourceRun(
 		items = items[:maxItems]
 	}
 
-	var dispatched, skipped int32
+	var alreadyDispatched, dispatched, skipped int32
 	for idx, item := range items {
 		blName := deterministicBacklogName(disp.UID, run.UID, idx)
 		existing := &v1.WorkflowBacklog{}
 		if getErr := r.reader().Get(ctx, client.ObjectKey{Namespace: disp.Namespace, Name: blName}, existing); getErr == nil {
+			alreadyDispatched++
 			continue
 		} else if !apierrors.IsNotFound(getErr) {
-			return dispatched, skipped, false, getErr
+			return alreadyDispatched + dispatched, skipped, false, getErr
+		}
+
+		if slots <= 0 {
+			return dispatched, skipped, true, nil
 		}
 
 		dedupeKey := ""
@@ -374,16 +453,13 @@ func (r *Reconciler) dispatchSourceRun(
 			continue
 		}
 
-		if slots <= 0 {
-			return dispatched, skipped, true, nil
-		}
-
 		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey, leaseOverride)
 		if err := r.Create(ctx, bl); err != nil {
 			if apierrors.IsAlreadyExists(err) {
+				alreadyDispatched++
 				continue
 			}
-			return dispatched, skipped, false, err
+			return alreadyDispatched + dispatched, skipped, false, err
 		}
 		slots--
 		dispatched++
@@ -397,7 +473,7 @@ func (r *Reconciler) dispatchSourceRun(
 				"Dispatched WorkflowBacklog %s to AgentSet %s from %s", bl.Name, targetAS, run.Name)
 		}
 	}
-	return dispatched, skipped, false, nil
+	return alreadyDispatched + dispatched, skipped, false, nil
 }
 
 func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx int, reason string) {
@@ -559,8 +635,8 @@ func parsePathPatterns(item map[string]any, field string) ([]v1.PathPattern, err
 func selectAgentSet(spec v1.WorkflowDispatchSpec, item map[string]any, boundSets map[string]int32) (string, bool) {
 	if spec.AgentSetField != "" {
 		requested := strings.TrimSpace(scalarString(item[spec.AgentSetField]))
-		if requested != "" && len(validation.IsDNS1123Subdomain(requested)) == 0 {
-			if boundSets[requested] > 0 {
+		if requested != "" {
+			if len(validation.IsDNS1123Subdomain(requested)) == 0 && boundSets[requested] > 0 {
 				return requested, true
 			}
 			if spec.FallbackToDefaultAgentSet != nil && !*spec.FallbackToDefaultAgentSet {
@@ -574,7 +650,9 @@ func selectAgentSet(spec v1.WorkflowDispatchSpec, item map[string]any, boundSets
 func matchesSource(src v1.WorkflowDispatchSource, run *v1.WorkflowRun) bool {
 	if src.ScheduleName != "" {
 		for _, ref := range run.OwnerReferences {
-			if ref.Controller != nil && *ref.Controller && ref.Kind == "WorkflowSchedule" && ref.Name == src.ScheduleName {
+			if ref.Controller != nil && *ref.Controller &&
+				(ref.APIVersion == v1.GroupVersion.String() || strings.HasPrefix(ref.APIVersion, v1.GroupVersion.Group+"/")) &&
+				ref.Kind == "WorkflowSchedule" && ref.Name == src.ScheduleName {
 				return true
 			}
 		}
@@ -612,7 +690,10 @@ func extractItems(run *v1.WorkflowRun, stepName, itemsField string) ([]map[strin
 	return nil, fmt.Errorf("step %q has no JSON output", stepName)
 }
 
-func recordProcessedRun(disp *v1.WorkflowDispatch, run *v1.WorkflowRun, dispatched, skipped int32, now time.Time) {
+func recordProcessedRun(
+	disp *v1.WorkflowDispatch, run *v1.WorkflowRun, runsByUID map[types.UID]v1.WorkflowRun,
+	dispatched, skipped int32, now time.Time,
+) {
 	disp.Status.DispatchedRuns++
 	disp.Status.LastSourceRun = &v1.WorkflowDispatchSourceRun{
 		RunName:     run.Name,
@@ -623,7 +704,18 @@ func recordProcessedRun(disp *v1.WorkflowDispatch, run *v1.WorkflowRun, dispatch
 	}
 	disp.Status.ProcessedRunUIDs = append(disp.Status.ProcessedRunUIDs, run.UID)
 	if len(disp.Status.ProcessedRunUIDs) > maxProcessedRunUIDs {
-		disp.Status.ProcessedRunUIDs = disp.Status.ProcessedRunUIDs[len(disp.Status.ProcessedRunUIDs)-maxProcessedRunUIDs:]
+		evictCount := len(disp.Status.ProcessedRunUIDs) - maxProcessedRunUIDs
+		for _, evictedUID := range disp.Status.ProcessedRunUIDs[:evictCount] {
+			if evicted, ok := runsByUID[evictedUID]; ok {
+				fin := effectiveFinishedAt(&evicted)
+				if disp.Status.ProcessedThrough == nil || fin.After(disp.Status.ProcessedThrough.Time) ||
+					(fin.Equal(disp.Status.ProcessedThrough.Time) && evicted.UID > disp.Status.ProcessedThroughUID) {
+					disp.Status.ProcessedThrough = new(metav1.NewTime(fin))
+					disp.Status.ProcessedThroughUID = evicted.UID
+				}
+			}
+		}
+		disp.Status.ProcessedRunUIDs = disp.Status.ProcessedRunUIDs[evictCount:]
 	}
 }
 
@@ -726,6 +818,31 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 	if bad := validation.IsDNS1123Subdomain(spec.DefaultAgentSet); len(bad) != 0 {
 		return fmt.Errorf("defaultAgentSet: %s", strings.Join(bad, ", "))
 	}
+	if err := validateDispatchTarget(spec); err != nil {
+		return err
+	}
+	if strings.TrimSpace(spec.Recipe.Name) == "" || strings.TrimSpace(spec.Recipe.Key) == "" {
+		return errors.New("recipe.name and recipe.key are required")
+	}
+	if spec.RepairAttempts < 0 || spec.RepairAttempts > 3 {
+		return errors.New("repairAttempts must be between 0 and 3")
+	}
+	if spec.BacklogTimeoutSeconds < 0 || spec.BacklogTimeoutSeconds > 86400 {
+		return errors.New("backlogTimeoutSeconds must be between 0 and 86400")
+	}
+	if spec.TransientRetries < 0 || spec.TransientRetries > 5 {
+		return errors.New("transientRetries must be between 0 and 5")
+	}
+	if spec.TransientBackoffSeconds != nil && (*spec.TransientBackoffSeconds < 0 || *spec.TransientBackoffSeconds > 600) {
+		return errors.New("transientBackoffSeconds must be between 0 and 600")
+	}
+	if len(spec.Inputs)+len(spec.InputMappings) > 16 {
+		return errors.New("combined inputs and inputMappings must not exceed 16 entries")
+	}
+	return nil
+}
+
+func validateDispatchTarget(spec v1.WorkflowDispatchSpec) error {
 	hasRepo := spec.Repository != ""
 	hasBranch := spec.TargetBranch != ""
 	hasScope := spec.Scope != ""
@@ -735,17 +852,16 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 	if hasScope && hasRepo {
 		return errors.New("set at most one of scope and repository")
 	}
-	if spec.GitCredentialsSecretRef != nil && !hasRepo {
-		return errors.New("gitCredentialsSecretRef requires repository")
+	if spec.GitCredentialsSecretRef != nil {
+		if !hasRepo {
+			return errors.New("gitCredentialsSecretRef requires repository")
+		}
+		if err := change.ValidateGitCredentialsRef(spec.GitCredentialsSecretRef); err != nil {
+			return err
+		}
 	}
 	if (spec.ReadsField != "" || spec.WritesField != "" || spec.ModeField != "") && !hasScope && !hasRepo {
 		return errors.New("readsField, writesField, and modeField require scope or repository")
-	}
-	if spec.TransientRetries < 0 || spec.TransientRetries > 5 {
-		return errors.New("transientRetries must be between 0 and 5")
-	}
-	if spec.TransientBackoffSeconds != nil && (*spec.TransientBackoffSeconds < 0 || *spec.TransientBackoffSeconds > 600) {
-		return errors.New("transientBackoffSeconds must be between 0 and 600")
 	}
 	if hasScope && (len(spec.Scope) > 253 || !scopeKeyPattern.MatchString(spec.Scope)) {
 		return errors.New("scope must be a domain/path key without a scheme")
@@ -757,9 +873,6 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 		if err := change.ValidateBranch(spec.TargetBranch); err != nil {
 			return err
 		}
-	}
-	if len(spec.Inputs)+len(spec.InputMappings) > 16 {
-		return errors.New("combined inputs and inputMappings must not exceed 16 entries")
 	}
 	return nil
 }

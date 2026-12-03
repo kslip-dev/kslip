@@ -324,8 +324,10 @@ kubectl create clusterrolebinding prometheus-kslip-metrics \
   --serviceaccount=monitoring:prometheus
 ```
 
-The endpoint presents a self-signed certificate unless the controller manager is
-given one with `--metrics-cert-dir`.
+The endpoint requires TLS 1.2 or newer and presents a 2,048-bit RSA self-signed
+certificate unless the controller manager is given one with `--metrics-cert-dir`
+(which requires at least a 2,048-bit RSA key, a 224-bit ECDSA key, or an Ed25519
+key).
 
 kslip also exports OpenTelemetry metrics across every controller and supports
 OTLP push (gRPC or HTTP/protobuf) alongside `/metrics` via

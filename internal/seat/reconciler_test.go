@@ -696,3 +696,13 @@ func TestDispatchSetsObservedGenerationReadyConditionAndEvents(t *testing.T) {
 		t.Fatal("expected completion event")
 	}
 }
+
+func TestShortenAndSetResultHandleInvalidUTF8WithoutPanic(t *testing.T) {
+	g := NewWithT(t)
+	bad := strings.Repeat("\x80", maxResultText+10)
+	g.Expect(shorten(bad, maxResultText)).To(BeEmpty())
+
+	work := &v1.Assignment{}
+	setResult(work, &kagent.Task{State: kagent.TaskCompleted, Text: "ok" + bad})
+	g.Expect(work.Status.Text).To(Equal("ok"))
+}

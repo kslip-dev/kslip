@@ -137,7 +137,7 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	case len(taken) > 0:
 		setCondition(&status.Conditions, set.Generation, kslipv1alpha1.AgentSetConditionReady, metav1.ConditionFalse,
 			kslipv1alpha1.ReasonClaimNameTaken,
-			fmt.Sprintf("AgentClaims the set does not own hold the names of its claims: %s", strings.Join(taken, ", ")))
+			fmt.Sprintf("AgentClaims the set does not own hold the names of its claims: %s", boundedNameList(taken)))
 		result.RequeueAfter = nameTakenRetryInterval
 	case status.BoundReplicas == status.Replicas:
 		setCondition(&status.Conditions, set.Generation, kslipv1alpha1.AgentSetConditionReady, metav1.ConditionTrue,
@@ -219,15 +219,39 @@ func (r *AgentSetReconciler) ensureClaim(
 		return claimPending, nil
 	}
 
-	if current == nil || !claimMatchesDesired(current, set, group, index) {
-		if err := r.Apply(ctx, desiredClaim(set, group, index, name), agentSetFieldOwner, client.ForceOwnership); err != nil {
+	if current == nil {
+		// Create a minimal claim first so a foreign claim that already exists
+		// on the API server (but not yet in the cache) is never hijacked by
+		// SSA ForceOwnership, then immediately SSA-apply template fields so
+		// agentSetFieldOwner owns them for future in-place pruning.
+		created := &kslipv1alpha1.AgentClaim{
+			Namespace: set.Namespace,
+			Name:      name,
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(set, kslipv1alpha1.GroupVersion.WithKind("AgentSet")),
+			},
+			Spec: kslipv1alpha1.AgentClaimSpec{
+				AgentRef: group.Template.Spec.AgentRef,
+			},
+		}
+		err := r.Create(ctx, created)
+		if apierrors.IsAlreadyExists(err) {
+			return claimPending, nil
+		}
+		if err != nil {
+			return claimPending, fmt.Errorf("create AgentClaim %s: %w", name, err)
+		}
+		if err := r.Apply(ctx, desiredClaim(set, group, index, name, created.UID), agentSetFieldOwner, client.ForceOwnership); err != nil {
 			return claimPending, fmt.Errorf("apply AgentClaim %s: %w", name, err)
 		}
-	}
-	if current == nil {
 		telemetry.RecordAgentSetClaimOp(ctx, "created")
 		r.Recorder.Eventf(set, nil, corev1.EventTypeNormal, "ClaimCreated", "CreateClaim", "Created AgentClaim %s", name)
 		return claimPending, nil
+	}
+	if !claimMatchesDesired(current, set, group, index) {
+		if err := r.Apply(ctx, desiredClaim(set, group, index, name, current.UID), agentSetFieldOwner, client.ForceOwnership); err != nil {
+			return claimPending, fmt.Errorf("apply AgentClaim %s: %w", name, err)
+		}
 	}
 	if current.Status.Phase == kslipv1alpha1.AgentClaimBound {
 		return claimBound, nil
@@ -283,13 +307,16 @@ func claimName(set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, ind
 // desiredClaim describes a claim exactly as the set declares it, holding
 // only the fields the set manages.
 func desiredClaim(
-	set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32, name string,
+	set *kslipv1alpha1.AgentSet, group *kslipv1alpha1.ClaimGroup, index int32, name string, uid types.UID,
 ) runtime.ApplyConfiguration {
 	claim := &unstructured.Unstructured{}
 	claim.SetAPIVersion(kslipv1alpha1.GroupVersion.String())
 	claim.SetKind("AgentClaim")
 	claim.SetNamespace(set.Namespace)
 	claim.SetName(name)
+	if uid != "" {
+		claim.SetUID(uid)
+	}
 
 	claim.SetLabels(desiredLabels(set, group, index))
 	if len(group.Template.Metadata.Annotations) > 0 {
@@ -310,6 +337,17 @@ func desiredClaim(
 	}
 	claim.Object["spec"] = spec
 	return client.ApplyConfigurationFromUnstructured(claim)
+}
+
+const maxListedNames = 20
+
+// boundedNameList joins object names while keeping condition messages well
+// within the Kubernetes 32 KiB condition message limit.
+func boundedNameList(names []string) string {
+	if len(names) <= maxListedNames {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(names[:maxListedNames], ", "), len(names)-maxListedNames)
 }
 
 // setCondition sets one condition in a list.
