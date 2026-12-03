@@ -219,6 +219,17 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 		return MergeResult{}, ErrCandidateChanged
 	}
 	if in.ExpectedBase != "" {
+		if taskCommit == in.ExpectedBase {
+			return MergeResult{}, ErrCandidateUnchanged
+		}
+		landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
+		if err != nil {
+			return MergeResult{}, err
+		}
+		if landed {
+			// A previous push can land before a retry or lease failure.
+			return MergeResult{Commit: taskCommit}, nil
+		}
 		if baseCommit != in.ExpectedBase {
 			if !in.AllowDisjointRebase || len(writes) == 0 {
 				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
@@ -231,9 +242,6 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
 			}
 			return a.push(ctx, repo, in, base, baseCommit, rebased, true)
-		}
-		if taskCommit == baseCommit {
-			return MergeResult{}, ErrCandidateUnchanged
 		}
 	} else {
 		landed, err := repo.ancestor(ctx, taskCommit, baseCommit)
@@ -318,15 +326,20 @@ func ReadBranchTip(ctx context.Context, repository, branch string) (string, erro
 
 // ReadBranchTipWithAuth reads a branch's exact remote revision using an
 // optional HTTP Authorization header.
-func ReadBranchTipWithAuth(ctx context.Context, repository, branch, authHeader string) (string, error) {
+func ReadBranchTipWithAuth(ctx context.Context, repository, branch, authHeader string) (commit string, resultErr error) {
 	if _, err := RepositoryKey(repository); err != nil {
 		return "", err
 	}
 	if err := ValidateBranch(branch); err != nil {
 		return "", err
 	}
+	dir, err := os.MkdirTemp("", "kslip-ls-remote-")
+	if err != nil {
+		return "", fmt.Errorf("create Git scratch directory: %w", err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, os.RemoveAll(dir)) }()
 	ref := "refs/heads/" + branch
-	repo := gitRepository{dir: ".", repository: repository, authHeader: authHeader}
+	repo := gitRepository{dir: dir, repository: repository, authHeader: authHeader}
 	output, err := repo.run(ctx, "ls-remote", "--exit-code", "--refs", "--", repository, ref)
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
 		return "", ErrTargetMissing
@@ -334,11 +347,24 @@ func ReadBranchTipWithAuth(ctx context.Context, repository, branch, authHeader s
 	if err != nil {
 		return "", fmt.Errorf("read Git branch tip: %w", err)
 	}
-	commit, gotRef, found := strings.Cut(output, "\t")
-	if !found || gotRef != ref || !ValidCommit(commit) {
+	commit, found := exactRemoteRefCommit(output, ref)
+	if !found {
+		return "", ErrTargetMissing
+	}
+	if !ValidCommit(commit) {
 		return "", errors.New("unexpected Git branch tip")
 	}
 	return commit, nil
+}
+
+func exactRemoteRefCommit(output, ref string) (string, bool) {
+	for line := range strings.SplitSeq(output, "\n") {
+		commit, gotRef, found := strings.Cut(strings.TrimSpace(line), "\t")
+		if found && gotRef == ref {
+			return commit, true
+		}
+	}
+	return "", false
 }
 
 // Landed tests whether the exact recorded task commit is in the base branch.
@@ -412,6 +438,9 @@ func validateMergeInput(in MergeInput) error {
 	if in.BaseBranch == in.TaskBranch {
 		return errors.New("base branch and task branch must be distinct")
 	}
+	if in.ExpectedBase != "" && !ValidCommit(in.ExpectedBase) {
+		return errors.New("expected base commit must be a full SHA")
+	}
 	return nil
 }
 
@@ -482,9 +511,11 @@ func gitEnvironment(repository, authHeader string) []string {
 			"GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE":
 			return true
 		}
-		if authHeader != "" && (key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") ||
-			strings.HasPrefix(key, "GIT_CONFIG_VALUE_") || key == "GIT_CONFIG_PARAMETERS" ||
-			key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM") {
+		if authHeader != "" && (key == "GIT_CONFIG" || key == "GIT_CONFIG_COUNT" ||
+			strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_") ||
+			key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_GLOBAL" ||
+			key == "GIT_CONFIG_SYSTEM" || key == "GIT_CONFIG_NOSYSTEM" ||
+			key == "GIT_ASKPASS" || key == "SSH_ASKPASS") {
 			return true
 		}
 		return false
@@ -492,6 +523,8 @@ func gitEnvironment(repository, authHeader string) []string {
 	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https", "GIT_NO_REPLACE_OBJECTS=1")
 	if authHeader != "" {
 		env = append(env,
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_CONFIG_COUNT=1",
 			"GIT_CONFIG_KEY_0=http."+repository+".extraHeader",
 			"GIT_CONFIG_VALUE_0="+authHeader,
@@ -510,9 +543,13 @@ func (repo gitRepository) fetch(ctx context.Context, refspecs ...string) error {
 }
 
 func (repo gitRepository) refMissing(ctx context.Context, ref string) bool {
-	_, err := repo.run(ctx, "ls-remote", "--exit-code", "--refs", "--", gitRemote, ref)
-	exit, ok := errors.AsType[*exec.ExitError](err)
-	return ok && exit.ExitCode() == 2
+	output, err := repo.run(ctx, "ls-remote", "--exit-code", "--refs", "--", gitRemote, ref)
+	if err != nil {
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		return ok && exit.ExitCode() == 2
+	}
+	_, found := exactRemoteRefCommit(output, ref)
+	return !found
 }
 
 func (repo gitRepository) revision(ctx context.Context, ref string) (string, error) {
@@ -595,12 +632,16 @@ func (repo gitRepository) rebaseDisjoint(
 	if taskCommit == expectedBase {
 		return "", false, ErrCandidateUnchanged
 	}
-	targetForward, err := repo.ancestor(ctx, expectedBase, liveBase)
+	targetForward, err := repo.hasAncestor(ctx, liveBase, expectedBase)
 	if err != nil || !targetForward {
 		return "", false, err
 	}
-	candidateForward, err := repo.ancestor(ctx, expectedBase, taskCommit)
+	candidateForward, err := repo.hasAncestor(ctx, taskCommit, expectedBase)
 	if err != nil || !candidateForward {
+		return "", false, err
+	}
+	alreadyOnLiveBase, err := repo.hasAncestor(ctx, taskCommit, liveBase)
+	if err != nil || alreadyOnLiveBase {
 		return "", false, err
 	}
 	if err := repo.checkChangedPaths(ctx, expectedBase, taskCommit, writes); err != nil {
@@ -657,9 +698,9 @@ func (repo gitRepository) createRebasedCommit(ctx context.Context, parent, sourc
 		"GIT_COMMITTER_EMAIL="+string(parts[4]),
 		"GIT_COMMITTER_DATE="+string(parts[5]),
 	)
-	out, err := commitCmd.CombinedOutput()
+	out, err := commitCmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("create rebased commit: %w: %s", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("create rebased commit: %w", err)
 	}
 	sha := strings.TrimSpace(string(out))
 	if !ValidCommit(sha) {

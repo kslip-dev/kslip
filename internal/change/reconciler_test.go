@@ -27,6 +27,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,6 +48,7 @@ func testChange(t *testing.T) (*Reconciler, *v1.Change) {
 	t.Helper()
 	g := NewWithT(t)
 	scheme := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
 	change := &v1.Change{
 		Namespace: "team", Name: "checkout", UID: "change-uid",
@@ -509,4 +511,46 @@ func TestChangeSetsObservedGenerationReadyConditionAndEvents(t *testing.T) {
 	default:
 		t.Fatal("expected cancellation event")
 	}
+}
+
+func TestChangeStoppingUnblocksWhenCredentialsSecretIsMissing(t *testing.T) {
+	g := NewWithT(t)
+	r, change := testChange(t)
+	change.Spec.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "deleted-secret"}
+	g.Expect(r.Update(t.Context(), change)).To(Succeed())
+
+	lease := &v1.PathLease{
+		Namespace:   change.Namespace,
+		Name:        fmt.Sprintf("change-%s-01", change.UID),
+		UID:         "lease-uid",
+		Annotations: map[string]string{changeUIDAnnotation: string(change.UID)},
+		Spec: v1.PathLeaseSpec{
+			Repository:           "example.com/team/repo",
+			Writes:               []v1.PathPattern{"a/**"},
+			Mode:                 v1.PathLeaseOrdered,
+			Holder:               fmt.Sprintf("change-%s-01", change.UID),
+			LeaseDurationSeconds: 300,
+			RenewTime:            new(metav1.NewMicroTime(time.Now())),
+		},
+	}
+	g.Expect(r.Create(t.Context(), lease)).To(Succeed())
+
+	change.Status.Phase = v1.ChangeStopping
+	change.Status.Reason = "Canceled"
+	change.Status.Tasks = []v1.ChangeTaskStatus{{
+		Lease:       lease.Name,
+		LeaseUID:    lease.UID,
+		Branch:      "kslip/task",
+		Phase:       v1.ChangeTaskMerging,
+		MergeCommit: strings.Repeat("a", 40),
+	}}
+	g.Expect(r.Status().Update(t.Context(), change)).To(Succeed())
+
+	// First reconcile clears MergeCommit on ErrInvalidCredentials; second releases lease and settles.
+	reconcileChange(t, r, change)
+	reconcileChange(t, r, change)
+
+	g.Expect(change.Status.Phase).To(Equal(v1.ChangeCanceled))
+	g.Expect(change.Status.Tasks[0].LeaseReleased).To(BeTrue())
+	g.Expect(apierrors.IsNotFound(r.Get(t.Context(), client.ObjectKeyFromObject(lease), &v1.PathLease{}))).To(BeTrue())
 }

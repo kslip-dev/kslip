@@ -89,6 +89,14 @@ func (run changeRun) cleanUpTask(ctx context.Context, task *v1.ChangeTaskStatus,
 		*verifiedMerge = true
 		landed, err := run.mergeLanded(ctx, task)
 		if err != nil {
+			if errors.Is(err, ErrInvalidCredentials) {
+				task.MergeCommit = ""
+				task.MergeUntil = nil
+				if run.change.Status.Message == "" {
+					run.change.Status.Message = err.Error()
+				}
+				return true, nil
+			}
 			return true, errors.Join(err, run.renewDuringCleanup(ctx, task))
 		}
 		if landed {

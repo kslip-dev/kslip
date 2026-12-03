@@ -41,6 +41,7 @@ func TestResolveGitCredentials(t *testing.T) {
 				"custom-key":             []byte("Authorization: Basic dXNlcjpwYXNz"),
 				"multiline":              []byte("Authorization: Bearer a\nX-Injected: b"),
 				"no-colon":               []byte("not-a-header"),
+				"nul-byte":               []byte("Authorization: Bearer a\x00b"),
 			},
 		},
 	).Build()
@@ -63,6 +64,9 @@ func TestResolveGitCredentials(t *testing.T) {
 		"missing key":       {Name: "git-auth", Key: "absent"},
 		"multiline header":  {Name: "git-auth", Key: "multiline"},
 		"missing separator": {Name: "git-auth", Key: "no-colon"},
+		"nul byte":          {Name: "git-auth", Key: "nul-byte"},
+		"invalid ref name":  {Name: "BAD_NAME"},
+		"invalid ref key":   {Name: "git-auth", Key: "bad/key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -100,6 +104,13 @@ func TestGitOperationsUsePerResourceAuthHeaderAndIsolateProcessEnv(t *testing.T)
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "http."+in.Repository+".extraHeader")
 	t.Setenv("GIT_CONFIG_VALUE_0", "Authorization: Bearer wrong-global-token")
+	t.Setenv("GIT_ASKPASS", "/nonexistent/askpass")
+	t.Setenv("GIT_CONFIG", "/nonexistent/config")
+
+	env := gitEnvironment(in.Repository, "Authorization: "+wantAuth)
+	g.Expect(env).To(ContainElements("GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"))
+	g.Expect(env).NotTo(ContainElement(HavePrefix("GIT_ASKPASS=")))
+	g.Expect(env).NotTo(ContainElement(HavePrefix("GIT_CONFIG=")))
 
 	_, err := ReadBranchTip(t.Context(), in.Repository, "main")
 	g.Expect(err).To(HaveOccurred())

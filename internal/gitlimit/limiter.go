@@ -79,11 +79,14 @@ func (l *Limiter) TryAcquire(repository string, operation Operation) func() {
 
 	acquiredAt := time.Now()
 	gitSlotAttempts.WithLabelValues(string(operation), "acquired").Inc()
+	var once sync.Once
 	return func() {
-		held := time.Since(acquiredAt)
-		l.mu.Lock()
-		delete(l.active, repository)
-		l.mu.Unlock()
-		gitSlotHoldDuration.WithLabelValues(string(operation)).Observe(held.Seconds())
+		once.Do(func() {
+			held := time.Since(acquiredAt)
+			l.mu.Lock()
+			delete(l.active, repository)
+			l.mu.Unlock()
+			gitSlotHoldDuration.WithLabelValues(string(operation)).Observe(held.Seconds())
+		})
 	}
 }

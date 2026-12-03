@@ -41,10 +41,16 @@ func TestParse(t *testing.T) {
 			t.Errorf("Parse(%q).String() = %q", pattern, parsed.String())
 		}
 	}
-	for _, pattern := range []string{"", "/", "/a", "a/", "a//b"} {
+	for _, pattern := range []string{"", "/", "/a", "a/", "a//b", ".", "..", "./a", "a/./b", "a/../b", "a/..", "a\x00b"} {
 		if _, err := Parse(pattern); err == nil {
 			t.Errorf("Parse(%q) succeeded, want an error", pattern)
 		}
+	}
+	if Intersects(Pattern{}, Pattern{}) {
+		t.Error("Intersects(Pattern{}, Pattern{}) = true, want false")
+	}
+	if Intersects(Pattern{}, mustParse(t, "**")) {
+		t.Error("Intersects(Pattern{}, **) = true, want false")
 	}
 }
 
