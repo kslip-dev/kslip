@@ -1,0 +1,51 @@
+# Three PathLeases against the same repository demonstrating disjoint
+# concurrency, ordered overlap, and exclusive waiting.
+apiVersion: kslip.dev/v1alpha1
+kind: PathLease
+metadata:
+  name: payments-retry
+spec:
+  repository: github.com/acme/checkout
+  writes:
+    - internal/payments/**
+  reads:
+    - api/payments.proto
+  mode: Ordered
+  holder: quickstart/task-1
+  leaseDurationSeconds: 1800
+---
+apiVersion: kslip.dev/v1alpha1
+kind: PathLease
+metadata:
+  name: billing-tax
+spec:
+  repository: github.com/acme/checkout
+  writes:
+    - internal/billing/**
+  mode: Ordered
+  holder: quickstart/task-2
+  leaseDurationSeconds: 1800
+---
+apiVersion: kslip.dev/v1alpha1
+kind: PathLease
+metadata:
+  name: payments-audit
+spec:
+  repository: github.com/acme/checkout
+  writes:
+    - internal/payments/retry.go
+  mode: Ordered
+  holder: quickstart/task-3
+  leaseDurationSeconds: 1800
+---
+apiVersion: kslip.dev/v1alpha1
+kind: PathLease
+metadata:
+  name: payments-schema
+spec:
+  repository: github.com/acme/checkout
+  writes:
+    - api/payments.proto
+  mode: Exclusive
+  holder: quickstart/task-4
+  leaseDurationSeconds: 1800

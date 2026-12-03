@@ -4,6 +4,7 @@
 
 | Document | Covers |
 |---|---|
+| [Quickstart](quickstart.md) | Install kslip, watch PathLease conflict arbitration live, bind an AgentSet, and dispatch an Assignment. |
 | [Install](install.md) | Preparing kagent, building the image, installing the chart, reading metrics, uninstalling. |
 | [Development](development.md) | Repository layout, changing the API, testing, and the checks a change must pass. |
 | [Chart values](../charts/kslip/README.md) | Every setting the Helm chart accepts. |

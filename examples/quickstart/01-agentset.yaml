@@ -1,0 +1,20 @@
+# A team of durable seats: one planner and two builders.
+# Replace agentRef.name values if your kagent Agents use different names.
+apiVersion: kslip.dev/v1alpha1
+kind: AgentSet
+metadata:
+  name: quickstart-team
+spec:
+  claims:
+    - name: planner
+      template:
+        spec:
+          agentRef:
+            name: planner
+    - name: builder
+      replicas: 2
+      template:
+        spec:
+          agentRef:
+            name: builder
+          resetPolicy: AfterAssignment
