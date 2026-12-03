@@ -192,6 +192,95 @@ func TestWorkflowRunStoppingUnblocksWhenCredentialsSecretIsMissing(t *testing.T)
 	g.Expect(apierrors.IsNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(lease), &v1.PathLease{}))).To(BeTrue())
 }
 
+func TestStepLevelLandAcquireLeaseAndEnqueueLeaseRun(t *testing.T) {
+	g := NewWithT(t)
+	reqs := enqueueLeaseRun(t.Context(), &v1.PathLease{
+		Namespace:   "team",
+		Name:        "lease-1",
+		Annotations: map[string]string{leaseRunAnnotation: "run-1"},
+	})
+	g.Expect(reqs).To(HaveLen(1))
+	g.Expect(reqs[0].Name).To(Equal("run-1"))
+	g.Expect(enqueueLeaseRun(t.Context(), &v1.PathLease{Namespace: "team", Name: "lease-2"})).To(BeEmpty())
+
+	repo := "https://git.example.com/acme/repo.git"
+	run := recoveringRun(repo, "main", strings.Repeat("a", 40), strings.Repeat("b", 40))
+	run.Status.Steps[1].Phase = v1.WorkflowStepDispatching
+	run.Status.Steps[1].LeaseUID = ""
+	run.Status.Steps[1].Push = nil
+
+	scheme := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run, &v1.PathLease{}).WithObjects(run).Build()
+
+	reconciler := &Reconciler{Client: kube}
+	key := client.ObjectKeyFromObject(run)
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), key, run)).To(Succeed())
+	g.Expect(run.Status.Steps[1].Phase).To(Equal(v1.WorkflowStepRunning))
+	g.Expect(run.Status.Steps[1].Reason).To(Equal(waitingForLease))
+
+	// A lease created by acquireLease exists; deleting it before renewal triggers LeaseLost.
+	leaseName := (runState{run: run}).childKey("lease", "land").Name
+	lease := &v1.PathLease{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: leaseName}, lease)).To(Succeed())
+	g.Expect(lease.Annotations[leaseRunAnnotation]).To(Equal(run.Name))
+
+	// Mark LeaseUID and delete lease -> next reconcile fails step with LeaseLost.
+	run.Status.Steps[1].LeaseUID = "missing-uid"
+	g.Expect(kube.Status().Update(t.Context(), run)).To(Succeed())
+	g.Expect(kube.Delete(t.Context(), lease)).To(Succeed())
+	_, err = reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), key, run)).To(Succeed())
+	g.Expect(run.Status.Steps[1].Phase).To(Equal(v1.WorkflowStepFailed))
+	g.Expect(run.Status.Steps[1].Reason).To(Equal("LeaseLost"))
+}
+
+func TestReserveRepositoryClearsStaleWaitingForLeaseReason(t *testing.T) {
+	g := NewWithT(t)
+	scheme := runtime.NewScheme()
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+
+	run := &v1.WorkflowRun{
+		Namespace: "team", Name: "repo-run", UID: "repo-run-uid",
+		Spec: v1.WorkflowRunSpec{
+			AgentSet: "crew",
+			RepositoryLease: &v1.WorkflowRepositoryLease{
+				Repository:   "https://git.example.com/acme/repo.git",
+				TargetBranch: "main",
+				Writes:       []v1.PathPattern{"pkg/**"},
+			},
+		},
+		Status: v1.WorkflowRunStatus{
+			Phase:              v1.WorkflowRunRunning,
+			Reason:             waitingForLease,
+			BaseCommit:         strings.Repeat("a", 40),
+			RepositoryLeaseUID: "repo-lease-uid",
+		},
+	}
+	leaseName := run.RepositoryLeaseName()
+	lease := &v1.PathLease{
+		Namespace: "team", Name: leaseName, UID: "repo-lease-uid", Generation: 2,
+		Spec: v1.PathLeaseSpec{
+			Repository: "git.example.com/acme/repo", Holder: leaseName, Mode: v1.PathLeaseOrdered,
+			Writes: []v1.PathPattern{"pkg/**"}, LeaseDurationSeconds: 300,
+			RenewTime: new(metav1.NewMicroTime(time.Now().Add(time.Minute))),
+		},
+		Status: v1.PathLeaseStatus{
+			Phase: v1.PathLeaseHeld, ObservedGeneration: 2,
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run, lease).WithObjects(run, lease).Build()
+	s := runState{Reconciler: &Reconciler{Client: kube}, run: run}
+	ready, err := s.reserveRepository(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ready).To(BeTrue())
+	g.Expect(run.Status.Reason).To(BeEmpty())
+}
+
 func recoveryGit(t *testing.T, bare string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"--git-dir", bare}, args...)...)

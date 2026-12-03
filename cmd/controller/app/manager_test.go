@@ -448,3 +448,40 @@ func TestManagerRequiresAPositiveResyncPeriod(t *testing.T) {
 	_, err := NewManager(cfg, opts)
 	g.Expect(err).To(MatchError(ContainSubstring("session resync period must be positive")))
 }
+
+func TestOptionsValidateCallbacksAndVerifiers(t *testing.T) {
+	for name, mutate := range map[string]func(*Options){
+		"issuer without jwks": func(o *Options) { o.CallbackIssuer = "kagent" },
+		"callback url with path": func(o *Options) {
+			o.CallbackURL = "http://cb.local:8080/extra"
+		},
+		"callback url with query": func(o *Options) {
+			o.CallbackURL = "http://cb.local:8080?x=1"
+		},
+		"callback url with creds": func(o *Options) {
+			o.CallbackURL = "http://user:pass@cb.local:8080"
+		},
+		"callback url bad scheme": func(o *Options) {
+			o.CallbackURL = "ftp://cb.local:8080"
+		},
+		"callback url without bind address": func(o *Options) {
+			o.CallbackURL = "http://cb.local:8080"
+			o.CallbackBindAddress = ""
+		},
+		"bad jwks url": func(o *Options) {
+			o.CallbackKeysURL = "ftp://keys.local/jwks.json"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := NewOptions()
+			mutate(&opts)
+			NewWithT(t).Expect(opts.validateCallbacks()).To(HaveOccurred())
+		})
+	}
+
+	g := NewWithT(t)
+	opts := testOptions()
+	opts.Verifiers = "{not-json"
+	_, err := NewManager(cfg, opts)
+	g.Expect(err).To(HaveOccurred())
+}

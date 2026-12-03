@@ -274,6 +274,53 @@ func TestPRGateVerifierOutcomes(t *testing.T) {
 			},
 			wantCode: exitInfra,
 		},
+		{
+			name: "in-progress check run rejects",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+				},
+				checkRuns: []map[string]any{{"name": "ci", "status": "in_progress", "conclusion": ""}},
+			},
+			wantCode: exitRejected,
+			wantDiag: `check run "ci" is "in_progress"`,
+		},
+		{
+			name: "failing combined commit status rejects",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+				},
+				statusState: "failure",
+				statusCount: 1,
+			},
+			wantCode: exitRejected,
+			wantDiag: `combined commit status is "failure"`,
+		},
+		{
+			name: "no check runs or commit statuses rejects",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+				},
+			},
+			wantCode: exitRejected,
+			wantDiag: "no passing check runs or commit statuses",
+		},
+		{
+			name: "not found returns rejected",
+			state: fakeGitHubState{
+				injectFailure: http.StatusNotFound,
+			},
+			wantCode: exitRejected,
+			wantDiag: "github resource not found",
+		},
 	}
 
 	for _, tc := range cases {
