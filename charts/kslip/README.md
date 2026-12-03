@@ -37,8 +37,14 @@ including how to prepare kagent.
 | `controller.env` | `[]` | Additional environment variables for the controller and Git. Use `valueFrom` to read credentials from Secrets. |
 | `controller.gitScratchSizeLimit` | `2Gi` | Size limit of the disk-backed Git scratch volume. |
 | `controller.callback.enabled` | `false` | Create an HTTP Service that receives notices from kagent. The controller checks tasks on a timer when disabled. |
+| `controller.callback.url` | `""` | HTTPS origin of a supplied same-Pod TLS proxy. This binds the receiver to loopback and omits the chart's HTTP callback Service. |
 | `controller.callback.jwksURL` | `""` | URL of kagent's signing keys. An empty URL accepts unsigned notices. |
 | `controller.callback.issuer` | `""` | Expected issuer when verifying notices. Requires `controller.callback.jwksURL` when callbacks are enabled. |
+| `controller.verifierRuntimeClassName` | `""` | RuntimeClass for verifier Pods. Its scheduling rules select eligible nodes. |
+| `controller.verifierSource.url` | `""` | HTTPS origin of the Git candidate source service. |
+| `controller.verifierSource.image` | `""` | Digest-pinned image whose entrypoint accepts `fetch-source`. |
+| `controller.verifierSource.serviceAccount` | `""` | ServiceAccount in each run namespace for a Pod-bound, `kslip-source` audience token. |
+| `controller.verifierSource.caConfigMap` | `""` | Optional per-namespace ConfigMap holding the origin's CA certificate under `ca.crt`. |
 | `controller.podDisruptionBudget.enabled` | `false` | Create a `PodDisruptionBudget` for the controller manager. |
 | `controller.podDisruptionBudget.minAvailable` | `1` | Minimum available controller replicas when `podDisruptionBudget.enabled` is `true`. Mutually exclusive with `maxUnavailable`. |
 | `controller.podDisruptionBudget.maxUnavailable` | `null` | Maximum unavailable controller replicas when `podDisruptionBudget.enabled` is `true`. Mutually exclusive with `minAvailable`. |

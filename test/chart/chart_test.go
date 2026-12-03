@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -173,6 +174,43 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 				g.Expect(err).NotTo(HaveOccurred(), "%s %s", object.GetKind(), object.GetName())
 			}
 		})
+	}
+}
+
+func TestVerifierPodConfiguration(t *testing.T) {
+	g := NewWithT(t)
+	image := "registry.example.com/fetch@sha256:" + strings.Repeat("a", 64)
+	objects := render(t, "controller.verifierRuntimeClassName=gvisor", "controller.verifierSource.url=https://source.example.com",
+		"controller.verifierSource.image="+image,
+		"controller.verifierSource.serviceAccount=verifier", "controller.verifierSource.caConfigMap=source-ca")
+	g.Expect(controllerContainer(g, objects)["args"]).To(ContainElements("--verifier-runtime-class=gvisor",
+		"--verifier-source-url=https://source.example.com", "--verifier-source-image="+image,
+		"--verifier-source-account=verifier", "--verifier-source-ca=source-ca"))
+}
+
+func TestHTTPSCallbackUsesLoopbackAndRequiresAValidOrigin(t *testing.T) {
+	g := NewWithT(t)
+	objects := render(t, "fullnameOverride=custom", "controller.callback.enabled=true",
+		"controller.callback.url=https://callbacks.kslip-system.svc.cluster.local:8443",
+		"controller.networkPolicy.enabled=true")
+	controller := find(objects, "Deployment", "custom-controller")
+	g.Expect(controller).NotTo(BeNil())
+	containers, _, err := unstructured.NestedSlice(controller.Object, "spec", "template", "spec", "containers")
+	g.Expect(err).NotTo(HaveOccurred())
+	args := containers[0].(map[string]any)["args"]
+	g.Expect(args).To(ContainElements("--callback-bind-address=127.0.0.1:8080",
+		"--callback-url=https://callbacks.kslip-system.svc.cluster.local:8443"))
+	g.Expect(find(objects, "Service", "custom-callback")).To(BeNil())
+	np := find(objects, "NetworkPolicy", "custom-controller")
+	g.Expect(np).NotTo(BeNil())
+	ingress, _, err := unstructured.NestedSlice(np.Object, "spec", "ingress")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ingress).To(HaveLen(2))
+	for _, url := range []string{"http://callback.local", "https://", "https://u:p@host", "https://host/x",
+		"https://host?key=1", "https://host#ref", "https://host:65536"} {
+		_, stderr, err := helmTemplate("controller.callback.enabled=true", "controller.callback.url="+url)
+		g.Expect(err).To(HaveOccurred(), url)
+		g.Expect(stderr).To(ContainSubstring("controller.callback.url must be an HTTPS origin"), url)
 	}
 }
 

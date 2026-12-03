@@ -62,7 +62,9 @@ type Reconciler struct {
 	GitLimiter *gitlimit.Limiter
 	// Verifiers maps operator-defined names to immutable verifier images.
 	Verifiers map[string]string
-	gitSlots  gitlimit.Limiter
+	// VerifierPods holds operator-controlled verifier Pod configuration.
+	VerifierPods VerifierPodOptions
+	gitSlots     gitlimit.Limiter
 }
 
 type runState struct {

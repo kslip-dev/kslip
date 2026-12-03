@@ -76,6 +76,9 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	if err := opts.validateCallbacks(); err != nil {
 		return nil, err
 	}
+	if err := opts.VerifierPods.Validate(); err != nil {
+		return nil, err
+	}
 	sessions, err := kagent.NewClient(opts.Kagent)
 	if err != nil {
 		return nil, err
@@ -220,6 +223,7 @@ func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway)
 	}
 	workflows := &workflow.Reconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Recorder: recorder, GitLimiter: gitLimiter, Verifiers: verifiers,
+		VerifierPods: opts.VerifierPods,
 	}
 	if err := workflows.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register WorkflowRun reconciler: %w", err)

@@ -59,6 +59,14 @@ controller:
   extraArgs: []
   # Trusted verifier names and their image references pinned by SHA-256 digest.
   verifiers: {}
+  # RuntimeClass applied to every verifier Pod.
+  verifierRuntimeClassName: ""
+  # Private Git candidate delivery through an authenticated init container.
+  verifierSource:
+    url: ""
+    image: ""
+    serviceAccount: ""
+    caConfigMap: ""
   # Additional environment variables for the controller and Git. Use
   # valueFrom to read credentials from Secrets.
   env: []
@@ -68,6 +76,9 @@ controller:
     # Receive kagent notices over HTTP through a Service. When disabled, the
     # controller checks tasks on a timer.
     enabled: false
+    # Optional HTTPS origin advertised to kagent. Supply a same-Pod TLS proxy
+    # and its Service; this binds the HTTP receiver to loopback only.
+    url: ""
     # URL of the kagent signing keys. An empty URL accepts unsigned notices.
     jwksURL: ""
     # Expected issuer when verifying signed notices.

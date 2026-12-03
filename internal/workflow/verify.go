@@ -359,7 +359,7 @@ func (s runState) verifierJob(
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		},
 	}
-	return &batchv1.Job{
+	job := &batchv1.Job{
 		Namespace: key.Namespace, Name: key.Name, OwnerReferences: []metav1.OwnerReference{s.owner()},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(0)), ActiveDeadlineSeconds: &seconds,
@@ -373,6 +373,8 @@ func (s runState) verifierJob(
 			}},
 		},
 	}
+	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
+	return job
 }
 
 func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {

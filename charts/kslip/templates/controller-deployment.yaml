@@ -1,4 +1,10 @@
 {{- $callback := .Values.controller.callback }}
+{{- if $callback.url }}
+{{- $port := trimPrefix ":" (regexFind ":[0-9]+$" $callback.url) }}
+{{- if or (not (regexMatch `^https://([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?|\[[0-9a-fA-F:]+\])(:[1-9][0-9]{0,4})?$` $callback.url)) (gt (atoi $port) 65535) }}
+{{- fail "controller.callback.url must be an HTTPS origin without a path, credentials, query or fragment" }}
+{{- end }}
+{{- end }}
 {{- if and $callback.enabled $callback.issuer (not $callback.jwksURL) }}
 {{- fail "controller.callback.jwksURL is required when controller.callback.issuer is set" }}
 {{- end }}
@@ -56,8 +62,13 @@ spec:
             {{- include "kslip.kagent.args" . | nindent 12 }}
             - --session-resync-period={{ .Values.controller.sessionResyncPeriod }}
             {{- if $callback.enabled }}
+            {{- if $callback.url }}
+            - --callback-bind-address=127.0.0.1:8080
+            - {{ printf "--callback-url=%s" $callback.url | quote }}
+            {{- else }}
             - --callback-bind-address=:8080
             - {{ printf "--callback-url=http://%s.%s.svc:8080" (include "kslip.callback.name" .) .Release.Namespace | quote }}
+            {{- end }}
             {{- with $callback.jwksURL }}
             - {{ printf "--callback-jwks-url=%s" . | quote }}
             {{- end }}
@@ -67,6 +78,17 @@ spec:
             {{- end }}
             {{- with .Values.controller.verifiers }}
             - {{ printf "--verifiers=%s" (toJson .) | quote }}
+            {{- end }}
+            {{- with .Values.controller.verifierRuntimeClassName }}
+            - {{ printf "--verifier-runtime-class=%s" . | quote }}
+            {{- end }}
+            {{- $source := .Values.controller.verifierSource }}
+            {{- with $source }}
+            {{- range $key, $flag := dict "url" "url" "image" "image" "serviceAccount" "account" "caConfigMap" "ca" }}
+            {{- with index $source $key }}
+            - {{ printf "--verifier-source-%s=%s" $flag . | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- with .Values.controller.extraArgs }}
             {{- toYaml . | nindent 12 }}

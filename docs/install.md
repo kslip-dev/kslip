@@ -135,6 +135,18 @@ create Sessions. It reads task state on a timer.
 
 ### Enable kagent callbacks
 
+For a TLS-protected callback, enable callbacks and set `controller.callback.url`
+to the HTTPS origin of an internal Service, for example
+`https://kslip-callback.kslip-system.svc.cluster.local:8443`. Configure a TLS
+proxy in the controller Pod that serves that hostname, and point the Service at
+the proxy's TLS port. The chart binds the HTTP callback receiver to
+`127.0.0.1:8080` and omits its HTTP callback Service when an HTTPS origin is
+set. The proxy must forward the original callback path and authorization header
+to the loopback listener. Install the proxy certificate's issuing CA in
+kagent's callback sender trust store. Configure `controller.callback.jwksURL`
+over HTTPS and its trusted issuer to validate the signed notice. Confirm that
+an unsigned request fails before dispatching work.
+
 Set `controller.callback.enabled` to `true` to expose a ClusterIP Service
 and let kagent notify the controller. The Service uses an in-cluster HTTP URL. Enable
 delivery to that URL in the kagent chart values:
@@ -199,6 +211,33 @@ limit Job creation and Job status writes to trusted identities.
 The verifier's Git remote needs read access from that environment.
 The [pub/sub example](concepts/workflowbacklog.md#run-a-repository-backed-backlog)
 uses the same verifier contract.
+
+### Isolate verifier Pods and supply private candidates
+
+Set `controller.verifierRuntimeClassName` to an installed RuntimeClass such as
+`gvisor`. Its scheduling rules apply to verifier Pods. The Pod label
+`kslip.dev/component: verifier` selects them for namespace NetworkPolicies.
+kagent manages the scheduling and sandbox policies for agent Sessions separately.
+
+For private Git inputs, set the chart's `controller.verifierSource.url` to an
+HTTPS origin, `image` to an operator-trusted fetcher image pinned by digest,
+and `serviceAccount` to a dedicated account that exists in each run namespace.
+The source service authenticates a projected, Pod-bound token with audience
+`kslip-source` and verifies the live Pod, owning Job, WorkflowRun and
+candidate before serving the content. Restrict Job, Pod, WorkflowRun,
+Verifier and ServiceAccount creation and modification to trusted identities.
+
+In candidate Jobs the controller runs the image entrypoint with the argument
+`fetch-source`. The init container receives `KSLIP_SOURCE_URL`,
+`KSLIP_RUN_UID`, `KSLIP_CANDIDATE_COMMIT` and, when the step sets
+`verify.params.specDigestSha256`, `KSLIP_PARAM_SPECDIGESTSHA256`.
+It reads the projected token from `/var/run/secrets/kslip-source/token`.
+An optional `caConfigMap` supplies `ca.crt` at `KSLIP_SOURCE_CA_FILE`.
+The fetcher authenticates the source origin, downloads the pinned inputs to
+`/kslip/input` (a 512 MiB scratch volume), and validates their identities.
+The verifier receives that directory read-only. The token and CA mounts are
+exclusive to the init container. With an empty source configuration, verifier
+images acquire their own inputs. Probe Jobs omit source initialization.
 
 ### Configure Git for changes
 
