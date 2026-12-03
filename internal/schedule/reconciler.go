@@ -137,6 +137,7 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 	}
 	now := r.now()
 
+	justSettled := false
 	if sched.Status.ActiveRun != "" {
 		done, res, err := r.observeActive(ctx, sched, now)
 		if err != nil || !done {
@@ -145,6 +146,7 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 		if pruneErr := r.pruneHistory(ctx, sched); pruneErr != nil {
 			return ctrl.Result{}, pruneErr
 		}
+		justSettled = true
 	} else if sched.Status.Cycles > int64(effectiveHistoryLimit(sched)) {
 		if pruneErr := r.pruneHistory(ctx, sched); pruneErr != nil {
 			return ctrl.Result{}, pruneErr
@@ -167,6 +169,11 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 		sched.Status.NextRunTime = new(metav1.NewTime(nextAt))
 		setReady(sched, metav1.ConditionTrue, "Scheduled", fmt.Sprintf("next cycle at %s", nextAt.UTC().Format(time.RFC3339)))
 		return ctrl.Result{RequeueAfter: max(reconcileSoon, nextAt.Sub(now))}, nil
+	}
+	if justSettled {
+		// Persist the settled cycle and cleared ActiveRun before creating the
+		// next cycle's WorkflowRun so a status conflict cannot orphan a run.
+		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 	}
 	return r.launchNextCycle(ctx, sched, now)
 }
@@ -459,6 +466,14 @@ func validateSchedule(spec v1.WorkflowScheduleSpec) error {
 	mode := spec.Mode
 	if mode == "" {
 		mode = v1.WorkflowScheduleInterval
+	}
+	if mode != v1.WorkflowScheduleInterval && mode != v1.WorkflowScheduleContinuous {
+		return fmt.Errorf("unsupported schedule mode %q", mode)
+	}
+	if spec.ConcurrencyPolicy != "" &&
+		spec.ConcurrencyPolicy != v1.WorkflowScheduleForbid &&
+		spec.ConcurrencyPolicy != v1.WorkflowScheduleReplace {
+		return fmt.Errorf("unsupported concurrencyPolicy %q", spec.ConcurrencyPolicy)
 	}
 	if mode == v1.WorkflowScheduleInterval && spec.IntervalSeconds < 10 {
 		return errors.New("intervalSeconds must be at least 10 for Interval mode")

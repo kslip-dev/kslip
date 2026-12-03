@@ -26,6 +26,7 @@ import (
 	"time"
 
 	promclient "github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -324,6 +325,17 @@ func TestSkipFamiliesAndPadEmptyExponentialHistograms(t *testing.T) {
 	hist := got[0].Metrics[0].Data.(metricdata.ExponentialHistogram[float64])
 	if len(hist.DataPoints[0].PositiveBucket.Counts) != 1 || hist.DataPoints[0].PositiveBucket.Counts[0] != 0 {
 		t.Fatalf("expected 1 zero-count positive bucket, got %+v", hist.DataPoints[0].PositiveBucket.Counts)
+	}
+
+	// Gather error from skip Gatherer must be surfaced, not swallowed as nil.
+	failing := skipFamilies{
+		inner: inner,
+		skip: promclient.GathererFunc(func() ([]*dto.MetricFamily, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	}
+	if _, err := failing.Produce(t.Context()); err == nil {
+		t.Fatal("expected skipFamilies.Produce to surface skip Gatherer error")
 	}
 }
 

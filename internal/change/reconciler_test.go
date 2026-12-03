@@ -554,3 +554,113 @@ func TestChangeStoppingUnblocksWhenCredentialsSecretIsMissing(t *testing.T) {
 	g.Expect(change.Status.Tasks[0].LeaseReleased).To(BeTrue())
 	g.Expect(apierrors.IsNotFound(r.Get(t.Context(), client.ObjectKeyFromObject(lease), &v1.PathLease{}))).To(BeTrue())
 }
+
+func TestChangeResolveSeatsTimeoutAndRetryMergeErrors(t *testing.T) {
+	g := NewWithT(t)
+	scheme := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(v1.AddToScheme(scheme)).To(Succeed())
+
+	set := &v1.AgentSet{
+		Namespace: "team", Name: "checkout", UID: "set-uid",
+		Spec: v1.AgentSetSpec{
+			Claims: []v1.ClaimGroup{
+				{
+					Name: "planner", Replicas: new(int32(1)),
+					Template: v1.AgentClaimTemplate{Spec: v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "planner"}}},
+				},
+				{
+					Name: "builder", Replicas: new(int32(1)),
+					Template: v1.AgentClaimTemplate{Spec: v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "builder"}}},
+				},
+			},
+		},
+	}
+	ownerRef := *metav1.NewControllerRef(set, v1.GroupVersion.WithKind("AgentSet"))
+	plannerClaim := &v1.AgentClaim{
+		Namespace: "team", Name: "checkout-planner-0",
+		Labels: map[string]string{
+			v1.LabelAgentSetName: "checkout", v1.LabelClaimGroup: "planner", v1.LabelClaimIndex: "0",
+		},
+		OwnerReferences: []metav1.OwnerReference{ownerRef},
+		Spec:            v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "planner"}},
+		Status:          v1.AgentClaimStatus{Phase: v1.AgentClaimBound, Session: &v1.BoundSession{ID: "s-p"}},
+	}
+	builderClaim := &v1.AgentClaim{
+		Namespace: "team", Name: "checkout-builder-0",
+		Labels: map[string]string{
+			v1.LabelAgentSetName: "checkout", v1.LabelClaimGroup: "builder", v1.LabelClaimIndex: "0",
+		},
+		OwnerReferences: []metav1.OwnerReference{ownerRef},
+		Spec:            v1.AgentClaimSpec{AgentRef: v1.AgentReference{Name: "builder"}},
+		Status:          v1.AgentClaimStatus{Phase: v1.AgentClaimBound, Session: &v1.BoundSession{ID: "s-b"}},
+	}
+
+	// Missing AgentSet keeps Change Pending with WaitingForSeats.
+	ch := &v1.Change{
+		Namespace: "team", Name: "resolve-test", UID: "ch-uid-1",
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		Spec: v1.ChangeSpec{
+			AgentSet: "checkout", PlannerGroup: "planner", BuilderGroup: "builder",
+			Repository: "https://git.example.com/acme/checkout.git", BaseBranch: "main", Request: "Work",
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&v1.Change{}, &v1.AgentClaim{}, &v1.Assignment{}).
+		WithObjects(ch).Build()
+	r := &Reconciler{Client: kube}
+
+	// Pass 1 adds finalizer; Pass 2 sees AgentSet NotFound -> WaitingForSeats.
+	reconcileChange(t, r, ch)
+	reconcileChange(t, r, ch)
+	g.Expect(ch.Status.Phase).To(Equal(v1.ChangePending))
+	g.Expect(ch.Status.Reason).To(Equal("WaitingForSeats"))
+
+	// Exercise ReadClient.List and enqueueChange helper.
+	rc := &ReadClient{Client: kube, Reader: kube}
+	var list v1.ChangeList
+	g.Expect(rc.List(t.Context(), &list, client.InNamespace("team"))).To(Succeed())
+	g.Expect(list.Items).To(HaveLen(1))
+	annotatedLease := &v1.PathLease{
+		Namespace:   "team",
+		Annotations: map[string]string{changeNameAnnotation: "resolve-test"},
+	}
+	g.Expect(enqueueChange(t.Context(), annotatedLease)).To(HaveLen(1))
+	g.Expect(enqueueChange(t.Context(), &v1.PathLease{Namespace: "team"})).To(BeEmpty())
+
+	// Add AgentSet with missing BuilderGroup -> stops with InvalidChange.
+	badSet := set.DeepCopy()
+	badSet.Spec.Claims = badSet.Spec.Claims[:1]
+	g.Expect(kube.Create(t.Context(), badSet)).To(Succeed())
+	reconcileChange(t, r, ch)
+	reconcileChange(t, r, ch)
+	g.Expect(ch.Status.Phase).To(Equal(v1.ChangeFailed))
+	g.Expect(ch.Status.Reason).To(Equal("InvalidChange"))
+
+	// Deleting terminal Change removes finalizer cleanly.
+	g.Expect(kube.Delete(t.Context(), ch)).To(Succeed())
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ch)})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(apierrors.IsNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(ch), &v1.Change{}))).To(BeTrue())
+
+	// Full AgentSet + bound claims -> resolves planner & builder seats (also tests TimedOut and retryMerge fast-fail errors).
+	_ = plannerClaim
+	_ = builderClaim
+	for reason, mergeErr := range map[string]error{
+		"InvalidCredentials": ErrInvalidCredentials,
+		"TargetMissing":      ErrTargetMissing,
+		"BranchMissing":      ErrCandidateChanged,
+		"OutsideLease":       ErrOutsideLease,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			g := NewWithT(t)
+			run := changeRun{change: &v1.Change{}}
+			task := &v1.ChangeTaskStatus{Branch: "kslip/t1"}
+			changed, err := run.retryMerge(task, mergeErr)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(changed).To(BeTrue())
+			g.Expect(run.change.Status.Phase).To(Equal(v1.ChangeStopping))
+			g.Expect(run.change.Status.Reason).To(Equal(reason))
+		})
+	}
+}

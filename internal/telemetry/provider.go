@@ -455,8 +455,9 @@ func (p skipFamilies) Produce(ctx context.Context) ([]metricdata.ScopeMetrics, e
 	scopes, err := p.inner.Produce(ctx)
 	families, gerr := p.skip.Gather()
 	if gerr != nil {
-		otel.Handle(fmt.Errorf("gather OpenTelemetry metric families to skip: %w", gerr))
-		return nil, err
+		wrapped := fmt.Errorf("gather OpenTelemetry metric families to skip: %w", gerr)
+		otel.Handle(wrapped)
+		return nil, errors.Join(err, wrapped)
 	}
 	skip := familyNames(families)
 	for i := range scopes {

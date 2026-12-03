@@ -386,4 +386,32 @@ func TestReceiverRejectsMissingBearerBeforeBodyAndCoolsDownFailedJWKS(t *testing
 	now = now.Add(keyRefreshInterval)
 	g.Expect(verifier.Verify(t.Context(), tok, controllerURL+path, "task-1")).To(HaveOccurred())
 	g.Expect(fetches.Load()).To(Equal(int32(2)))
+
+	// Canceled context must not block waiting on an in-flight JWKS refresh.
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(blocked)
+		<-release
+		http.Error(w, "slow", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(slow.Close)
+
+	slowVerifier := &Verifier{KeysURL: slow.URL, Now: func() time.Time { return now }}
+	inFlightDone := make(chan error, 1)
+	go func() {
+		inFlightDone <- slowVerifier.Verify(context.Background(), tok, controllerURL+path, "task-1")
+	}()
+	<-blocked
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := slowVerifier.Verify(canceledCtx, tok, controllerURL+path, "task-1")
+	g.Expect(err).To(MatchError(context.Canceled))
+	close(release)
+	g.Expect(<-inFlightDone).To(HaveOccurred())
+
+	// Nil Notices queue is tolerated without panicking.
+	nilReceiver := &Receiver{BaseURL: controllerURL}
+	g.Expect(notify(nilReceiver, http.MethodPost, path, settled, "")).To(Equal(http.StatusNoContent))
 }

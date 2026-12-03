@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,9 +68,9 @@ func makeSourceRun(ns, name string, uid types.UID, finishedAt time.Time, items [
 	}
 }
 
-func baseDispatch(ns, name string, uid types.UID) *v1.WorkflowDispatch {
+func baseDispatch(name string, uid types.UID) *v1.WorkflowDispatch {
 	return &v1.WorkflowDispatch{
-		Namespace: ns,
+		Namespace: "team",
 		Name:      name,
 		UID:       uid,
 		Spec: v1.WorkflowDispatchSpec{
@@ -91,7 +92,7 @@ func TestDispatchPartialCapacityDoesNotLivelockWithHistoryPruning(t *testing.T) 
 	scheme := newTestScheme(t)
 	now := time.Unix(1_700_000_000, 0)
 
-	disp := baseDispatch("team", "fanout", "disp-uid-1")
+	disp := baseDispatch("fanout", "disp-uid-1")
 	disp.Spec.MaxConcurrent = 1
 	disp.Spec.HistoryLimit = 1
 
@@ -139,6 +140,8 @@ func TestDispatchPartialCapacityDoesNotLivelockWithHistoryPruning(t *testing.T) 
 	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
 	g.Expect(got.Status.DispatchedRuns).To(Equal(int64(1)))
 	g.Expect(got.Status.DispatchedItems).To(Equal(int64(3)))
+	g.Expect(got.Status.LastSourceRun).NotTo(BeNil())
+	g.Expect(got.Status.LastSourceRun.Dispatched).To(Equal(int32(3)))
 	g.Expect(got.Status.ProcessedRunUIDs).To(ContainElement(run.UID))
 }
 
@@ -147,7 +150,7 @@ func TestDispatchProcessedRunUIDsRolloverDoesNotRedispatch(t *testing.T) {
 	scheme := newTestScheme(t)
 	base := time.Unix(1_700_000_000, 0)
 
-	disp := baseDispatch("team", "rollover", "disp-uid-2")
+	disp := baseDispatch("rollover", "disp-uid-2")
 	disp.Spec.MaxConcurrent = 10
 	disp.Spec.HistoryLimit = 2
 
@@ -244,7 +247,7 @@ func TestSelectAgentSetAndMatchesSourceAndInvalidBacklog(t *testing.T) {
 
 	// Forbidden error on WorkflowBacklog Create sets Ready=False instead of returning a transient error.
 	scheme := newTestScheme(t)
-	disp := baseDispatch("team", "forbidden", "disp-uid-3")
+	disp := baseDispatch("forbidden", "disp-uid-3")
 	run := makeSourceRun("team", "plan-1", "run-uid-3", time.Unix(1_700_000_000, 0), []map[string]any{{"id": "a", "title": "A"}})
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&v1.WorkflowDispatch{}).
@@ -274,4 +277,103 @@ func TestSelectAgentSetAndMatchesSourceAndInvalidBacklog(t *testing.T) {
 	reqs := r.dispatchesForRun(t.Context(), run)
 	g.Expect(reqs).To(HaveLen(1))
 	g.Expect(reqs[0].Name).To(Equal(disp.Name))
+}
+
+func TestDispatchValidationExtractionAndHelpers(t *testing.T) {
+	g := NewWithT(t)
+
+	validSpec := baseDispatch("v", "uid").Spec
+	g.Expect(validateDispatch(validSpec)).To(Succeed())
+
+	for name, mutate := range map[string]func(*v1.WorkflowDispatchSpec){
+		"neither source": func(s *v1.WorkflowDispatchSpec) { s.Source.Selector = nil },
+		"both sources":   func(s *v1.WorkflowDispatchSpec) { s.Source.ScheduleName = "nightly" },
+		"bad defaultAgentSet": func(s *v1.WorkflowDispatchSpec) {
+			s.DefaultAgentSet = "BAD_SET"
+		},
+		"repo without branch": func(s *v1.WorkflowDispatchSpec) {
+			s.Repository = "https://github.com/acme/app.git"
+		},
+		"scope and repo": func(s *v1.WorkflowDispatchSpec) {
+			s.Scope = "a/b"
+			s.Repository = "https://github.com/acme/app.git"
+			s.TargetBranch = "main"
+		},
+		"creds without repo": func(s *v1.WorkflowDispatchSpec) {
+			s.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "s"}
+		},
+		"bad creds ref": func(s *v1.WorkflowDispatchSpec) {
+			s.Repository = "https://github.com/acme/app.git"
+			s.TargetBranch = "main"
+			s.GitCredentialsSecretRef = &v1.GitCredentialsReference{Name: "BAD"}
+		},
+		"missing recipe": func(s *v1.WorkflowDispatchSpec) {
+			s.Recipe.Key = ""
+		},
+		"bad repairAttempts": func(s *v1.WorkflowDispatchSpec) {
+			s.RepairAttempts = 4
+		},
+		"bad backlogTimeout": func(s *v1.WorkflowDispatchSpec) {
+			s.BacklogTimeoutSeconds = 90000
+		},
+		"lease fields without target": func(s *v1.WorkflowDispatchSpec) {
+			s.WritesField = "writes"
+		},
+		"bad transientRetries": func(s *v1.WorkflowDispatchSpec) {
+			s.TransientRetries = 6
+		},
+		"bad transientBackoff": func(s *v1.WorkflowDispatchSpec) {
+			s.TransientBackoffSeconds = new(int32(700))
+		},
+		"bad scope": func(s *v1.WorkflowDispatchSpec) {
+			s.Scope = "https://bad"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := validSpec
+			mutate(&spec)
+			NewWithT(t).Expect(validateDispatch(spec)).To(HaveOccurred())
+		})
+	}
+
+	// boundedInputValue joins scalar arrays, marshals objects, and truncates safely.
+	g.Expect(boundedInputValue([]any{"a", float64(2), true})).To(Equal("a,2,true"))
+	g.Expect(boundedInputValue([]any{map[string]any{"k": "v"}})).To(Equal(`[{"k":"v"}]`))
+	longVal := boundedInputValue(strings.Repeat("x", maxRecipeInputBytes+50))
+	g.Expect(len(longVal)).To(Equal(maxRecipeInputBytes))
+
+	// extractItems error branches: missing step, missing field, non-array.
+	emptyRun := &v1.WorkflowRun{}
+	_, err := extractItems(emptyRun, "plan", "items")
+	g.Expect(err).To(HaveOccurred())
+
+	badFieldRun := &v1.WorkflowRun{
+		Status: v1.WorkflowRunStatus{
+			Steps: []v1.WorkflowStepStatus{{Name: "plan", Output: &apiextensionsv1.JSON{Raw: []byte(`{"other":[]}`)}}},
+		},
+	}
+	_, err = extractItems(badFieldRun, "plan", "items")
+	g.Expect(err).To(HaveOccurred())
+
+	// extractLeaseOverride parses string and string-array paths and rejects invalid patterns.
+	leaseSpec := validSpec
+	leaseSpec.Scope = "prod/app"
+	leaseSpec.WritesField = "writes"
+	leaseSpec.ReadsField = "reads"
+	leaseSpec.ModeField = "mode"
+	ov, err := extractLeaseOverride(leaseSpec, map[string]any{
+		"writes": []any{"pkg/a/**"},
+		"reads":  "go.mod",
+		"mode":   "Exclusive",
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ov).NotTo(BeNil())
+	g.Expect(ov.Mode).To(Equal(v1.PathLeaseExclusive))
+	g.Expect(ov.Writes).To(Equal([]v1.PathPattern{"pkg/a/**"}))
+	g.Expect(ov.Reads).To(Equal([]v1.PathPattern{"go.mod"}))
+
+	_, err = extractLeaseOverride(leaseSpec, map[string]any{"writes": []any{"../escape"}})
+	g.Expect(err).To(HaveOccurred())
+	_, err = extractLeaseOverride(leaseSpec, map[string]any{"mode": "Bogus"})
+	g.Expect(err).To(HaveOccurred())
 }

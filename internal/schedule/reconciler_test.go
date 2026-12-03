@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -126,8 +127,10 @@ func TestScheduleRepoTargetAdvancedResetsLastPublishedCommit(t *testing.T) {
 	run1.Status.Steps = []v1.WorkflowStepStatus{{Name: "land", Phase: v1.WorkflowStepSucceeded, LandedCommit: commitA}}
 	g.Expect(kube.Status().Update(t.Context(), run1)).To(Succeed())
 
-	// Advance time past interval so Cycle 2 launches pinned to commitA.
+	// Advance time past interval: pass 1 settles Cycle 1, pass 2 launches Cycle 2 pinned to commitA.
 	now = now.Add(35 * time.Second)
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
 	_, err = r.Reconcile(t.Context(), req)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
@@ -143,8 +146,10 @@ func TestScheduleRepoTargetAdvancedResetsLastPublishedCommit(t *testing.T) {
 	run2.Status.Reason = reasonTargetAdvanced
 	g.Expect(kube.Status().Update(t.Context(), run2)).To(Succeed())
 
-	// Advance past interval -> Cycle 3 must clear LastPublishedCommit and leave BaseCommit empty.
+	// Advance past interval: pass 1 settles Cycle 2 (clearing LastPublishedCommit), pass 2 launches Cycle 3 with empty BaseCommit.
 	now = now.Add(35 * time.Second)
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
 	_, err = r.Reconcile(t.Context(), req)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
@@ -205,6 +210,8 @@ func TestScheduleReplaceLaunchesImmediatelyAndRespectsSuspendAndMaxCycles(t *tes
 	g.Expect(kube.Status().Update(t.Context(), run1)).To(Succeed())
 
 	now = now.Add(2 * time.Second)
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
 	_, err = r.Reconcile(t.Context(), req)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
@@ -271,4 +278,78 @@ func TestScheduleRunLostAndForeignAlreadyExists(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("InvalidWorkflowRun"))
 	g.Expect(cond.Message).To(ContainSubstring(fmt.Sprintf("%s already exists", foreign.Name)))
+}
+
+func TestScheduleValidationRunLostForbidAndContinuousMode(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	// validateSchedule error branches.
+	for name, spec := range map[string]v1.WorkflowScheduleSpec{
+		"bad agentSet":        {AgentSet: "BAD", Mode: v1.WorkflowScheduleContinuous},
+		"repo without branch": {AgentSet: "crew", Repository: "https://github.com/acme/app.git", Mode: v1.WorkflowScheduleContinuous},
+		"scope and repo": {
+			AgentSet: "crew", Scope: "a/b", Repository: "https://github.com/acme/app.git",
+			TargetBranch: "main", Mode: v1.WorkflowScheduleContinuous,
+		},
+		"creds without repo": {
+			AgentSet: "crew", GitCredentialsSecretRef: &v1.GitCredentialsReference{Name: "s"},
+			Mode: v1.WorkflowScheduleContinuous,
+		},
+		"bad scope":             {AgentSet: "crew", Scope: "https://bad", Mode: v1.WorkflowScheduleContinuous},
+		"interval without secs": {AgentSet: "crew", Mode: v1.WorkflowScheduleInterval, IntervalSeconds: 0},
+		"bad mode":              {AgentSet: "crew", Mode: "Cron"},
+		"bad concurrency":       {AgentSet: "crew", Mode: v1.WorkflowScheduleInterval, IntervalSeconds: 30, ConcurrencyPolicy: "Allow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			NewWithT(t).Expect(validateSchedule(spec)).To(HaveOccurred())
+		})
+	}
+
+	// ActiveRun disappearing triggers RunLost and applies failure backoff.
+	cm := &corev1.ConfigMap{
+		Namespace: "team", Name: "recipes", Immutable: new(true),
+		Data: map[string]string{"check.yaml": scopedRecipeYAML},
+	}
+	sched := &v1.WorkflowSchedule{
+		Namespace: "team", Name: "lost-run", UID: types.UID("sched-4"),
+		Spec: v1.WorkflowScheduleSpec{
+			AgentSet:              "crew",
+			Mode:                  v1.WorkflowScheduleContinuous,
+			CooldownSeconds:       new(int32(5)),
+			FailureBackoffSeconds: new(int32(60)),
+			CarryForwardOutput:    true,
+			Recipe:                v1.WorkflowRecipeReference{Name: "recipes", Key: "check.yaml"},
+		},
+		Status: v1.WorkflowScheduleStatus{
+			Cycles:    1,
+			ActiveRun: "sched-sched-4-1",
+		},
+	}
+	kube := newScheduleClient(t, cm, sched)
+	r := &Reconciler{Client: kube, Recorder: events.NewFakeRecorder(8), Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sched)}
+
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.ActiveRun).To(BeEmpty())
+	g.Expect(sched.Status.LastRun).NotTo(BeNil())
+	g.Expect(sched.Status.LastRun.Reason).To(Equal("RunLost"))
+
+	// Continuous mode uses failure backoff (60s) after RunLost.
+	next := nextRunTime(sched, now)
+	g.Expect(next).To(Equal(now.Add(60 * time.Second)))
+
+	// finalStepOutput omits payloads larger than maxCarryForwardBytes.
+	oversized := &v1.WorkflowRun{
+		Status: v1.WorkflowRunStatus{
+			Steps: []v1.WorkflowStepStatus{{
+				Name:   "step",
+				Phase:  v1.WorkflowStepSucceeded,
+				Output: &apiextensionsv1.JSON{Raw: []byte(`{"big":"` + strings.Repeat("a", maxCarryForwardBytes) + `"}`)},
+			}},
+		},
+	}
+	g.Expect(finalStepOutput(oversized)).To(BeEmpty())
 }

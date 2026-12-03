@@ -108,7 +108,9 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 
-	notifications.WithLabelValues(r.Notices.offer(seat)).Inc()
+	if r.Notices != nil {
+		notifications.WithLabelValues(r.Notices.offer(seat)).Inc()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -138,7 +140,8 @@ type Verifier struct {
 	Now func() time.Time
 
 	mu          sync.RWMutex
-	fetchMu     sync.Mutex
+	fetchOnce   sync.Once
+	fetchSem    chan struct{}
 	keys        map[string]ed25519.PublicKey
 	fetched     time.Time
 	lastFailure time.Time
@@ -242,8 +245,15 @@ func (v *Verifier) key(ctx context.Context, id string) (ed25519.PublicKey, error
 		return key, nil
 	}
 
-	v.fetchMu.Lock()
-	defer v.fetchMu.Unlock()
+	v.fetchOnce.Do(func() {
+		v.fetchSem = make(chan struct{}, 1)
+	})
+	select {
+	case v.fetchSem <- struct{}{}:
+		defer func() { <-v.fetchSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	now := time.Now()
 	if v.Now != nil {

@@ -411,14 +411,15 @@ func (r *Reconciler) dispatchSourceRun(
 		items = items[:maxItems]
 	}
 
-	var dispatched, skipped int32
+	var alreadyDispatched, dispatched, skipped int32
 	for idx, item := range items {
 		blName := deterministicBacklogName(disp.UID, run.UID, idx)
 		existing := &v1.WorkflowBacklog{}
 		if getErr := r.reader().Get(ctx, client.ObjectKey{Namespace: disp.Namespace, Name: blName}, existing); getErr == nil {
+			alreadyDispatched++
 			continue
 		} else if !apierrors.IsNotFound(getErr) {
-			return dispatched, skipped, false, getErr
+			return alreadyDispatched + dispatched, skipped, false, getErr
 		}
 
 		if slots <= 0 {
@@ -455,9 +456,10 @@ func (r *Reconciler) dispatchSourceRun(
 		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey, leaseOverride)
 		if err := r.Create(ctx, bl); err != nil {
 			if apierrors.IsAlreadyExists(err) {
+				alreadyDispatched++
 				continue
 			}
-			return dispatched, skipped, false, err
+			return alreadyDispatched + dispatched, skipped, false, err
 		}
 		slots--
 		dispatched++
@@ -471,7 +473,7 @@ func (r *Reconciler) dispatchSourceRun(
 				"Dispatched WorkflowBacklog %s to AgentSet %s from %s", bl.Name, targetAS, run.Name)
 		}
 	}
-	return dispatched, skipped, false, nil
+	return alreadyDispatched + dispatched, skipped, false, nil
 }
 
 func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx int, reason string) {
@@ -816,6 +818,31 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 	if bad := validation.IsDNS1123Subdomain(spec.DefaultAgentSet); len(bad) != 0 {
 		return fmt.Errorf("defaultAgentSet: %s", strings.Join(bad, ", "))
 	}
+	if err := validateDispatchTarget(spec); err != nil {
+		return err
+	}
+	if strings.TrimSpace(spec.Recipe.Name) == "" || strings.TrimSpace(spec.Recipe.Key) == "" {
+		return errors.New("recipe.name and recipe.key are required")
+	}
+	if spec.RepairAttempts < 0 || spec.RepairAttempts > 3 {
+		return errors.New("repairAttempts must be between 0 and 3")
+	}
+	if spec.BacklogTimeoutSeconds < 0 || spec.BacklogTimeoutSeconds > 86400 {
+		return errors.New("backlogTimeoutSeconds must be between 0 and 86400")
+	}
+	if spec.TransientRetries < 0 || spec.TransientRetries > 5 {
+		return errors.New("transientRetries must be between 0 and 5")
+	}
+	if spec.TransientBackoffSeconds != nil && (*spec.TransientBackoffSeconds < 0 || *spec.TransientBackoffSeconds > 600) {
+		return errors.New("transientBackoffSeconds must be between 0 and 600")
+	}
+	if len(spec.Inputs)+len(spec.InputMappings) > 16 {
+		return errors.New("combined inputs and inputMappings must not exceed 16 entries")
+	}
+	return nil
+}
+
+func validateDispatchTarget(spec v1.WorkflowDispatchSpec) error {
 	hasRepo := spec.Repository != ""
 	hasBranch := spec.TargetBranch != ""
 	hasScope := spec.Scope != ""
@@ -825,17 +852,16 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 	if hasScope && hasRepo {
 		return errors.New("set at most one of scope and repository")
 	}
-	if spec.GitCredentialsSecretRef != nil && !hasRepo {
-		return errors.New("gitCredentialsSecretRef requires repository")
+	if spec.GitCredentialsSecretRef != nil {
+		if !hasRepo {
+			return errors.New("gitCredentialsSecretRef requires repository")
+		}
+		if err := change.ValidateGitCredentialsRef(spec.GitCredentialsSecretRef); err != nil {
+			return err
+		}
 	}
 	if (spec.ReadsField != "" || spec.WritesField != "" || spec.ModeField != "") && !hasScope && !hasRepo {
 		return errors.New("readsField, writesField, and modeField require scope or repository")
-	}
-	if spec.TransientRetries < 0 || spec.TransientRetries > 5 {
-		return errors.New("transientRetries must be between 0 and 5")
-	}
-	if spec.TransientBackoffSeconds != nil && (*spec.TransientBackoffSeconds < 0 || *spec.TransientBackoffSeconds > 600) {
-		return errors.New("transientBackoffSeconds must be between 0 and 600")
 	}
 	if hasScope && (len(spec.Scope) > 253 || !scopeKeyPattern.MatchString(spec.Scope)) {
 		return errors.New("scope must be a domain/path key without a scheme")
@@ -847,9 +873,6 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 		if err := change.ValidateBranch(spec.TargetBranch); err != nil {
 			return err
 		}
-	}
-	if len(spec.Inputs)+len(spec.InputMappings) > 16 {
-		return errors.New("combined inputs and inputMappings must not exceed 16 entries")
 	}
 	return nil
 }
