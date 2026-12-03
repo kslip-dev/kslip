@@ -108,8 +108,12 @@ func TestWorkflowCancellationPreservesCompletedResultAndWaitsForSeat(t *testing.
 	g.Expect(kube.Status().Update(ctx, first)).To(Succeed())
 
 	advanceWorkflow(t, g, kube, run, 1)
+	g.Expect(run.Status.StartedAt).NotTo(BeNil())
 	g.Expect(run.Status.Steps[0].Phase).To(Equal(v1.WorkflowStepSucceeded))
+	g.Expect(run.Status.Steps[0].StartedAt).NotTo(BeNil())
+	g.Expect(run.Status.Steps[0].FinishedAt).NotTo(BeNil())
 	g.Expect(run.Status.Steps[1].Phase).To(Equal(v1.WorkflowStepPending))
+	g.Expect(run.Status.Steps[1].StartedAt).To(BeNil())
 	advanceWorkflow(t, g, kube, run, 2)
 	active := readWorkflowAssignment(t, g, kube, run, 1)
 	g.Expect(active.Spec.Text).To(ContainSubstring(`"inputs":{"revision":"candidate"}`))

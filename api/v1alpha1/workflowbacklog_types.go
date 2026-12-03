@@ -35,6 +35,23 @@ type WorkflowRecipeReference struct {
 // +kubebuilder:validation:MaxLength=1024
 type WorkflowRecipeInput string
 
+// WorkflowLeaseOverride overrides the recipe's PathLease settings for one backlog item.
+type WorkflowLeaseOverride struct {
+	// Mode overrides the PathLease coordination mode (Ordered or Exclusive).
+	// +optional
+	Mode PathLeaseMode `json:"mode,omitempty"`
+	// Reads overrides the recipe's read path patterns when non-empty.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Reads []PathPattern `json:"reads,omitempty"`
+	// Writes overrides the recipe's write path patterns when non-empty.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Writes []PathPattern `json:"writes,omitempty"`
+}
+
 // WorkflowBacklogItem instantiates one recipe in order.
 type WorkflowBacklogItem struct {
 	// Name identifies this item in backlog status.
@@ -46,6 +63,9 @@ type WorkflowBacklogItem struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=16
 	Inputs map[string]WorkflowRecipeInput `json:"inputs,omitempty"`
+	// Lease overrides the recipe's path lease mode, reads, and writes for this item.
+	// +optional
+	Lease *WorkflowLeaseOverride `json:"lease,omitempty"`
 	// RepairAttempts limits retries after a verifier or step gate rejects a run.
 	// Runs that fail only because the target advanced (TargetAdvanced) are retried
 	// separately, up to twice this number, without spending the repair budget.
@@ -53,6 +73,18 @@ type WorkflowBacklogItem struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3
 	RepairAttempts int32 `json:"repairAttempts,omitempty"`
+	// TransientRetries limits retries after transient infrastructure failures
+	// without spending repairAttempts.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=5
+	TransientRetries int32 `json:"transientRetries,omitempty"`
+	// TransientBackoffSeconds sets the delay before starting a transient retry.
+	// Defaults to 30 seconds when omitted.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=600
+	TransientBackoffSeconds *int32 `json:"transientBackoffSeconds,omitempty"`
 }
 
 // WorkflowBacklogSpec declares an ordered queue of recipe runs.
@@ -60,6 +92,7 @@ type WorkflowBacklogItem struct {
 // +kubebuilder:validation:XValidation:rule="has(self.repository)==has(self.targetBranch)",message="set repository with targetBranch"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scope)&&has(self.repository))",message="set at most one of scope and repository"
 // +kubebuilder:validation:XValidation:rule="!has(self.gitCredentialsSecretRef)||has(self.repository)",message="credentials need repo"
+// +kubebuilder:validation:XValidation:rule="has(self.scope)||has(self.repository)||self.items.all(i,!has(i.lease))",message="bad lease"
 // +kubebuilder:validation:XValidation:rule="has(self.scope)==has(oldSelf.scope)",message="scope is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.repository)==has(oldSelf.repository)",message="repository is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.targetBranch)==has(oldSelf.targetBranch)",message="targetBranch is immutable"
@@ -88,7 +121,7 @@ type WorkflowBacklogSpec struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="gitCredentialsSecretRef is immutable"
 	GitCredentialsSecretRef *GitCredentialsReference `json:"gitCredentialsSecretRef,omitempty"`
-	// TargetBranch names the Git branch advanced by repository-backed recipes.
+	// TargetBranch names the Git branch targeted by repository-backed recipes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
@@ -135,6 +168,12 @@ type WorkflowBacklogAttempt struct {
 	CandidateCommit string `json:"candidateCommit,omitempty"`
 	// +optional
 	LandedCommit string `json:"landedCommit,omitempty"`
+	// StartedAt is when the backlog recorded this attempt.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// FinishedAt is when the attempt reached a terminal outcome.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
 
 // WorkflowBacklogItemStatus records recipe provenance and attempts for an item.
@@ -143,7 +182,7 @@ type WorkflowBacklogItemStatus struct {
 	// RecipeDigest identifies the recipe document selected for all attempts.
 	RecipeDigest string `json:"recipeDigest"`
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:MaxItems=16
 	Attempts []WorkflowBacklogAttempt `json:"attempts"`
 }
 
@@ -155,6 +194,15 @@ type WorkflowBacklogStatus struct {
 	Reason string `json:"reason,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
+	// StartedAt is when the backlog entered the Running phase.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// FinishedAt is when the backlog reached a terminal phase.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// NextRetryAt is the earliest time the backlog starts a scheduled transient retry.
+	// +optional
+	NextRetryAt *metav1.Time `json:"nextRetryAt,omitempty"`
 	// +optional
 	Deadline *metav1.Time `json:"deadline,omitempty"`
 	// BaseCommit is the initial target SHA observed by the first attempt.

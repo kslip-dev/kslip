@@ -102,6 +102,50 @@ spec:
                       description: Inputs supplies the named recipe parameters.
                       maxProperties: 16
                       type: object
+                    lease:
+                      description: Lease overrides the recipe's path lease mode, reads,
+                        and writes for this item.
+                      properties:
+                        mode:
+                          description: Mode overrides the PathLease coordination mode
+                            (Ordered or Exclusive).
+                          enum:
+                          - Ordered
+                          - Exclusive
+                          type: string
+                        reads:
+                          description: Reads overrides the recipe's read path patterns
+                            when non-empty.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        writes:
+                          description: Writes overrides the recipe's write path patterns
+                            when non-empty.
+                          items:
+                            description: |-
+                              PathPattern describes a set of paths in a repository, relative to its root.
+                              Segments are separated by slashes. A segment that is exactly ** stands for
+                              any number of segments, including none. In any other segment, * stands for
+                              any run of characters within the segment.
+                            maxLength: 256
+                            minLength: 1
+                            pattern: ^[^/]+(/[^/]+)*$
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
                     name:
                       description: Name identifies this item in backlog status.
                       maxLength: 63
@@ -130,6 +174,22 @@ spec:
                         separately, up to twice this number, without spending the repair budget.
                       format: int32
                       maximum: 3
+                      minimum: 0
+                      type: integer
+                    transientBackoffSeconds:
+                      description: |-
+                        TransientBackoffSeconds sets the delay before starting a transient retry.
+                        Defaults to 30 seconds when omitted.
+                      format: int32
+                      maximum: 600
+                      minimum: 0
+                      type: integer
+                    transientRetries:
+                      description: |-
+                        TransientRetries limits retries after transient infrastructure failures
+                        without spending repairAttempts.
+                      format: int32
+                      maximum: 5
                       minimum: 0
                       type: integer
                   required:
@@ -164,7 +224,7 @@ spec:
                 - message: scope is immutable
                   rule: self == oldSelf
               targetBranch:
-                description: TargetBranch names the Git branch advanced by repository-backed
+                description: TargetBranch names the Git branch targeted by repository-backed
                   recipes.
                 maxLength: 255
                 minLength: 1
@@ -196,6 +256,8 @@ spec:
               rule: '!(has(self.scope)&&has(self.repository))'
             - message: credentials need repo
               rule: '!has(self.gitCredentialsSecretRef)||has(self.repository)'
+            - message: bad lease
+              rule: has(self.scope)||has(self.repository)||self.items.all(i,!has(i.lease))
             - message: scope is immutable
               rule: has(self.scope)==has(oldSelf.scope)
             - message: repository is immutable
@@ -215,6 +277,10 @@ spec:
               deadline:
                 format: date-time
                 type: string
+              finishedAt:
+                description: FinishedAt is when the backlog reached a terminal phase.
+                format: date-time
+                type: string
               items:
                 items:
                   description: WorkflowBacklogItemStatus records recipe provenance
@@ -226,6 +292,11 @@ spec:
                           and its observed outcome.
                         properties:
                           candidateCommit:
+                            type: string
+                          finishedAt:
+                            description: FinishedAt is when the attempt reached a
+                              terminal outcome.
+                            format: date-time
                             type: string
                           landedCommit:
                             type: string
@@ -252,10 +323,15 @@ spec:
                               don't ONLY use UUIDs, this is an alias to string.  Being a type captures
                               intent and helps make sure that UIDs and names do not get conflated.
                             type: string
+                          startedAt:
+                            description: StartedAt is when the backlog recorded this
+                              attempt.
+                            format: date-time
+                            type: string
                         required:
                         - runName
                         type: object
-                      maxItems: 4
+                      maxItems: 16
                       type: array
                       x-kubernetes-list-type: atomic
                     name:
@@ -278,9 +354,18 @@ spec:
                 type: string
               message:
                 type: string
+              nextRetryAt:
+                description: NextRetryAt is the earliest time the backlog starts a
+                  scheduled transient retry.
+                format: date-time
+                type: string
               phase:
                 type: string
               reason:
+                type: string
+              startedAt:
+                description: StartedAt is when the backlog entered the Running phase.
+                format: date-time
                 type: string
             type: object
         required:

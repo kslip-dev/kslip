@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -126,6 +127,7 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := r.Delete(ctx, claim); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
+		telemetry.RecordAgentSetClaimOp(ctx, "deleted")
 		r.Recorder.Eventf(set, claim, corev1.EventTypeNormal, "ClaimDeleted", "DeleteClaim",
 			"Deleted AgentClaim %s, which the set does not declare", name)
 	}
@@ -198,6 +200,7 @@ func (r *AgentSetReconciler) ensureClaim(
 	case err != nil:
 		return claimPending, err
 	case !metav1.IsControlledBy(current, set):
+		telemetry.RecordAgentSetClaimOp(ctx, "name_taken")
 		return claimNameTaken, nil
 	case !current.DeletionTimestamp.IsZero():
 		// The claim is created again once this one is gone.
@@ -210,6 +213,7 @@ func (r *AgentSetReconciler) ensureClaim(
 		if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
 			return claimPending, err
 		}
+		telemetry.RecordAgentSetClaimOp(ctx, "replaced")
 		r.Recorder.Eventf(set, current, corev1.EventTypeNormal, "ClaimReplaced", "ReplaceClaim",
 			"Replacing AgentClaim %s: its group references Agent %q", name, group.Template.Spec.AgentRef.Name)
 		return claimPending, nil
@@ -221,6 +225,7 @@ func (r *AgentSetReconciler) ensureClaim(
 		}
 	}
 	if current == nil {
+		telemetry.RecordAgentSetClaimOp(ctx, "created")
 		r.Recorder.Eventf(set, nil, corev1.EventTypeNormal, "ClaimCreated", "CreateClaim", "Created AgentClaim %s", name)
 		return claimPending, nil
 	}

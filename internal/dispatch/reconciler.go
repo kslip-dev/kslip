@@ -47,6 +47,7 @@ import (
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/change"
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -207,6 +208,7 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 			return nil
 		}
 		recordProcessedRun(disp, run, dispatched, skipped, r.now())
+		telemetry.RecordWorkflowDispatchRun(ctx, "processed")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "SourceProcessed", "Dispatch",
 				"Processed source WorkflowRun %s (dispatched=%d, skipped=%d)", run.Name, dispatched, skipped)
@@ -320,6 +322,7 @@ func (r *Reconciler) dispatchSourceRun(
 ) (int32, int32, bool, error) {
 	items, err := extractItems(run, disp.Spec.Source.Step, disp.Spec.Source.ItemsField)
 	if err != nil {
+		telemetry.RecordWorkflowDispatchRun(ctx, "empty_or_invalid")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(disp, nil, corev1.EventTypeWarning, "ItemSkipped", "Extract",
 				"Source WorkflowRun %s produced no usable items: %v", run.Name, err)
@@ -349,6 +352,7 @@ func (r *Reconciler) dispatchSourceRun(
 			dedupeKey = scalarString(item[disp.Spec.DedupeKeyField])
 			if dedupeKey != "" && activeKeys[dedupeKey] {
 				skipped++
+				telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "duplicate_key")
 				r.emitSkipped(disp, run.Name, idx, "duplicate active key "+dedupeKey)
 				continue
 			}
@@ -357,7 +361,16 @@ func (r *Reconciler) dispatchSourceRun(
 		targetAS, ok := selectAgentSet(disp.Spec, item, boundSets)
 		if !ok {
 			skipped++
+			telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "agentset_unavailable")
 			r.emitSkipped(disp, run.Name, idx, "target AgentSet unavailable and fallback disabled")
+			continue
+		}
+
+		leaseOverride, err := extractLeaseOverride(disp.Spec, item)
+		if err != nil {
+			skipped++
+			telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "invalid_lease")
+			r.emitSkipped(disp, run.Name, idx, err.Error())
 			continue
 		}
 
@@ -365,7 +378,7 @@ func (r *Reconciler) dispatchSourceRun(
 			return dispatched, skipped, true, nil
 		}
 
-		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey)
+		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey, leaseOverride)
 		if err := r.Create(ctx, bl); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				continue
@@ -375,6 +388,7 @@ func (r *Reconciler) dispatchSourceRun(
 		slots--
 		dispatched++
 		disp.Status.DispatchedItems++
+		telemetry.RecordWorkflowDispatchItem(ctx, "dispatched", "")
 		if dedupeKey != "" {
 			activeKeys[dedupeKey] = true
 		}
@@ -395,7 +409,7 @@ func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx 
 
 func buildBacklog(
 	disp *v1.WorkflowDispatch, run *v1.WorkflowRun, blName string, idx int,
-	item map[string]any, targetAS, dedupeKey string,
+	item map[string]any, targetAS, dedupeKey string, lease *v1.WorkflowLeaseOverride,
 ) *v1.WorkflowBacklog {
 	inputs := make(map[string]v1.WorkflowRecipeInput, len(disp.Spec.Inputs)+len(disp.Spec.InputMappings))
 	maps.Copy(inputs, disp.Spec.Inputs)
@@ -426,6 +440,11 @@ func buildBacklog(
 		annotations[dispatchKeyAnnotation] = dedupeKey
 	}
 
+	var backoff *int32
+	if disp.Spec.TransientBackoffSeconds != nil {
+		backoff = new(*disp.Spec.TransientBackoffSeconds)
+	}
+
 	return &v1.WorkflowBacklog{
 		Namespace:   disp.Namespace,
 		Name:        blName,
@@ -441,12 +460,99 @@ func buildBacklog(
 			TargetBranch:            disp.Spec.TargetBranch,
 			TimeoutSeconds:          timeout,
 			Items: []v1.WorkflowBacklogItem{{
-				Name:           itemName,
-				Recipe:         disp.Spec.Recipe,
-				Inputs:         inputs,
-				RepairAttempts: disp.Spec.RepairAttempts,
+				Name:                    itemName,
+				Recipe:                  disp.Spec.Recipe,
+				Inputs:                  inputs,
+				Lease:                   lease,
+				RepairAttempts:          disp.Spec.RepairAttempts,
+				TransientRetries:        disp.Spec.TransientRetries,
+				TransientBackoffSeconds: backoff,
 			}},
 		},
+	}
+}
+
+func extractLeaseOverride(spec v1.WorkflowDispatchSpec, item map[string]any) (*v1.WorkflowLeaseOverride, error) {
+	if spec.ReadsField == "" && spec.WritesField == "" && spec.ModeField == "" {
+		return nil, nil
+	}
+	var override v1.WorkflowLeaseOverride
+	var hasAny bool
+	if spec.ModeField != "" {
+		if raw, exists := item[spec.ModeField]; exists && raw != nil {
+			mode := v1.PathLeaseMode(strings.TrimSpace(scalarString(raw)))
+			if mode != "" {
+				if mode != v1.PathLeaseOrdered && mode != v1.PathLeaseExclusive {
+					return nil, fmt.Errorf("invalid lease mode %q in field %q", mode, spec.ModeField)
+				}
+				override.Mode = mode
+				hasAny = true
+			}
+		}
+	}
+	if spec.ReadsField != "" {
+		reads, err := parsePathPatterns(item, spec.ReadsField)
+		if err != nil {
+			return nil, err
+		}
+		if len(reads) > 0 {
+			override.Reads = reads
+			hasAny = true
+		}
+	}
+	if spec.WritesField != "" {
+		writes, err := parsePathPatterns(item, spec.WritesField)
+		if err != nil {
+			return nil, err
+		}
+		if len(writes) > 0 {
+			override.Writes = writes
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return nil, nil
+	}
+	writes := override.Writes
+	if len(writes) == 0 {
+		writes = []v1.PathPattern{"**"}
+	}
+	if err := change.ValidateLeasePaths(override.Reads, writes); err != nil {
+		return nil, fmt.Errorf("invalid lease paths: %w", err)
+	}
+	return &override, nil
+}
+
+func parsePathPatterns(item map[string]any, field string) ([]v1.PathPattern, error) {
+	raw, exists := item[field]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return nil, nil
+		}
+		return []v1.PathPattern{v1.PathPattern(trimmed)}, nil
+	case []any:
+		if len(v) == 0 {
+			return nil, nil
+		}
+		if len(v) > 64 {
+			return nil, fmt.Errorf("field %q exceeds 64 path patterns", field)
+		}
+		patterns := make([]v1.PathPattern, 0, len(v))
+		for i, elem := range v {
+			str, ok := elem.(string)
+			if !ok || strings.TrimSpace(str) == "" {
+				return nil, fmt.Errorf("field %q element %d must be a nonempty string", field, i)
+			}
+			patterns = append(patterns, v1.PathPattern(strings.TrimSpace(str)))
+		}
+		return patterns, nil
+	default:
+		return nil, fmt.Errorf("field %q must be a string or string array", field)
 	}
 }
 
@@ -631,6 +737,15 @@ func validateDispatch(spec v1.WorkflowDispatchSpec) error {
 	}
 	if spec.GitCredentialsSecretRef != nil && !hasRepo {
 		return errors.New("gitCredentialsSecretRef requires repository")
+	}
+	if (spec.ReadsField != "" || spec.WritesField != "" || spec.ModeField != "") && !hasScope && !hasRepo {
+		return errors.New("readsField, writesField, and modeField require scope or repository")
+	}
+	if spec.TransientRetries < 0 || spec.TransientRetries > 5 {
+		return errors.New("transientRetries must be between 0 and 5")
+	}
+	if spec.TransientBackoffSeconds != nil && (*spec.TransientBackoffSeconds < 0 || *spec.TransientBackoffSeconds > 600) {
+		return errors.New("transientBackoffSeconds must be between 0 and 600")
 	}
 	if hasScope && (len(spec.Scope) > 253 || !scopeKeyPattern.MatchString(spec.Scope)) {
 		return errors.New("scope must be a domain/path key without a scheme")

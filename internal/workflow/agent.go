@@ -216,7 +216,7 @@ func (s runState) assignmentSpec(
 
 func agentPrompt(instructions, runName, runUID string, inputs map[string]any) (string, error) {
 	payload, err := json.Marshal(map[string]any{
-		"run": map[string]string{"name": runName, "uid": runUID}, "inputs": inputs,
+		"run": map[string]string{"name": runName, "uid": runUID}, inputsFieldKey: inputs,
 	})
 	if err != nil {
 		return "", err

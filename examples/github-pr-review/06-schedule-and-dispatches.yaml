@@ -45,6 +45,7 @@ spec:
     reviewFeedback: reviewFeedback
   scope: github.com/acme/checkout
   repairAttempts: 2
+  transientRetries: 2
   backlogTimeoutSeconds: 3600
   maxConcurrent: 4
   maxItemsPerRun: 6
@@ -107,6 +108,7 @@ spec:
     instructions: instructions
   scope: github.com/acme/checkout
   repairAttempts: 2
+  transientRetries: 2
   backlogTimeoutSeconds: 3600
   maxConcurrent: 2
   maxItemsPerRun: 4

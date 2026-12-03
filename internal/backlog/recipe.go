@@ -25,7 +25,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,10 +33,17 @@ import (
 	"sigs.k8s.io/yaml"
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
 )
 
-const recipeDigestAnnotation = "kslip.dev/recipe-digest"
-const recipeNameAnnotation = "kslip.dev/recipe"
+const (
+	recipeDigestAnnotation       = "kslip.dev/recipe-digest"
+	recipeNameAnnotation         = "kslip.dev/recipe"
+	maxRenderedInstructionsBytes = 48 << 10
+	maxPriorAttemptsInContext    = 8
+	priorAttemptDiagLimit        = 512
+	recipeInputsPrefix           = "\n\nRecipe inputs (JSON):\n"
+)
 
 var (
 	errInvalidRecipe = errors.New("invalid workflow recipe")
@@ -222,15 +228,14 @@ func renderRecipeWithCycle(
 		AgentSet: backlog.Spec.AgentSet, Timeout: r.Timeout, FinishBy: backlog.Status.Deadline.DeepCopy(),
 		Steps: make([]v1.WorkflowStep, len(r.Steps)),
 	}
-	hasLeaseFields := r.Mode != "" || len(r.Reads) > 0 || len(r.Writes) > 0
+	mode, reads, writes, err := resolveLeaseFields(r, item)
+	if err != nil {
+		return v1.WorkflowRunSpec{}, err
+	}
+	hasLeaseFields := mode != "" || len(reads) > 0 || len(writes) > 0
 	switch {
 	case backlog.Spec.Repository != "":
-		reads, err := renderPaths(r.Reads, item.Inputs)
-		if err != nil {
-			return v1.WorkflowRunSpec{}, err
-		}
-		writes, err := renderPaths(r.Writes, item.Inputs)
-		if err != nil {
+		if err := validateLeaseSettings(mode, reads, writes); err != nil {
 			return v1.WorkflowRunSpec{}, err
 		}
 		base := backlog.Status.LastPublishedCommit
@@ -242,22 +247,17 @@ func renderRecipeWithCycle(
 		}
 		spec.RepositoryLease = &v1.WorkflowRepositoryLease{
 			Repository: backlog.Spec.Repository, GitCredentialsSecretRef: backlog.Spec.GitCredentialsSecretRef.DeepCopy(),
-			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: r.Mode,
+			TargetBranch: backlog.Spec.TargetBranch, BaseCommit: base, Reads: reads, Writes: writes, Mode: mode,
 		}
 	case backlog.Spec.Scope != "" && hasLeaseFields:
-		reads, err := renderPaths(r.Reads, item.Inputs)
-		if err != nil {
-			return v1.WorkflowRunSpec{}, err
-		}
-		writes, err := renderPaths(r.Writes, item.Inputs)
-		if err != nil {
-			return v1.WorkflowRunSpec{}, err
-		}
 		if len(writes) == 0 {
 			return v1.WorkflowRunSpec{}, fmt.Errorf("%w: scoped lease recipes require at least one write path", errInvalidRecipe)
 		}
+		if err := validateLeaseSettings(mode, reads, writes); err != nil {
+			return v1.WorkflowRunSpec{}, err
+		}
 		spec.Lease = &v1.WorkflowScopeLease{
-			Scope: backlog.Spec.Scope, Mode: r.Mode, Reads: reads, Writes: writes,
+			Scope: backlog.Spec.Scope, Mode: mode, Reads: reads, Writes: writes,
 		}
 	case hasLeaseFields:
 		return v1.WorkflowRunSpec{}, fmt.Errorf("%w: lease fields require a backlog repository or scope", errInvalidRecipe)
@@ -266,6 +266,40 @@ func renderRecipeWithCycle(
 		return v1.WorkflowRunSpec{}, err
 	}
 	return spec, nil
+}
+
+func resolveLeaseFields(r recipe, item v1.WorkflowBacklogItem) (v1.PathLeaseMode, []v1.PathPattern, []v1.PathPattern, error) {
+	mode := r.Mode
+	reads, err := renderPaths(r.Reads, item.Inputs)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	writes, err := renderPaths(r.Writes, item.Inputs)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if item.Lease != nil {
+		if item.Lease.Mode != "" {
+			mode = item.Lease.Mode
+		}
+		if len(item.Lease.Reads) > 0 {
+			reads = slices.Clone(item.Lease.Reads)
+		}
+		if len(item.Lease.Writes) > 0 {
+			writes = slices.Clone(item.Lease.Writes)
+		}
+	}
+	return mode, reads, writes, nil
+}
+
+func validateLeaseSettings(mode v1.PathLeaseMode, reads, writes []v1.PathPattern) error {
+	if mode != "" && mode != v1.PathLeaseOrdered && mode != v1.PathLeaseExclusive {
+		return fmt.Errorf("%w: lease mode must be Ordered or Exclusive", errInvalidRecipe)
+	}
+	if err := change.ValidateLeasePaths(reads, writes); err != nil {
+		return fmt.Errorf("%w: %w", errInvalidRecipe, err)
+	}
+	return nil
 }
 
 func checkInputs(names []string, values map[string]v1.WorkflowRecipeInput) error {
@@ -321,10 +355,41 @@ func renderSteps(
 	r recipe, scope string, item v1.WorkflowBacklogItem,
 	prior []v1.WorkflowBacklogAttempt, cycleCtx *ScheduleCycleContext, spec *v1.WorkflowRunSpec,
 ) error {
-	envelope := instructionContext{Scope: scope, Inputs: item.Inputs}
+	if len(r.Steps) == 0 || len(r.Steps) > 32 {
+		return fmt.Errorf("%w: recipe must contain one to 32 steps", errInvalidRecipe)
+	}
+	envelope := buildInstructionContext(scope, spec.RepositoryLease, item.Inputs, prior, cycleCtx)
+	maxBaseLen := 0
+	for _, step := range r.Steps {
+		if step.Agent != nil && len(step.Agent.Instructions) > maxBaseLen {
+			maxBaseLen = len(step.Agent.Instructions)
+		}
+	}
+	payload, err := marshalBoundedContext(envelope, maxRenderedInstructionsBytes-maxBaseLen-len(recipeInputsPrefix))
+	if err != nil {
+		return err
+	}
+	for i := range r.Steps {
+		r.Steps[i].DeepCopyInto(&spec.Steps[i])
+		step := &spec.Steps[i]
+		if err := renderStep(step, spec.RepositoryLease, item.Inputs, payload); err != nil {
+			return fmt.Errorf("step %q: %w", step.Name, err)
+		}
+	}
 	if spec.RepositoryLease != nil {
-		envelope.Repository = spec.RepositoryLease.Repository
-		envelope.TargetBranch = spec.RepositoryLease.TargetBranch
+		return checkRecipeLanding(spec.Steps)
+	}
+	return nil
+}
+
+func buildInstructionContext(
+	scope string, lease *v1.WorkflowRepositoryLease, inputs map[string]v1.WorkflowRecipeInput,
+	prior []v1.WorkflowBacklogAttempt, cycleCtx *ScheduleCycleContext,
+) instructionContext {
+	envelope := instructionContext{Scope: scope, Inputs: inputs}
+	if lease != nil {
+		envelope.Repository = lease.Repository
+		envelope.TargetBranch = lease.TargetBranch
 	}
 	if cycleCtx != nil {
 		envelope.Cycle = cycleCtx.Cycle
@@ -340,38 +405,103 @@ func renderSteps(
 	}
 	if len(prior) > 0 {
 		latest := prior[len(prior)-1]
-		envelope.PriorCandidate, envelope.PriorDiagnostic = latest.CandidateCommit, latest.Message
-		envelope.PriorAttempts = make([]priorAttemptContext, len(prior))
-		for i, prev := range prior {
+		envelope.PriorDiagnostic = latest.Message
+		for _, prev := range slices.Backward(prior) {
+			if prev.CandidateCommit != "" {
+				envelope.PriorCandidate = prev.CandidateCommit
+				break
+			}
+		}
+		start := max(0, len(prior)-maxPriorAttemptsInContext)
+		window := prior[start:]
+		envelope.PriorAttempts = make([]priorAttemptContext, len(window))
+		for i, prev := range window {
 			diag := prev.Message
-			if i < len(prior)-1 && len(diag) > 512 {
-				diag = strings.ToValidUTF8(diag[:512], "") + "…"
+			if i < len(window)-1 && len(diag) > priorAttemptDiagLimit {
+				diag = truncateUTF8(diag, priorAttemptDiagLimit)
 			}
 			envelope.PriorAttempts[i] = priorAttemptContext{
-				Attempt:         i + 1,
+				Attempt:         start + i + 1,
 				CandidateCommit: prev.CandidateCommit,
 				Diagnostic:      diag,
 			}
 		}
 	}
+	return envelope
+}
+
+func marshalBoundedContext(envelope instructionContext, budget int) ([]byte, error) {
 	payload, err := json.Marshal(envelope)
-	if err != nil {
-		return err
+	if err != nil || budget <= 0 || len(payload) <= budget {
+		return payload, err
 	}
-	if len(r.Steps) == 0 || len(r.Steps) > 32 {
-		return fmt.Errorf("%w: recipe must contain one to 32 steps", errInvalidRecipe)
-	}
-	for i := range r.Steps {
-		r.Steps[i].DeepCopyInto(&spec.Steps[i])
-		step := &spec.Steps[i]
-		if err := renderStep(step, spec.RepositoryLease, item.Inputs, payload); err != nil {
-			return fmt.Errorf("step %q: %w", step.Name, err)
+	if envelope.PriorCycle != nil && len(envelope.PriorCycle.Output) > 0 {
+		envelope.PriorCycle.Output = nil
+		if payload, err = json.Marshal(envelope); err != nil || len(payload) <= budget {
+			return payload, err
 		}
 	}
-	if spec.RepositoryLease != nil {
-		return checkRecipeLanding(spec.Steps)
+	if envelope.PriorCycle != nil && len(envelope.PriorCycle.Message) > 256 {
+		envelope.PriorCycle.Message = truncateUTF8(envelope.PriorCycle.Message, 256)
+		if payload, err = json.Marshal(envelope); err != nil || len(payload) <= budget {
+			return payload, err
+		}
 	}
-	return nil
+	for len(envelope.PriorAttempts) > 1 {
+		envelope.PriorAttempts = envelope.PriorAttempts[1:]
+		if payload, err = json.Marshal(envelope); err != nil || len(payload) <= budget {
+			return payload, err
+		}
+	}
+	if len(envelope.PriorAttempts) > 0 {
+		envelope.PriorAttempts = nil
+		if payload, err = json.Marshal(envelope); err != nil || len(payload) <= budget {
+			return payload, err
+		}
+	}
+	if envelope.PriorDiagnostic != "" {
+		envelope.PriorDiagnostic = fitDiagnostic(envelope, budget)
+		if payload, err = json.Marshal(envelope); err != nil || len(payload) <= budget {
+			return payload, err
+		}
+	}
+	if envelope.PriorCycle != nil {
+		envelope.PriorCycle = nil
+		return json.Marshal(envelope)
+	}
+	return payload, nil
+}
+
+func fitDiagnostic(envelope instructionContext, budget int) string {
+	full := envelope.PriorDiagnostic
+	envelope.PriorDiagnostic = ""
+	base, err := json.Marshal(envelope)
+	if err != nil || len(base) >= budget {
+		return ""
+	}
+	low, high := 0, len(full)
+	for low < high {
+		mid := low + (high-low+1)/2
+		candidate := envelope
+		candidate.PriorDiagnostic = truncateUTF8(full, mid)
+		encoded, err := json.Marshal(candidate)
+		if err == nil && len(encoded) <= budget {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	if low == 0 {
+		return ""
+	}
+	return truncateUTF8(full, low)
+}
+
+func truncateUTF8(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+	return strings.ToValidUTF8(text[:maxBytes], "") + "…"
 }
 
 func renderStep(
@@ -415,9 +545,9 @@ func renderStep(
 		step.Verify.Params = rendered
 	}
 	if step.Agent != nil {
-		step.Agent.Instructions += "\n\nRecipe inputs (JSON):\n" + string(payload)
-		if utf8.RuneCountInString(step.Agent.Instructions) > 8192 {
-			return fmt.Errorf("%w: rendered instructions exceed 8192 characters", errInvalidRecipe)
+		step.Agent.Instructions += recipeInputsPrefix + string(payload)
+		if len(step.Agent.Instructions) > maxRenderedInstructionsBytes {
+			return fmt.Errorf("%w: rendered instructions exceed %d bytes", errInvalidRecipe, maxRenderedInstructionsBytes)
 		}
 	}
 	if step.Land != nil {
@@ -429,11 +559,18 @@ func renderStep(
 	return nil
 }
 
+func hasLandStep(steps []v1.WorkflowStep) bool {
+	return slices.ContainsFunc(steps, func(step v1.WorkflowStep) bool { return step.Land != nil })
+}
+
 func checkRecipeLanding(steps []v1.WorkflowStep) error {
+	if !hasLandStep(steps) {
+		return nil
+	}
 	last := steps[len(steps)-1]
 	if last.Land == nil || last.Land.Verification == "" ||
 		slices.ContainsFunc(steps[:len(steps)-1], func(step v1.WorkflowStep) bool { return step.Land != nil }) {
-		return fmt.Errorf("%w: recipe must end with exactly one verified landing", errInvalidRecipe)
+		return fmt.Errorf("%w: landing recipe must end with exactly one verified landing", errInvalidRecipe)
 	}
 	// All preceding work must finish before publication. The WorkflowRun
 	// controller also validates the ordinary dependency graph.

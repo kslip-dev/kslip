@@ -179,10 +179,12 @@ run-wide lease when it renders an immutable recipe as a WorkflowRun.
 
 ## Read or stop a run
 
-`status.steps` records assignments, verifier attempts, results, and
-confirmed landed SHAs. `status.observedGeneration` and the `Ready` condition
-(`True` on `Succeeded`, `False` otherwise) summarize run readiness alongside
-Kubernetes Events emitted on start and terminal phase transitions. Recipe steps
+`status.steps` records assignments, verifier attempts, results, step timing
+(`startedAt`, `finishedAt`), and confirmed landed SHAs. `status.startedAt`,
+`status.finishedAt`, `status.observedGeneration`, and the `Ready` condition
+(`True` on `Succeeded`, `False` otherwise) summarize run lifecycle and readiness
+alongside Kubernetes Events emitted on start and terminal phase transitions.
+Each verifier attempt also records `startedAt` and `finishedAt`. Recipe steps
 include their original `recipePath`.
 An agent step's `readyAt` records when the controller first observes its
 dependencies satisfied, even when the step then waits for a seat.

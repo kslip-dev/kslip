@@ -42,7 +42,7 @@ type WorkflowAgentStep struct {
 	Group string `json:"group"`
 	// Instructions are delivered with the run identity and resolved inputs.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=8192
+	// +kubebuilder:validation:MaxLength=49152
 	Instructions string `json:"instructions"`
 }
 
@@ -353,6 +353,12 @@ type WorkflowVerificationAttempt struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=1027
 	Diagnostic string `json:"diagnostic,omitempty"`
+	// StartedAt is when the controller started this verifier Job attempt.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// FinishedAt is when the verifier Job attempt reached an outcome.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
 
 // WorkflowStepStatus reports progress and durable results for a step.
@@ -377,6 +383,12 @@ type WorkflowStepStatus struct {
 	// ReadyAt is when the controller first observes that an agent step's dependencies are satisfied.
 	// +optional
 	ReadyAt *metav1.MicroTime `json:"readyAt,omitempty"`
+	// StartedAt is when the step first left the Pending phase.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// FinishedAt is when the step reached a terminal phase.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 	// ClaimName names the selected seat.
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`
@@ -425,6 +437,12 @@ type WorkflowRunStatus struct {
 	// Phase is the state of the run.
 	// +optional
 	Phase WorkflowRunPhase `json:"phase,omitempty"`
+	// StartedAt is when the run entered the Running phase.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// FinishedAt is when the run reached a terminal phase.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 	// Deadline is the cutoff for starting work.
 	// +optional
 	Deadline *metav1.Time `json:"deadline,omitempty"`

@@ -127,10 +127,15 @@ func (s backlogState) recordOutcome(run *v1.WorkflowRun, attempt *v1.WorkflowBac
 
 func candidateCommitFromSteps(run *v1.WorkflowRun) string {
 	for _, spec := range run.Spec.Steps {
-		if spec.Land == nil {
+		var ref *v1.WorkflowFieldRef
+		switch {
+		case spec.Land != nil:
+			ref = &spec.Land.Commit
+		case spec.Verify != nil && spec.Verify.Commit != nil:
+			ref = spec.Verify.Commit
+		default:
 			continue
 		}
-		ref := spec.Land.Commit
 		for _, step := range run.Status.Steps {
 			if step.Name != ref.Step || step.Output == nil || len(step.Output.Raw) == 0 {
 				continue
@@ -147,16 +152,19 @@ func candidateCommitFromSteps(run *v1.WorkflowRun) string {
 	return ""
 }
 
-func (s backlogState) releaseRun(ctx context.Context, attempt *v1.WorkflowBacklogAttempt) error {
+func (s backlogState) releaseRun(ctx context.Context, attempt *v1.WorkflowBacklogAttempt) (*v1.WorkflowRun, error) {
 	run, err := s.readRun(ctx, attempt)
 	switch {
 	case apierrors.IsNotFound(err), errors.Is(err, errForeignRun):
-		return nil
+		return nil, nil
 	case err != nil:
-		return err
+		return nil, err
 	case controllerutil.RemoveFinalizer(run, runFinalizer):
-		return s.Update(ctx, run)
+		if err := s.Update(ctx, run); err != nil {
+			return nil, err
+		}
+		return run, nil
 	default:
-		return nil
+		return run, nil
 	}
 }

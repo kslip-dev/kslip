@@ -58,26 +58,32 @@ declares these fields.
 | --- | --- |
 | `inputs` | Optional list of required input names. The item supplies exactly these strings. |
 | `timeout` | The child WorkflowRun timeout. |
-| `mode`, `reads`, `writes` | Repository-backed or scoped backlogs. The run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. |
-| `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes end with a verified `land` step; general-purpose recipes use `agent` steps and non-Git `verify` Jobs. |
+| `mode`, `reads`, `writes` | Repository-backed or scoped backlogs. The default run-wide PathLease. Use `${parameterName}` in paths to substitute a declared input. An individual `WorkflowBacklogItem` can override any of `mode`, `reads`, or `writes` via `item.lease`. |
+| `steps` | Workflow steps with ordinary `dependsOn` relationships. Repository-backed recipes may omit `land` (for example, to verify and open pull requests against a pinned `baseCommit`) or end with a single verified `land` step; general-purpose recipes use `agent` steps and non-Git `verify` Jobs. |
 
 A step's optional `recipePath` has up to four slash-separated components
 ending in the step name. It groups the execution record without changing
 dependency order. Agent steps receive inputs as a JSON object appended to `instructions` under
 `Recipe inputs (JSON):`, and `verify.params` values substitute
 `${parameterName}` from the item's declared inputs. Rendered agent step
-instructions (base text plus the appended JSON payload, including
-`priorDiagnostic` and cumulative `priorAttempts` on repair retries) must stay
-within 8,192 characters, recipe ConfigMap keys within 128 KiB, and referenced
-schema keys within 64 KiB; exceeding those limits pauses the backlog with
-`InvalidRecipe`. Output contracts accept either inline `output.schema` or
+instructions (base text plus the appended JSON payload) fit within the 48 KiB
+per-assignment prompt ceiling; when accumulating `priorAttempts`,
+`priorDiagnostic`, or `priorCycle` carry-forward context would push a step past
+48 KiB, kslip compacts retry and carry-forward metadata automatically while
+preserving declared `inputs` intact. Static instructions and declared inputs
+exceeding 48 KiB, recipe ConfigMap keys exceeding 128 KiB, and referenced
+schema keys exceeding 64 KiB pause the backlog with `InvalidRecipe`. Output contracts accept either inline `output.schema` or
 `output.schemaFrom` pointing to an immutable ConfigMap in the backlog's
 namespace (the referenced schema content is included in `recipeDigest` so the
 contract stays fixed across attempts). When the
 backlog configures `repository` and `targetBranch`, it supplies the repository,
-target branch, and optional `gitCredentialsSecretRef` to the lease and landing,
-and the landing must depend on all other steps, including its named verifier.
-When `spec.scope` is set, recipes that declare `writes` receive a non-Git
+target branch, and optional `gitCredentialsSecretRef` to the run-wide
+`repositoryLease` and any terminal `land` step. If a repository-backed recipe
+includes a `land` step, it must be the sole landing step, appear last, name its
+candidate verifier dependency, and depend on every preceding step. Repository-backed
+recipes without a `land` step complete once the child `WorkflowRun` succeeds.
+When `spec.scope` is set, recipes that declare `writes` (or receive `writes` via
+`item.lease`) receive a non-Git
 `spec.lease` under that scope. When neither `repository` nor `scope` is set,
 recipes omit `mode`, `reads`, `writes`, `land`, and Git candidate fields on
 `verify`.
@@ -85,7 +91,8 @@ recipes omit `mode`, `reads`, `writes`, `land`, and Git candidate fields on
 ## Recover and stop work
 
 Each backlog has a deadline, up to 24 hours. It creates one WorkflowRun
-at a time and records the run's identity and final outcome before advancing.
+at a time and records the run's identity, timestamps (`startedAt`, `finishedAt`),
+and final outcome before advancing.
 After a controller restart it reads the same WorkflowRun by name and UID.
 A verifier infrastructure error retries the same candidate within the verifier
 step's budget. A run rejected by a verifier (`VerificationRejected`) or a
@@ -93,6 +100,14 @@ step gate (`GateRejected`) can get a new attempt if the item has
 `repairAttempts` remaining. The new attempt receives the latest rejection
 diagnostic, any prior candidate SHA, and the cumulative `priorAttempts` history
 of earlier rejected attempts so repairs preserve earlier fixes.
+
+Non-candidate infrastructure failures (`VerificationInfrastructureError`,
+`VerificationLost`, `RunLost`, `AssignmentLost`, `LeaseLost`, and transient
+`AssignmentFailed` outcomes such as `SessionLost`, `ClaimLost`, `TaskLost`, or
+`FAILED`) draw from a separate `transientRetries` budget (0 to 5) without
+spending `repairAttempts`. Configure `transientBackoffSeconds` (0 to 600,
+default 30) to pace transient retries; while waiting, `status.reason` reports
+`WaitingForRetry` and `status.nextRetryAt` records the scheduled retry time.
 
 A backlog reports `Paused` when the current item needs an operator. It
 retains completed items and any confirmed publication. Resolve the reported

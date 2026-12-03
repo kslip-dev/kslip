@@ -231,7 +231,7 @@ spec:
                         instructions:
                           description: Instructions are delivered with the run identity
                             and resolved inputs.
-                          maxLength: 8192
+                          maxLength: 49152
                           minLength: 1
                           type: string
                       required:
@@ -654,6 +654,10 @@ spec:
                 description: Deadline is the cutoff for starting work.
                 format: date-time
                 type: string
+              finishedAt:
+                description: FinishedAt is when the run reached a terminal phase.
+                format: date-time
+                type: string
               leaseUID:
                 description: LeaseUID identifies the run-wide scope PathLease after
                   creation.
@@ -690,6 +694,10 @@ spec:
                 description: RepositoryLeaseUID identifies the run-wide lease after
                   creation.
                 type: string
+              startedAt:
+                description: StartedAt is when the run entered the Running phase.
+                format: date-time
+                type: string
               steps:
                 description: Steps holds results in workflow spec order.
                 items:
@@ -709,6 +717,11 @@ spec:
                       type: string
                     claimName:
                       description: ClaimName names the selected seat.
+                      type: string
+                    finishedAt:
+                      description: FinishedAt is when the step reached a terminal
+                        phase.
+                      format: date-time
                       type: string
                     landedCommit:
                       description: LandedCommit is the candidate SHA confirmed on
@@ -771,6 +784,11 @@ spec:
                         the recipe.
                       maxLength: 255
                       type: string
+                    startedAt:
+                      description: StartedAt is when the step first left the Pending
+                        phase.
+                      format: date-time
+                      type: string
                     text:
                       description: Text is the bounded plain text returned by an agent.
                       type: string
@@ -788,9 +806,19 @@ spec:
                                   termination message on rejection.
                                 maxLength: 1027
                                 type: string
+                              finishedAt:
+                                description: FinishedAt is when the verifier Job attempt
+                                  reached an outcome.
+                                format: date-time
+                                type: string
                               job:
                                 type: string
                               outcome:
+                                type: string
+                              startedAt:
+                                description: StartedAt is when the controller started
+                                  this verifier Job attempt.
+                                format: date-time
                                 type: string
                               uid:
                                 description: |-

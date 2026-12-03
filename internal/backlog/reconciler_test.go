@@ -61,3 +61,68 @@ func TestWithinRepairBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestTransientFailureClassificationAndBudget(t *testing.T) {
+	failed := func(reason, msg string) v1.WorkflowBacklogAttempt {
+		return v1.WorkflowBacklogAttempt{Phase: v1.WorkflowRunFailed, Reason: reason, Message: msg}
+	}
+
+	transientCases := []v1.WorkflowBacklogAttempt{
+		failed("VerificationInfrastructureError", "verifier Job did not produce a verdict"),
+		failed("VerificationLost", "verifier Job identity changed"),
+		failed("RunLost", "the active WorkflowRun disappeared or was replaced"),
+		failed("AssignmentLost", "assignment disappeared"),
+		failed("LeaseLost", "lease expired"),
+		failed("AssignmentFailed", "step build: SessionLost: The seat lost its selected Session"),
+		failed("AssignmentFailed", "step build: ClaimLost: The seat lost its selected Session"),
+		failed("AssignmentFailed", "step build: TaskLost: The task is no longer available"),
+		failed("AssignmentFailed", "step build: FAILED: upstream rate limit"),
+	}
+	for _, attempt := range transientCases {
+		if !transientFailure(&attempt) {
+			t.Errorf("transientFailure(%s / %q) = false, want true", attempt.Reason, attempt.Message)
+		}
+	}
+
+	permanentCases := []v1.WorkflowBacklogAttempt{
+		failed("VerificationRejected", "unit test failed"),
+		failed("GateRejected", "successWhen returned false"),
+		failed("TargetAdvanced", "branch moved"),
+		failed("InvalidInputs", "missing field"),
+		failed("TimedOut", "workflow exceeded deadline"),
+		failed("AssignmentFailed", "step build: SendRejected: kagent rejected the assignment"),
+		failed("AssignmentFailed", "step build: INPUT_REQUIRED: needs human input"),
+		failed("AssignmentFailed", "step build: ResultTooLarge: exceeds limit"),
+		{Phase: v1.WorkflowRunCanceled, Reason: "Canceled"},
+	}
+	for _, attempt := range permanentCases {
+		if transientFailure(&attempt) {
+			t.Errorf("transientFailure(%s / %q) = true, want false", attempt.Reason, attempt.Message)
+		}
+	}
+
+	// Transient failures do not spend RepairAttempts and candidate rejections do not spend TransientRetries.
+	mixed := []v1.WorkflowBacklogAttempt{
+		failed("VerificationInfrastructureError", "evicted"),
+		failed("AssignmentFailed", "step build: SessionLost: crashed"),
+		failed("VerificationRejected", "test failed"),
+	}
+	if !withinTransientBudget(mixed, 2) {
+		t.Fatal("expected 2 transient failures to stay within TransientRetries=2")
+	}
+	exhausted := []v1.WorkflowBacklogAttempt{
+		failed("VerificationInfrastructureError", "evicted"),
+		failed("AssignmentFailed", "step build: SessionLost: crashed"),
+		failed("VerificationRejected", "test failed"),
+		failed("LeaseLost", "expired"),
+	}
+	if withinTransientBudget(exhausted, 2) {
+		t.Fatal("expected 3rd transient failure to exhaust TransientRetries=2")
+	}
+	if !withinRepairBudget(mixed, 1) {
+		t.Fatal("transient failures must not consume RepairAttempts")
+	}
+	if withinTransientBudget(mixed[:1], 0) {
+		t.Fatal("TransientRetries=0 must disallow transient retries")
+	}
+}

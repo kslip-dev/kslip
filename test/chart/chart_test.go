@@ -519,6 +519,26 @@ func TestValuesSchemaRejectsInvalidValues(t *testing.T) {
 	_, stderr, err := helmTemplate("image.pullPolicy=Bogus")
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
+
+	_, stderr, err = helmTemplate("controller.telemetry.otlpProtocol=thrift")
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
+}
+
+func TestTelemetryConfiguration(t *testing.T) {
+	g := NewWithT(t)
+	objects := render(t,
+		`controller.telemetry.metricsExporter=prometheus\,otlp`,
+		"controller.telemetry.otlpEndpoint=http://otel-collector.monitoring.svc:4317",
+		"controller.telemetry.otlpProtocol=grpc",
+		"controller.telemetry.metricExportInterval=30s",
+	)
+	g.Expect(controllerContainer(g, objects)["args"]).To(ContainElements(
+		"--otel-metrics-exporter=prometheus,otlp",
+		"--otel-exporter-otlp-endpoint=http://otel-collector.monitoring.svc:4317",
+		"--otel-exporter-otlp-protocol=grpc",
+		"--otel-metric-export-interval=30s",
+	))
 }
 
 func TestQuickstartManifestsAreAcceptedByTheAPIServer(t *testing.T) {

@@ -307,3 +307,102 @@ func TestWorkflowDispatchSelectorSuspendAndCELValidation(t *testing.T) {
 	g.Expect(disp.Status.DispatchedItems).To(Equal(int64(0)))
 	g.Expect(disp.Status.LastSourceRun.Skipped).To(Equal(int32(1)))
 }
+
+func TestWorkflowDispatchDynamicLeaseFieldsAndTransientRetries(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	kube, err := client.NewWithWatch(cfg, client.Options{Scheme: NewScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	ns := &corev1.Namespace{}
+	ns.GenerateName = "dispatch-lease-"
+	createWorkflowTestObject(t, g, kube, ns)
+
+	// CEL rejects lease fields when neither scope nor repository is set.
+	invalidLeaseFields := &v1.WorkflowDispatch{
+		Spec: v1.WorkflowDispatchSpec{
+			Source:          v1.WorkflowDispatchSource{ScheduleName: "loop", Step: "plan", ItemsField: "items"},
+			DefaultAgentSet: "core",
+			Recipe:          v1.WorkflowRecipeReference{Name: "r", Key: "recipe.yaml"},
+			WritesField:     "writes",
+		},
+	}
+	invalidLeaseFields.Namespace, invalidLeaseFields.Name = ns.Name, "invalid-lease-fields"
+	g.Expect(kube.Create(ctx, invalidLeaseFields)).NotTo(Succeed())
+
+	backoff := int32(45)
+	disp := &v1.WorkflowDispatch{
+		Spec: v1.WorkflowDispatchSpec{
+			Source: v1.WorkflowDispatchSource{
+				Selector:   &metav1.LabelSelector{MatchLabels: map[string]string{"kind": "planner"}},
+				Step:       "plan",
+				ItemsField: "workItems",
+			},
+			DefaultAgentSet:         "core",
+			ItemNameField:           "name",
+			ReadsField:              "reads",
+			WritesField:             "writes",
+			ModeField:               "mode",
+			Recipe:                  v1.WorkflowRecipeReference{Name: "deliver-v1", Key: "recipe.yaml"},
+			Repository:              "https://git.example.com/team/app.git",
+			TargetBranch:            "main",
+			RepairAttempts:          2,
+			TransientRetries:        3,
+			TransientBackoffSeconds: &backoff,
+		},
+	}
+	disp.Namespace, disp.Name = ns.Name, "dynamic-lease-dispatch"
+	createWorkflowTestObject(t, g, kube, disp)
+
+	run := &v1.WorkflowRun{
+		Namespace: ns.Name,
+		Name:      "plan-run-1",
+		Labels:    map[string]string{"kind": "planner"},
+		Spec: v1.WorkflowRunSpec{
+			AgentSet: "core",
+			Steps:    []v1.WorkflowStep{{Name: "plan", Agent: &v1.WorkflowAgentStep{Group: "planner", Instructions: "Plan."}}},
+		},
+	}
+	createWorkflowTestObject(t, g, kube, run)
+	run.Status = v1.WorkflowRunStatus{
+		Phase: v1.WorkflowRunSucceeded,
+		Steps: []v1.WorkflowStepStatus{{
+			Name:  "plan",
+			Phase: v1.WorkflowStepSucceeded,
+			Output: &apiextensionsv1.JSON{Raw: []byte(`{
+				"workItems": [
+					{"name":"multi-path","mode":"Exclusive","reads":["api/v1/**"],"writes":["pkg/auth/**","pkg/tokens/**"]},
+					{"name":"bad-mode","mode":"InvalidMode","writes":["pkg/a/**"]},
+					{"name":"default-lease"}
+				]
+			}`)},
+		}},
+	}
+	g.Expect(kube.Status().Update(ctx, run)).To(Succeed())
+
+	r := &dispatch.Reconciler{Client: kube, APIReader: kube, Recorder: events.NewFakeRecorder(16)}
+	_, recErr := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disp)})
+	g.Expect(recErr).NotTo(HaveOccurred())
+	g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(disp), disp)).To(Succeed())
+	g.Expect(disp.Status.DispatchedItems).To(Equal(int64(2)))
+	g.Expect(disp.Status.LastSourceRun.Dispatched).To(Equal(int32(2)))
+	g.Expect(disp.Status.LastSourceRun.Skipped).To(Equal(int32(1)))
+
+	var blList v1.WorkflowBacklogList
+	g.Expect(kube.List(ctx, &blList, client.InNamespace(ns.Name))).To(Succeed())
+	byItem := map[string]v1.WorkflowBacklog{}
+	for _, bl := range blList.Items {
+		byItem[bl.Spec.Items[0].Name] = bl
+	}
+	multi := byItem["multi-path"].Spec.Items[0]
+	g.Expect(multi.Lease).NotTo(BeNil())
+	g.Expect(multi.Lease.Mode).To(Equal(v1.PathLeaseExclusive))
+	g.Expect(multi.Lease.Reads).To(Equal([]v1.PathPattern{"api/v1/**"}))
+	g.Expect(multi.Lease.Writes).To(Equal([]v1.PathPattern{"pkg/auth/**", "pkg/tokens/**"}))
+	g.Expect(multi.TransientRetries).To(Equal(int32(3)))
+	g.Expect(multi.TransientBackoffSeconds).NotTo(BeNil())
+	g.Expect(*multi.TransientBackoffSeconds).To(Equal(int32(45)))
+
+	def := byItem["default-lease"].Spec.Items[0]
+	g.Expect(def.Lease).To(BeNil())
+}

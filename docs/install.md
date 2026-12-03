@@ -327,6 +327,12 @@ kubectl create clusterrolebinding prometheus-kslip-metrics \
 The endpoint presents a self-signed certificate unless the controller manager is
 given one with `--metrics-cert-dir`.
 
+kslip also exports OpenTelemetry metrics across every controller and supports
+OTLP push (gRPC or HTTP/protobuf) alongside `/metrics` via
+`controller.telemetry.*` or standard `OTEL_*` environment variables. See the
+[Observability and metrics guide](observability.md) for the full metric catalog,
+OTLP configuration, and cardinality guarantees.
+
 | Build metric | What it measures |
 |---|---|
 | `kslip_build_info` | Constant gauge set to `1` with `version`, `commit`, and `go_version` labels. |

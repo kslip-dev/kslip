@@ -59,6 +59,20 @@ spec:
             {{- if .Values.controller.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.controller.metrics.port }}
             {{- end }}
+            {{- with .Values.controller.telemetry }}
+            {{- with .metricsExporter }}
+            - {{ printf "--otel-metrics-exporter=%s" . | quote }}
+            {{- end }}
+            {{- with .otlpEndpoint }}
+            - {{ printf "--otel-exporter-otlp-endpoint=%s" . | quote }}
+            {{- end }}
+            {{- with .otlpProtocol }}
+            - {{ printf "--otel-exporter-otlp-protocol=%s" . | quote }}
+            {{- end }}
+            {{- with .metricExportInterval }}
+            - {{ printf "--otel-metric-export-interval=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- include "kslip.kagent.args" . | nindent 12 }}
             - --session-resync-period={{ .Values.controller.sessionResyncPeriod }}
             {{- if $callback.enabled }}

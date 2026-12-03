@@ -34,6 +34,10 @@ including how to prepare kagent.
 | `controller.metrics.serviceMonitor.interval` | `""` | Scrape interval override for the `ServiceMonitor`. |
 | `controller.metrics.serviceMonitor.scrapeTimeout` | `""` | Scrape timeout override for the `ServiceMonitor`. |
 | `controller.metrics.serviceMonitor.insecureSkipVerify` | `true` | Skip TLS verification on the `ServiceMonitor` for self-signed metrics certificates. |
+| `controller.telemetry.metricsExporter` | `""` | Comma-separated OpenTelemetry metric exporters: `prometheus`, `otlp`, or `none`. Empty defers to `OTEL_METRICS_EXPORTER`. |
+| `controller.telemetry.otlpEndpoint` | `""` | OTLP collector endpoint for metrics export. Empty defers to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `controller.telemetry.otlpProtocol` | `""` | OTLP metrics transport protocol: `grpc` or `http/protobuf`. Empty defers to `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`. |
+| `controller.telemetry.metricExportInterval` | `""` | Interval between OTLP metric exports (for example `30s`). Empty defers to `OTEL_METRIC_EXPORT_INTERVAL` or the SDK default. |
 | `controller.extraArgs` | `[]` | Additional command-line arguments for the controller manager. |
 | `controller.verifiers` | `{}` | Static fallback map of verifier names to OCI images pinned by SHA-256 digest. |
 | `controller.env` | `[]` | Additional environment variables for the controller and Git. Use `valueFrom` to read credentials from Secrets. |

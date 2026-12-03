@@ -32,6 +32,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/kslip-dev/kslip/internal/telemetry"
 )
 
 const (
@@ -112,6 +114,7 @@ func (c *Client) Close() error {
 
 // Create implements Sessions.
 func (c *Client) Create(ctx context.Context, agent types.NamespacedName, requestID, name string) (*Session, error) {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, err := c.sessions.CreateSession(ctx, &apiv1.CreateSessionRequest{
@@ -120,42 +123,74 @@ func (c *Client) Create(ctx context.Context, agent types.NamespacedName, request
 		Name:      name,
 	})
 	if err != nil {
-		return nil, classify("create session", err)
+		classified := classify("create session", err)
+		telemetry.RecordKagentSessionRequest(ctx, "create", sessionErrorType(classified, err), time.Since(start))
+		return nil, classified
 	}
+	telemetry.RecordKagentSessionRequest(ctx, "create", "", time.Since(start))
 	return fromAPI(response.GetSession()), nil
 }
 
 // Get implements Sessions.
 func (c *Client) Get(ctx context.Context, id string) (*Session, error) {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, err := c.sessions.GetSession(ctx, &apiv1.GetSessionRequest{SessionId: id})
 	if err != nil {
-		return nil, classify("get session", err)
+		classified := classify("get session", err)
+		telemetry.RecordKagentSessionRequest(ctx, "get", sessionErrorType(classified, err), time.Since(start))
+		return nil, classified
 	}
+	telemetry.RecordKagentSessionRequest(ctx, "get", "", time.Since(start))
 	return fromAPI(response.GetSession()), nil
 }
 
 // Delete implements Sessions.
 func (c *Client) Delete(ctx context.Context, id string, force bool) error {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	_, err := c.sessions.DeleteSession(ctx, &apiv1.DeleteSessionRequest{SessionId: id, Force: force})
 	if err != nil {
-		return classify("delete session", err)
+		classified := classify("delete session", err)
+		telemetry.RecordKagentSessionRequest(ctx, "delete", sessionErrorType(classified, err), time.Since(start))
+		return classified
 	}
+	telemetry.RecordKagentSessionRequest(ctx, "delete", "", time.Since(start))
 	return nil
 }
 
 // Revert implements Sessions.
 func (c *Client) Revert(ctx context.Context, id string) (*Session, error) {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, err := c.sessions.RevertSession(ctx, &apiv1.RevertSessionRequest{SessionId: id})
 	if err != nil {
-		return nil, classify("revert session", err)
+		classified := classify("revert session", err)
+		telemetry.RecordKagentSessionRequest(ctx, "revert", sessionErrorType(classified, err), time.Since(start))
+		return nil, classified
 	}
+	telemetry.RecordKagentSessionRequest(ctx, "revert", "", time.Since(start))
 	return fromAPI(response.GetSession()), nil
+}
+
+func sessionErrorType(classified, raw error) string {
+	switch {
+	case errors.Is(classified, ErrNotFound):
+		return "not_found"
+	case errors.Is(classified, ErrBusy):
+		return "busy"
+	case errors.Is(classified, ErrPrecondition):
+		return "precondition"
+	case errors.Is(classified, ErrRequestConflict):
+		return "conflict"
+	case errors.Is(classified, ErrDenied):
+		return "denied"
+	default:
+		return status.Code(raw).String()
+	}
 }
 
 // fromAPI reduces a kagent Session to what kslip acts on.
