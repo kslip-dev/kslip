@@ -19,7 +19,6 @@ package app
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,8 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
-	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	kslipv1alpha1 "github.com/kslip-dev/kslip/api/v1alpha1"
 	"github.com/kslip-dev/kslip/internal/backlog"
@@ -115,24 +112,9 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 		}
 	}()
 
-	var tlsOpts []func(*tls.Config)
-	if !opts.EnableHTTP2 {
-		// HTTP/1.1 only, which keeps the endpoint clear of the HTTP/2 Stream
-		// Cancellation and Rapid Reset vulnerabilities (GHSA-qppj-fm5r-hxr3,
-		// GHSA-4374-p667-p6c8).
-		tlsOpts = append(tlsOpts, func(c *tls.Config) {
-			c.NextProtos = []string{"http/1.1"}
-		})
-	}
-
-	metricsOpts := metricsserver.Options{
-		BindAddress:   opts.MetricsBindAddress,
-		SecureServing: opts.MetricsSecure,
-		CertDir:       opts.MetricsCertDir,
-		TLSOpts:       tlsOpts,
-	}
-	if opts.MetricsSecure {
-		metricsOpts.FilterProvider = filters.WithAuthenticationAndAuthorization
+	metricsOpts, metricsCertWatcher, err := buildMetricsOptions(opts)
+	if err != nil {
+		return nil, err
 	}
 
 	clientCfg := rest.CopyConfig(cfg)
@@ -160,6 +142,11 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create manager: %w", err)
+	}
+	if metricsCertWatcher != nil {
+		if err := mgr.Add(metricsCertWatcher); err != nil {
+			return nil, fmt.Errorf("register metrics certificate watcher: %w", err)
+		}
 	}
 	claims := &controller.AgentClaimReconciler{
 		Client:       mgr.GetClient(),
