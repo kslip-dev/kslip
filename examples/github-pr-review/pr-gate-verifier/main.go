@@ -41,6 +41,7 @@ const (
 	exitRejected  = 1
 	exitInfra     = 2
 	maxBodyBytes  = 2 << 20
+	maxPages      = 50
 	requestWindow = 30 * time.Second
 )
 
@@ -210,7 +211,7 @@ func isHexSHA(s string) bool {
 func verifyPullRequest(ctx context.Context, cfg config, httpClient *http.Client) error {
 	var pr pullRequest
 	prPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(cfg.owner), url.PathEscape(cfg.repo), cfg.prNumber)
-	if err := fetchJSON(ctx, httpClient, cfg.apiBase+prPath, &pr); err != nil {
+	if _, err := fetchJSON(ctx, httpClient, cfg.apiBase+prPath, &pr); err != nil {
 		return err
 	}
 	if pr.State != "open" {
@@ -223,9 +224,8 @@ func verifyPullRequest(ctx context.Context, cfg config, httpClient *http.Client)
 		return rejectf("pull request #%d head is %s, expected %s", cfg.prNumber, pr.Head.SHA, cfg.headSHA)
 	}
 
-	var reviews []pullReview
-	reviewsPath := fmt.Sprintf("%s/reviews?per_page=100", prPath)
-	if err := fetchJSON(ctx, httpClient, cfg.apiBase+reviewsPath, &reviews); err != nil {
+	reviews, err := fetchAllReviews(ctx, cfg, httpClient, cfg.apiBase+prPath+"/reviews?per_page=100")
+	if err != nil {
 		return err
 	}
 	if err := evaluateReviews(cfg, reviews); err != nil {
@@ -235,6 +235,27 @@ func verifyPullRequest(ctx context.Context, cfg config, httpClient *http.Client)
 		return nil
 	}
 	return verifyCommitChecks(ctx, cfg, httpClient)
+}
+
+func fetchAllReviews(ctx context.Context, cfg config, httpClient *http.Client, endpoint string) ([]pullReview, error) {
+	var all []pullReview
+	next := endpoint
+	for page := 0; next != ""; page++ {
+		if page >= maxPages {
+			return nil, infraf("exceeded %d review pages", maxPages)
+		}
+		var batch []pullReview
+		var err error
+		next, err = fetchJSON(ctx, httpClient, next, &batch)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if next != "" && !sameOrigin(cfg.apiBase, next) {
+			return nil, infraf("refusing pagination link outside API origin: %s", next)
+		}
+	}
+	return all, nil
 }
 
 func evaluateReviews(cfg config, reviews []pullReview) error {
@@ -251,8 +272,6 @@ func evaluateReviews(cfg config, reviews []pullReview) error {
 		switch strings.ToUpper(r.State) {
 		case "APPROVED", "CHANGES_REQUESTED":
 			latest[login] = decision{state: strings.ToUpper(r.State), commitID: r.CommitID}
-		case "DISMISSED":
-			delete(latest, login)
 		}
 	}
 
@@ -282,59 +301,103 @@ func verifyCommitChecks(ctx context.Context, cfg config, httpClient *http.Client
 	base := fmt.Sprintf("%s/repos/%s/%s/commits/%s",
 		cfg.apiBase, url.PathEscape(cfg.owner), url.PathEscape(cfg.repo), url.PathEscape(cfg.headSHA))
 
-	var runs checkRunsResponse
-	if err := fetchJSON(ctx, httpClient, base+"/check-runs?per_page=100", &runs); err != nil {
-		return err
-	}
-	for _, cr := range runs.CheckRuns {
-		if cr.Status != "completed" {
-			return rejectf("check run %q is %q, not completed", cr.Name, cr.Status)
+	totalCheckRuns := 0
+	next := base + "/check-runs?per_page=100"
+	for page := 0; next != ""; page++ {
+		if page >= maxPages {
+			return infraf("exceeded %d check-run pages", maxPages)
 		}
-		switch cr.Conclusion {
-		case "success", "neutral", "skipped":
-		default:
-			return rejectf("check run %q concluded with %q", cr.Name, cr.Conclusion)
+		var runs checkRunsResponse
+		var err error
+		next, err = fetchJSON(ctx, httpClient, next, &runs)
+		if err != nil {
+			return err
+		}
+		totalCheckRuns += len(runs.CheckRuns)
+		for _, cr := range runs.CheckRuns {
+			if cr.Status != "completed" {
+				return rejectf("check run %q is %q, not completed", cr.Name, cr.Status)
+			}
+			switch cr.Conclusion {
+			case "success", "neutral", "skipped":
+			default:
+				return rejectf("check run %q concluded with %q", cr.Name, cr.Conclusion)
+			}
+		}
+		if next != "" && !sameOrigin(cfg.apiBase, next) {
+			return infraf("refusing pagination link outside API origin: %s", next)
 		}
 	}
 
 	var status commitStatusResponse
-	if err := fetchJSON(ctx, httpClient, base+"/status", &status); err != nil {
+	if _, err := fetchJSON(ctx, httpClient, base+"/status", &status); err != nil {
 		return err
 	}
 	if status.TotalCount > 0 && status.State != "success" {
 		return rejectf("combined commit status is %q, expected success", status.State)
 	}
-	if len(runs.CheckRuns) == 0 && status.TotalCount == 0 {
+	if totalCheckRuns == 0 && status.TotalCount == 0 {
 		return rejectf("no passing check runs or commit statuses recorded for %s", cfg.headSHA[:min(12, len(cfg.headSHA))])
 	}
 	return nil
 }
 
-func fetchJSON(ctx context.Context, httpClient *http.Client, endpoint string, dst any) error {
+func fetchJSON(ctx context.Context, httpClient *http.Client, endpoint string, dst any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return infraf("build request %s: %v", endpoint, err)
+		return "", infraf("build request %s: %v", endpoint, err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "kslip-pr-gate-verifier")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return infraf("request %s: %v", endpoint, err)
+		return "", infraf("request %s: %v", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
-		return infraf("read %s: %v", endpoint, err)
+		return "", infraf("read %s: %v", endpoint, err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return rejectf("github resource not found: %s", endpoint)
+		return "", rejectf("github resource not found: %s", endpoint)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return infraf("github API %s returned HTTP %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", infraf("github API %s returned HTTP %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return infraf("decode %s: %v", endpoint, err)
+		return "", infraf("decode %s: %v", endpoint, err)
 	}
-	return nil
+	return nextLinkURL(resp.Header.Values("Link")), nil
+}
+
+func nextLinkURL(headers []string) string {
+	for _, header := range headers {
+		for part := range strings.SplitSeq(header, ",") {
+			part = strings.TrimSpace(part)
+			link, rest, ok := strings.Cut(part, ";")
+			if !ok {
+				continue
+			}
+			link = strings.TrimSpace(link)
+			if !strings.HasPrefix(link, "<") || !strings.HasSuffix(link, ">") {
+				continue
+			}
+			for param := range strings.SplitSeq(rest, ";") {
+				if strings.TrimSpace(param) == `rel="next"` {
+					return link[1 : len(link)-1]
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func sameOrigin(baseRaw, candidateRaw string) bool {
+	base, err1 := url.Parse(baseRaw)
+	cand, err2 := url.Parse(candidateRaw)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return strings.EqualFold(base.Scheme, cand.Scheme) && strings.EqualFold(base.Host, cand.Host)
 }

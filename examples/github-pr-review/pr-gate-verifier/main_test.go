@@ -32,20 +32,28 @@ type fakeGitHubState struct {
 	draft         bool
 	headSHA       string
 	reviews       []map[string]any
+	reviewPages   [][]map[string]any
 	checkRuns     []map[string]any
+	checkRunPages [][]map[string]any
 	statusState   string
 	statusCount   int
 	injectFailure int
+	externalLink  string
 }
 
 func startFakeGitHub(t *testing.T, state *fakeGitHubState) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if state.injectFailure != 0 {
 			http.Error(w, "upstream unavailable", state.injectFailure)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		page := 1
+		if raw := r.URL.Query().Get("page"); raw == "2" {
+			page = 2
+		}
 		switch r.URL.Path {
 		case "/repos/acme/checkout/pulls/42":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -54,8 +62,26 @@ func startFakeGitHub(t *testing.T, state *fakeGitHubState) *httptest.Server {
 				"head":  map[string]any{"sha": state.headSHA},
 			})
 		case "/repos/acme/checkout/pulls/42/reviews":
+			if len(state.reviewPages) > 0 {
+				if page < len(state.reviewPages) {
+					next := srv.URL + r.URL.Path + "?per_page=100&page=2"
+					if state.externalLink != "" {
+						next = state.externalLink
+					}
+					w.Header().Set("Link", `<`+next+`>; rel="next"`)
+				}
+				_ = json.NewEncoder(w).Encode(state.reviewPages[page-1])
+				return
+			}
 			_ = json.NewEncoder(w).Encode(state.reviews)
 		case "/repos/acme/checkout/commits/" + state.headSHA + "/check-runs":
+			if len(state.checkRunPages) > 0 {
+				if page < len(state.checkRunPages) {
+					w.Header().Set("Link", `<`+srv.URL+r.URL.Path+`?per_page=100&page=2>; rel="next"`)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": state.checkRunPages[page-1]})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": state.checkRuns})
 		case "/repos/acme/checkout/commits/" + state.headSHA + "/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -174,6 +200,77 @@ func TestPRGateVerifierOutcomes(t *testing.T) {
 			name: "upstream 503 returns infrastructure error",
 			state: fakeGitHubState{
 				injectFailure: http.StatusServiceUnavailable,
+			},
+			wantCode: exitInfra,
+		},
+		{
+			name: "dismissed later review does not erase earlier active changes requested",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+					{"state": "CHANGES_REQUESTED", "commit_id": headSHA, "user": map[string]any{"login": "bob", "type": "User"}},
+					{"state": "DISMISSED", "commit_id": headSHA, "user": map[string]any{"login": "bob", "type": "User"}},
+				},
+				checkRuns: []map[string]any{{"name": "ci", "status": "completed", "conclusion": "success"}},
+			},
+			wantCode: exitRejected,
+			wantDiag: "active changes requested by bob",
+		},
+		{
+			name: "dismissed later review does not revoke earlier active approval",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+					{"state": "DISMISSED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+				},
+				checkRuns: []map[string]any{{"name": "ci", "status": "completed", "conclusion": "success"}},
+			},
+			wantCode: exitPassed,
+		},
+		{
+			name: "paginated reviews catch changes requested on page 2",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviewPages: [][]map[string]any{
+					{{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}}},
+					{{"state": "CHANGES_REQUESTED", "commit_id": headSHA, "user": map[string]any{"login": "bob", "type": "User"}}},
+				},
+				checkRuns: []map[string]any{{"name": "ci", "status": "completed", "conclusion": "success"}},
+			},
+			wantCode: exitRejected,
+			wantDiag: "active changes requested by bob",
+		},
+		{
+			name: "paginated check runs catch failure on page 2",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviews: []map[string]any{
+					{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}},
+				},
+				checkRunPages: [][]map[string]any{
+					{{"name": "lint", "status": "completed", "conclusion": "success"}},
+					{{"name": "e2e", "status": "completed", "conclusion": "failure"}},
+				},
+			},
+			wantCode: exitRejected,
+			wantDiag: `check run "e2e" concluded with "failure"`,
+		},
+		{
+			name: "cross-origin pagination link returns infrastructure error",
+			state: fakeGitHubState{
+				prState: "open",
+				headSHA: headSHA,
+				reviewPages: [][]map[string]any{
+					{{"state": "APPROVED", "commit_id": headSHA, "user": map[string]any{"login": "alice", "type": "User"}}},
+					{},
+				},
+				externalLink: "https://evil.example.com/reviews?page=2",
 			},
 			wantCode: exitInfra,
 		},

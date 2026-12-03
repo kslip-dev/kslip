@@ -21,6 +21,7 @@ package chart_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -47,7 +50,10 @@ const (
 	namespace = "kslip-system"
 )
 
-var kube client.Client
+var (
+	kube    client.Client
+	restCfg *rest.Config
+)
 
 func TestMain(m *testing.M) {
 	env := &envtest.Environment{
@@ -58,6 +64,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "start test control plane (run through `make test`): %v\n", err)
 		os.Exit(1)
 	}
+	restCfg = cfg
 	kube, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	if err == nil {
 		target := &corev1.Namespace{}
@@ -217,6 +224,75 @@ func TestHTTPSCallbackUsesLoopbackAndRequiresAValidOrigin(t *testing.T) {
 	}
 }
 
+func TestLongFullnameOverrideFitsMetricsServiceLimit(t *testing.T) {
+	g := NewWithT(t)
+	longName := strings.Repeat("a", 50)
+	objects := render(t, "fullnameOverride="+longName, "controller.callback.enabled=true")
+	var foundMetrics, foundCallback bool
+	for _, object := range objects {
+		if object.GetKind() == "Service" {
+			g.Expect(len(object.GetName())).To(BeNumerically("<=", 63), object.GetName())
+			if strings.HasSuffix(object.GetName(), "-controller-metrics") {
+				foundMetrics = true
+			}
+			if strings.HasSuffix(object.GetName(), "-callback") {
+				foundCallback = true
+			}
+		}
+		err := kube.Create(context.Background(), object.DeepCopy(), client.DryRunAll)
+		g.Expect(err).NotTo(HaveOccurred(), "%s %s", object.GetKind(), object.GetName())
+	}
+	g.Expect(foundMetrics).To(BeTrue())
+	g.Expect(foundCallback).To(BeTrue())
+}
+
+func TestNotesShowsExternalCallbackURLInHTTPSMode(t *testing.T) {
+	g := NewWithT(t)
+	helm := os.Getenv("HELM")
+	if helm == "" {
+		helm = "helm"
+	}
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	raw := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: envtest
+  cluster:
+    server: %s
+    certificate-authority-data: %s
+users:
+- name: envtest
+  user:
+    client-certificate-data: %s
+    client-key-data: %s
+contexts:
+- name: envtest
+  context:
+    cluster: envtest
+    user: envtest
+current-context: envtest
+`,
+		restCfg.Host,
+		base64.StdEncoding.EncodeToString(restCfg.CAData),
+		base64.StdEncoding.EncodeToString(restCfg.CertData),
+		base64.StdEncoding.EncodeToString(restCfg.KeyData),
+	)
+	g.Expect(os.WriteFile(kubeconfig, []byte(raw), 0o600)).To(Succeed())
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(helm, "install", release, chartPath,
+		"--dry-run=client",
+		"--kubeconfig", kubeconfig,
+		"--namespace", namespace,
+		"--set", "controller.callback.enabled=true",
+		"--set", "controller.callback.url=https://callbacks.kslip-system.svc.cluster.local:8443",
+	)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	g.Expect(cmd.Run()).To(Succeed(), stderr.String())
+	g.Expect(stdout.String()).To(ContainSubstring("https://callbacks.kslip-system.svc.cluster.local:8443"))
+	g.Expect(stdout.String()).NotTo(ContainSubstring("http://kslip-callback"))
+}
+
 func TestDefaultRendering(t *testing.T) {
 	g := NewWithT(t)
 	objects := render(t)
@@ -331,6 +407,32 @@ func TestControllerRoleCarriesTheGeneratedRules(t *testing.T) {
 	got, _, err := unstructured.NestedSlice(role.Object, "rules")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(got).To(Equal(want))
+
+	// Every controller that sets blockOwnerDeletion=true via NewControllerRef
+	// needs update permission on its own resource's /finalizers subresource.
+	var finalizerResources []string
+	for _, rawRule := range got {
+		rule := rawRule.(map[string]any)
+		resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
+		verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
+		if slices.Contains(verbs, "update") {
+			for _, res := range resources {
+				if strings.HasSuffix(res, "/finalizers") {
+					finalizerResources = append(finalizerResources, res)
+				}
+			}
+		}
+	}
+	g.Expect(finalizerResources).To(ContainElements(
+		"agentclaims/finalizers",
+		"agentsets/finalizers",
+		"assignments/finalizers",
+		"changes/finalizers",
+		"workflowbacklogs/finalizers",
+		"workflowdispatches/finalizers",
+		"workflowruns/finalizers",
+		"workflowschedules/finalizers",
+	))
 }
 
 func TestServiceAccountTokenForKagent(t *testing.T) {

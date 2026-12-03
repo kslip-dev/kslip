@@ -16,6 +16,10 @@ kslip has been installed in namespace {{ .Release.Namespace }}.
 {{- end }}
 {{- if .Values.controller.callback.enabled }}
 
-4. kagent callback Service URL:
+4. kagent callback URL:
+{{- if .Values.controller.callback.url }}
+   {{ .Values.controller.callback.url }}
+{{- else }}
    http://{{ include "kslip.callback.name" . }}.{{ .Release.Namespace }}.svc:8080
+{{- end }}
 {{- end }}

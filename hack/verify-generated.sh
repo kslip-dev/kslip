@@ -40,7 +40,7 @@ after=$(fingerprint)
 failed=0
 if [[ "${before}" != "${after}" ]]; then
   echo "Generated files are stale:"
-  diff <(echo "${before}") <(echo "${after}") | grep '^[<>]' | awk '{print "  " $3}' | LC_ALL=C sort -u
+  { diff <(echo "${before}") <(echo "${after}") || true; } | grep '^[<>]' | awk '{print "  " $3}' | LC_ALL=C sort -u
   failed=1
 fi
 if ! diff -r config/crd/bases charts/kslip/crds >/dev/null; then

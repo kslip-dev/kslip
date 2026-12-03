@@ -49,6 +49,13 @@ Leave room for the callback suffix within the Service's name limit.
 {{- end }}
 
 {{/*
+Leave room for the metrics Service suffix within the 63-character DNS-1035 limit.
+*/}}
+{{- define "kslip.metrics.name" -}}
+{{- printf "%s-controller-metrics" (include "kslip.fullname" . | trunc 44 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
 Name of the ServiceAccount the controller runs as.
 */}}
 {{- define "kslip.serviceAccountName" -}}
