@@ -53,12 +53,15 @@ kubectl --namespace team-a apply -f config/samples/workflowschedule-continuous.y
 | `suspend` | Set `true` to pause new cycles while retaining status and history. |
 | `maxCycles` | Optional total cycle cap (`0` runs indefinitely). |
 | `historyLimit` | Number of finished child `WorkflowRun`s retained before older runs are deleted (defaults to 10, max 50). |
-| `carryForwardOutput` | Passes the prior cycle's outcome and bounded last-step JSON output (up to 4 KiB) into `Recipe inputs (JSON)` as `priorCycle`. Keep base step instructions concise so rendered instructions stay within the 8,192-character limit after `priorCycle` is appended. |
+| `carryForwardOutput` | Passes the prior cycle's outcome and bounded JSON output (up to 4 KiB) into `Recipe inputs (JSON)` as `priorCycle`. Keep base step instructions concise so rendered instructions stay within the 48 KiB assignment prompt ceiling after `priorCycle` is appended. |
+| `carryForwardStep` | Optional step name whose JSON output is carried forward when `carryForwardOutput` is `true`. When omitted, kslip selects the last step in spec order with JSON output. |
 
 ## Status and events
 
 `status` reports `observedGeneration`, total `cycles`, `activeRun`,
-`lastScheduledTime`, `nextRunTime`, `lastPublishedCommit`, `lastRun`, and the
-`Ready` condition (`Running`, `Scheduled`, `Suspended`, `Completed`,
+`lastScheduledTime`, `nextRunTime`, `lastPublishedCommit`, `lastRun` (including
+`outputBytes` and `outputDropped` when a carry-forward payload exceeds 4 KiB),
+and the `Ready` condition (`Running`, `Scheduled`, `Suspended`, `Completed`,
 `InvalidSchedule`, or `InvalidRecipe`). kslip emits Kubernetes Events on
-`CycleStarted`, `CycleSucceeded`, and `CycleFailed`.
+`CycleStarted`, `CycleSucceeded`, `CycleFailed`, `CarryForwardDropped`, and
+`CarryForwardStepMissing`.

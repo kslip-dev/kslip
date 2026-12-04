@@ -300,6 +300,13 @@ func TestScheduleValidationRunLostForbidAndContinuousMode(t *testing.T) {
 		"interval without secs": {AgentSet: "crew", Mode: v1.WorkflowScheduleInterval, IntervalSeconds: 0},
 		"bad mode":              {AgentSet: "crew", Mode: "Cron"},
 		"bad concurrency":       {AgentSet: "crew", Mode: v1.WorkflowScheduleInterval, IntervalSeconds: 30, ConcurrencyPolicy: "Allow"},
+		"carryForwardStep without carryForwardOutput": {
+			AgentSet: "crew", Mode: v1.WorkflowScheduleContinuous, CarryForwardStep: "plan",
+		},
+		"carryForwardStep too long": {
+			AgentSet: "crew", Mode: v1.WorkflowScheduleContinuous, CarryForwardOutput: true,
+			CarryForwardStep: strings.Repeat("a", 64),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			NewWithT(t).Expect(validateSchedule(spec)).To(HaveOccurred())
@@ -341,15 +348,155 @@ func TestScheduleValidationRunLostForbidAndContinuousMode(t *testing.T) {
 	next := nextRunTime(sched, now)
 	g.Expect(next).To(Equal(now.Add(60 * time.Second)))
 
-	// finalStepOutput omits payloads larger than maxCarryForwardBytes.
+	// selectCarryForwardOutput omits payloads larger than maxCarryForwardBytes and reports dropped=true.
+	oversizedRaw := []byte(`{"big":"` + strings.Repeat("a", maxCarryForwardBytes) + `"}`)
 	oversized := &v1.WorkflowRun{
 		Status: v1.WorkflowRunStatus{
 			Steps: []v1.WorkflowStepStatus{{
 				Name:   "step",
 				Phase:  v1.WorkflowStepSucceeded,
-				Output: &apiextensionsv1.JSON{Raw: []byte(`{"big":"` + strings.Repeat("a", maxCarryForwardBytes) + `"}`)},
+				Output: &apiextensionsv1.JSON{Raw: oversizedRaw},
 			}},
 		},
 	}
-	g.Expect(finalStepOutput(oversized)).To(BeEmpty())
+	out, selStep, outBytes, dropped := selectCarryForwardOutput(oversized, "")
+	g.Expect(out).To(BeEmpty())
+	g.Expect(selStep).To(Equal("step"))
+	g.Expect(outBytes).To(Equal(int32(len(oversizedRaw))))
+	g.Expect(dropped).To(BeTrue())
+}
+
+func TestScheduleCarryForwardStepAndDroppedEvent(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	cm := &corev1.ConfigMap{
+		Namespace: "team", Name: "recipes", Immutable: new(true),
+		Data: map[string]string{"check.yaml": scopedRecipeYAML},
+	}
+
+	// 1. Named carryForwardStep picks the selected step even when a later step also emits JSON.
+	sched := &v1.WorkflowSchedule{
+		Namespace: "team", Name: "named-carry", UID: types.UID("sched-cf-1"),
+		Spec: v1.WorkflowScheduleSpec{
+			AgentSet:           "crew",
+			Mode:               v1.WorkflowScheduleContinuous,
+			CooldownSeconds:    new(int32(30)),
+			CarryForwardOutput: true,
+			CarryForwardStep:   "summarize",
+			Recipe:             v1.WorkflowRecipeReference{Name: "recipes", Key: "check.yaml"},
+		},
+		Status: v1.WorkflowScheduleStatus{
+			Cycles:    1,
+			ActiveRun: "sched-sched-cf-1-1",
+		},
+	}
+	run := &v1.WorkflowRun{
+		Namespace: "team", Name: "sched-sched-cf-1-1", UID: types.UID("run-cf-1"),
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(sched, v1.GroupVersion.WithKind("WorkflowSchedule")),
+		},
+		Status: v1.WorkflowRunStatus{
+			Phase: v1.WorkflowRunSucceeded,
+			Steps: []v1.WorkflowStepStatus{
+				{Name: "summarize", Phase: v1.WorkflowStepSucceeded, Output: &apiextensionsv1.JSON{Raw: []byte(`{"brief": "v1"}`)}},
+				{Name: "audit", Phase: v1.WorkflowStepSucceeded, Output: &apiextensionsv1.JSON{Raw: []byte(`{"ok": true}`)}},
+			},
+		},
+	}
+	kube := newScheduleClient(t, cm, sched, run)
+	recorder := events.NewFakeRecorder(16)
+	r := &Reconciler{Client: kube, Recorder: recorder, Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sched)}
+
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.LastRun).NotTo(BeNil())
+	g.Expect(sched.Status.LastRun.Output).To(Equal(`{"brief":"v1"}`))
+	g.Expect(sched.Status.LastRun.OutputBytes).To(Equal(int32(len(`{"brief":"v1"}`))))
+	g.Expect(sched.Status.LastRun.OutputDropped).To(BeFalse())
+
+	// 2. Oversized output sets outputDropped=true, records byte count, and emits CarryForwardDropped.
+	oversized := []byte(`{"brief":"` + strings.Repeat("x", maxCarryForwardBytes) + `"}`)
+	sched2 := &v1.WorkflowSchedule{
+		Namespace: "team", Name: "drop-carry", UID: types.UID("sched-cf-2"),
+		Spec: v1.WorkflowScheduleSpec{
+			AgentSet:           "crew",
+			Mode:               v1.WorkflowScheduleContinuous,
+			CooldownSeconds:    new(int32(30)),
+			CarryForwardOutput: true,
+			CarryForwardStep:   "summarize",
+			Recipe:             v1.WorkflowRecipeReference{Name: "recipes", Key: "check.yaml"},
+		},
+		Status: v1.WorkflowScheduleStatus{
+			Cycles:    1,
+			ActiveRun: "sched-sched-cf-2-1",
+		},
+	}
+	run2 := &v1.WorkflowRun{
+		Namespace: "team", Name: "sched-sched-cf-2-1", UID: types.UID("run-cf-2"),
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(sched2, v1.GroupVersion.WithKind("WorkflowSchedule")),
+		},
+		Status: v1.WorkflowRunStatus{
+			Phase: v1.WorkflowRunSucceeded,
+			Steps: []v1.WorkflowStepStatus{
+				{Name: "summarize", Phase: v1.WorkflowStepSucceeded, Output: &apiextensionsv1.JSON{Raw: oversized}},
+			},
+		},
+	}
+	kube2 := newScheduleClient(t, cm, sched2, run2)
+	rec2 := events.NewFakeRecorder(16)
+	r2 := &Reconciler{Client: kube2, Recorder: rec2, Now: func() time.Time { return now }}
+	req2 := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sched2)}
+
+	_, err = r2.Reconcile(t.Context(), req2)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube2.Get(t.Context(), req2.NamespacedName, sched2)).To(Succeed())
+	g.Expect(sched2.Status.LastRun).NotTo(BeNil())
+	g.Expect(sched2.Status.LastRun.Output).To(BeEmpty())
+	g.Expect(sched2.Status.LastRun.OutputBytes).To(Equal(int32(len(oversized))))
+	g.Expect(sched2.Status.LastRun.OutputDropped).To(BeTrue())
+
+	close(rec2.Events)
+	var sawDropped bool
+	for ev := range rec2.Events {
+		if strings.Contains(ev, "CarryForwardDropped") {
+			sawDropped = true
+		}
+	}
+	g.Expect(sawDropped).To(BeTrue())
+
+	// 3. Missing carryForwardStep emits CarryForwardStepMissing without failing the cycle.
+	sched3 := sched2.DeepCopy()
+	sched3.Name = "missing-step"
+	sched3.UID = types.UID("sched-cf-3")
+	sched3.Spec.CarryForwardStep = "nonexistent"
+	sched3.Status = v1.WorkflowScheduleStatus{Cycles: 1, ActiveRun: "sched-sched-cf-3-1"}
+	run3 := &v1.WorkflowRun{
+		Namespace: "team", Name: "sched-sched-cf-3-1", UID: types.UID("run-cf-3"),
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(sched3, v1.GroupVersion.WithKind("WorkflowSchedule")),
+		},
+		Status: v1.WorkflowRunStatus{
+			Phase: v1.WorkflowRunSucceeded,
+			Steps: []v1.WorkflowStepStatus{
+				{Name: "summarize", Phase: v1.WorkflowStepSucceeded, Output: &apiextensionsv1.JSON{Raw: []byte(`{"ok":true}`)}},
+			},
+		},
+	}
+	kube3 := newScheduleClient(t, cm, sched3, run3)
+	rec3 := events.NewFakeRecorder(16)
+	r3 := &Reconciler{Client: kube3, Recorder: rec3, Now: func() time.Time { return now }}
+	_, err = r3.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sched3)})
+	g.Expect(err).NotTo(HaveOccurred())
+	close(rec3.Events)
+	var sawMissing bool
+	for ev := range rec3.Events {
+		if strings.Contains(ev, "CarryForwardStepMissing") {
+			sawMissing = true
+		}
+	}
+	g.Expect(sawMissing).To(BeTrue())
 }

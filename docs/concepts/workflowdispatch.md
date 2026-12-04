@@ -35,7 +35,7 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 | `defaultAgentSet` | Default `AgentSet` in the same namespace. |
 | `agentSetField` | Optional item field selecting a specialist `AgentSet` in the same namespace. |
 | `fallbackToDefaultAgentSet` | When `true` (default), routes to `defaultAgentSet` if the requested specialist `AgentSet` is missing or has zero bound seats. When `false`, skips the item. |
-| `dedupeKeyField` | Optional item field used to skip spawning duplicate active `WorkflowBacklog`s carrying the same key. |
+| `dedupeKeyField` | Optional item field used to skip spawning duplicate active or paused `WorkflowBacklog`s carrying the same key. |
 | `itemNameField` | Optional item field used to derive each spawned `WorkflowBacklogItem` name. |
 | `recipe` | Reference to an immutable recipe ConfigMap (`name`, `key`). |
 | `inputs` | Static base recipe inputs merged with `inputMappings`. |
@@ -50,14 +50,17 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 | `transientBackoffSeconds` | Optional backoff delay in seconds (0 to 600, default 30) before each transient retry on spawned backlogs. |
 | `backlogTimeoutSeconds` | Timeout in seconds for each spawned `WorkflowBacklog` (defaults to 3600). |
 | `maxConcurrent` | Maximum active owned `WorkflowBacklog`s at once (defaults to 4, max 32). |
-| `maxItemsPerRun` | Maximum items fanned out from one source `WorkflowRun` (defaults to 8, max 16). |
-| `historyLimit` | Number of finished owned `WorkflowBacklog`s retained before pruning older ones (defaults to 20, max 50). |
+| `maxItemsPerRun` | Maximum items fanned out from one source `WorkflowRun` (defaults to 8, max 16). Excess items increment `status.lastSourceRun.truncated` and `skipped` and emit an `ItemsTruncated` Warning Event. |
+| `historyLimit` | Number of terminal owned `WorkflowBacklog`s retained before pruning older ones (defaults to 20, max 50). `Paused` backlogs are excluded from pruning. |
 | `suspend` | Set `true` to pause dispatching new backlogs while active ones continue. |
 
 ## Status and events
 
-`status` reports `observedGeneration`, `activeBacklogs`, `dispatchedRuns`,
-`dispatchedItems`, bounded `processedRunUIDs`, `lastSourceRun`, and the `Ready`
-condition (`Watching`, `AtCapacity`, `Suspended`, or `InvalidDispatch`). kslip
-emits Kubernetes Events on `BacklogDispatched`, `ItemSkipped`, and
-`SourceProcessed`.
+`status` reports `observedGeneration`, `activeBacklogs`, `pausedBacklogs`,
+`dispatchedRuns`, `dispatchedItems`, bounded `processedRunUIDs`, `lastSourceRun`
+(including `truncated`), and the `Ready` condition (`Watching`, `AtCapacity`,
+`Suspended`, or `InvalidDispatch`). Each spawned `WorkflowBacklog` records
+`kslip.dev/requested-agentset` when `agentSetField` is populated and
+`kslip.dev/dispatch-fallback: "true"` when routed to `defaultAgentSet` via
+fallback. kslip emits Kubernetes Events on `BacklogDispatched`,
+`AgentSetUnbound`, `ItemSkipped`, `ItemsTruncated`, and `SourceProcessed`.

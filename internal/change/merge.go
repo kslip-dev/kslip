@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -162,6 +163,9 @@ func (run changeRun) retryMerge(task *v1.ChangeTaskStatus, err error) (bool, err
 		return true, nil
 	}
 	if errors.Is(err, ErrOutsideLease) {
+		if outErr, ok := errors.AsType[*OutsideLeaseError](err); ok {
+			task.OutsidePaths = slices.Clone(outErr.Paths)
+		}
 		run.stop("OutsideLease", fmt.Sprintf("merge %s: %v", task.Branch, err))
 		return true, nil
 	}

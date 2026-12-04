@@ -75,7 +75,7 @@ type WorkflowDispatchSpec struct {
 	// +optional
 	FallbackToDefaultAgentSet *bool `json:"fallbackToDefaultAgentSet,omitempty"`
 	// DedupeKeyField names an optional field on each item used to avoid spawning
-	// duplicate active WorkflowBacklogs for the same key.
+	// duplicate active or paused WorkflowBacklogs for the same key.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
@@ -175,8 +175,8 @@ type WorkflowDispatchSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=16
 	MaxItemsPerRun int32 `json:"maxItemsPerRun,omitempty"`
-	// HistoryLimit retains this many finished owned WorkflowBacklogs before pruning
-	// older ones. Defaults to 20 (max 50).
+	// HistoryLimit retains this many terminal owned WorkflowBacklogs before pruning
+	// older ones. Paused backlogs are excluded from pruning. Defaults to 20 (max 50).
 	// +optional
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=1
@@ -194,20 +194,28 @@ type WorkflowDispatchSourceRun struct {
 	RunUID     types.UID `json:"runUID,omitempty"`
 	Dispatched int32     `json:"dispatched"`
 	Skipped    int32     `json:"skipped"`
+	// Truncated counts items omitted because the source run emitted more than maxItemsPerRun items.
+	// +optional
+	Truncated int32 `json:"truncated,omitempty"`
 	// ProcessedAt records when the controller processed this source run.
 	// +optional
 	ProcessedAt *metav1.Time `json:"processedAt,omitempty"`
 }
 
-// WorkflowDispatchStatus reports active dispatches, counters, and processed source UIDs.
+// WorkflowDispatchStatus reports active dispatches, paused backlogs, counters, and processed source UIDs.
 type WorkflowDispatchStatus struct {
 	// ObservedGeneration is the generation of the dispatch this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// ActiveBacklogs lists the names of active owned WorkflowBacklogs.
+	// ActiveBacklogs lists the names of active owned WorkflowBacklogs counting toward maxConcurrent.
 	// +listType=atomic
 	// +optional
 	ActiveBacklogs []string `json:"activeBacklogs,omitempty"`
+	// PausedBacklogs lists the names of paused owned WorkflowBacklogs awaiting operator action.
+	// Paused backlogs retain their deduplication keys and are excluded from history pruning.
+	// +listType=atomic
+	// +optional
+	PausedBacklogs []string `json:"pausedBacklogs,omitempty"`
 	// DispatchedRuns counts the total source WorkflowRuns processed by this dispatch.
 	// +optional
 	DispatchedRuns int64 `json:"dispatchedRuns,omitempty"`

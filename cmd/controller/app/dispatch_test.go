@@ -149,9 +149,13 @@ func TestWorkflowDispatchFanOutRoutingDedupeCapacityAndPruning(t *testing.T) {
 		byItem[bl.Spec.Items[0].Name] = bl
 	}
 	g.Expect(byItem["checkpoints"].Spec.AgentSet).To(Equal("org-storage"))
+	g.Expect(byItem["checkpoints"].Annotations["kslip.dev/requested-agentset"]).To(Equal("org-storage"))
+	g.Expect(byItem["checkpoints"].Annotations["kslip.dev/dispatch-fallback"]).To(BeEmpty())
 	g.Expect(byItem["checkpoints"].Spec.Items[0].Inputs["writes"]).To(Equal(v1.WorkflowRecipeInput("internal/checkpoint/**")))
 	g.Expect(byItem["checkpoints"].Spec.Items[0].Inputs["product"]).To(Equal(v1.WorkflowRecipeInput("demo")))
 	g.Expect(byItem["query-limits"].Spec.AgentSet).To(Equal("org-core"))
+	g.Expect(byItem["query-limits"].Annotations["kslip.dev/requested-agentset"]).To(Equal("org-query"))
+	g.Expect(byItem["query-limits"].Annotations["kslip.dev/dispatch-fallback"]).To(Equal("true"))
 
 	// Finish query-limits -> frees a concurrency slot so item 3 (verify-tool) dispatches and run1 marks processed.
 	ql := byItem["query-limits"]

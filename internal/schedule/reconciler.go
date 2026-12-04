@@ -242,7 +242,22 @@ func (r *Reconciler) observeActive(
 		FinishedAt:   new(metav1.NewTime(now)),
 	}
 	if sched.Spec.CarryForwardOutput {
-		last.Output = finalStepOutput(run)
+		out, stepName, outBytes, dropped := selectCarryForwardOutput(run, sched.Spec.CarryForwardStep)
+		last.Output = out
+		last.OutputBytes = outBytes
+		last.OutputDropped = dropped
+		if r.Recorder != nil {
+			switch {
+			case dropped:
+				r.Recorder.Eventf(sched, nil, corev1.EventTypeWarning, "CarryForwardDropped", "Truncate",
+					"Cycle %d (%s) step %q output (%d bytes) exceeds the %d-byte carry-forward limit and was omitted",
+					last.Cycle, last.RunName, stepName, outBytes, maxCarryForwardBytes)
+			case sched.Spec.CarryForwardStep != "" && stepName == "" && last.Phase == v1.WorkflowRunSucceeded:
+				r.Recorder.Eventf(sched, nil, corev1.EventTypeWarning, "CarryForwardStepMissing", "CarryForward",
+					"Cycle %d (%s) produced no JSON output for carryForwardStep %q",
+					last.Cycle, last.RunName, sched.Spec.CarryForwardStep)
+			}
+		}
 	}
 	switch {
 	case last.LandedCommit != "":
@@ -478,6 +493,14 @@ func validateSchedule(spec v1.WorkflowScheduleSpec) error {
 	if mode == v1.WorkflowScheduleInterval && spec.IntervalSeconds < 10 {
 		return errors.New("intervalSeconds must be at least 10 for Interval mode")
 	}
+	if spec.CarryForwardStep != "" {
+		if !spec.CarryForwardOutput {
+			return errors.New("carryForwardStep requires carryForwardOutput")
+		}
+		if len(spec.CarryForwardStep) > 63 {
+			return errors.New("carryForwardStep must be at most 63 characters")
+		}
+	}
 	return nil
 }
 
@@ -500,20 +523,36 @@ func landedCommit(run *v1.WorkflowRun) string {
 	return ""
 }
 
-func finalStepOutput(run *v1.WorkflowRun) string {
+func selectCarryForwardOutput(run *v1.WorkflowRun, stepName string) (string, string, int32, bool) {
+	if stepName != "" {
+		for _, step := range run.Status.Steps {
+			if step.Name != stepName {
+				continue
+			}
+			return compactCarryForwardOutput(step)
+		}
+		return "", "", 0, false
+	}
 	for _, step := range slices.Backward(run.Status.Steps) {
-		out := step.Output
-		if out == nil || len(out.Raw) == 0 {
+		if step.Output == nil || len(step.Output.Raw) == 0 {
 			continue
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, out.Raw); err != nil {
-			return ""
-		}
-		if compact.Len() > maxCarryForwardBytes {
-			return ""
-		}
-		return compact.String()
+		return compactCarryForwardOutput(step)
 	}
-	return ""
+	return "", "", 0, false
+}
+
+func compactCarryForwardOutput(step v1.WorkflowStepStatus) (string, string, int32, bool) {
+	if step.Output == nil || len(step.Output.Raw) == 0 {
+		return "", "", 0, false
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, step.Output.Raw); err != nil {
+		return "", step.Name, 0, false
+	}
+	size := int32(compact.Len())
+	if compact.Len() > maxCarryForwardBytes {
+		return "", step.Name, size, true
+	}
+	return compact.String(), step.Name, size, false
 }

@@ -72,9 +72,17 @@ spec:
               carryForwardOutput:
                 default: false
                 description: |-
-                  CarryForwardOutput passes the previous cycle's bounded last-step JSON output
+                  CarryForwardOutput passes the previous cycle's bounded JSON output
                   and outcome into the next cycle's recipe context as priorCycle.
                 type: boolean
+              carryForwardStep:
+                description: |-
+                  CarryForwardStep names the WorkflowRun step whose JSON output is carried
+                  forward when carryForwardOutput is true. When unset, kslip selects the
+                  last step in spec order that produced JSON output.
+                maxLength: 63
+                minLength: 1
+                type: string
               concurrencyPolicy:
                 default: Forbid
                 description: ConcurrencyPolicy controls overlapping Interval runs.
@@ -212,6 +220,8 @@ spec:
               rule: '!has(self.gitCredentialsSecretRef)||has(self.repository)'
             - message: intervalSeconds required
               rule: self.mode=='Continuous'||has(self.intervalSeconds)
+            - message: needs carryForwardOutput
+              rule: '!has(self.carryForwardStep)||self.carryForwardOutput'
           status:
             description: WorkflowScheduleStatus records scheduling progress, the active
               run, and last outcome.
@@ -309,8 +319,17 @@ spec:
                     type: string
                   output:
                     description: Output stores a bounded compact JSON copy of the
-                      final step's output when CarryForwardOutput is enabled.
+                      selected step's output when CarryForwardOutput is enabled.
                     type: string
+                  outputBytes:
+                    description: OutputBytes records the compact JSON byte length
+                      of the selected step's output when CarryForwardOutput is enabled.
+                    format: int32
+                    type: integer
+                  outputDropped:
+                    description: OutputDropped reports that the selected step's compact
+                      JSON output exceeded the 4 KiB carry-forward limit and was omitted.
+                    type: boolean
                   phase:
                     description: WorkflowRunPhase records the lifecycle of a run.
                     enum:

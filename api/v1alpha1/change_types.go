@@ -194,6 +194,12 @@ type ChangeTaskStatus struct {
 	// Commit is the task commit confirmed on the base branch.
 	// +optional
 	Commit string `json:"commit,omitempty"`
+	// OutsidePaths lists up to 64 changed paths outside the task lease's declared
+	// writes when merging fails with OutsideLease.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	OutsidePaths []string `json:"outsidePaths,omitempty"`
 }
 
 // ChangeStatus records progress and confirmed outcomes of a Change.

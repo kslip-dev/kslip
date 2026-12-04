@@ -210,6 +210,17 @@ func TestWorkflowScheduleIntervalReplaceAndCELValidation(t *testing.T) {
 	invalidBoth.Namespace, invalidBoth.Name = ns.Name, "both-scope-repo"
 	g.Expect(kube.Create(ctx, invalidBoth)).NotTo(Succeed())
 
+	invalidCarryStep := &v1.WorkflowSchedule{
+		Spec: v1.WorkflowScheduleSpec{
+			AgentSet:         "sre",
+			Recipe:           v1.WorkflowRecipeReference{Name: "r", Key: "recipe.yaml"},
+			Mode:             v1.WorkflowScheduleContinuous,
+			CarryForwardStep: "summarize",
+		},
+	}
+	invalidCarryStep.Namespace, invalidCarryStep.Name = ns.Name, "carry-step-without-flag"
+	g.Expect(kube.Create(ctx, invalidCarryStep)).NotTo(Succeed())
+
 	immutable := true
 	recipeMap := &corev1.ConfigMap{
 		Immutable: &immutable,

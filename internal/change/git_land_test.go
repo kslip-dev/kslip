@@ -18,6 +18,8 @@ package change
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -245,7 +247,56 @@ func TestGitLandDisjointAutoRebaseAndOverlapRejection(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.Moved).To(BeTrue())
 	g.Expect(result.BaseCommit).To(Equal(overlapTip))
+	g.Expect(result.ConflictingPaths).To(Equal([]string{"go.mod"}))
+	g.Expect(result.ConflictingPathsTruncated).To(BeFalse())
 	g.Expect(f.base()).To(Equal(overlapTip))
+}
+
+func TestGitLandOutsideLeaseCollectsAllUnleasedPathsAndBoundsAt64(t *testing.T) {
+	g := NewWithT(t)
+	f := newGitFixture(t)
+	in := f.input(nil)
+
+	// Candidate modifies 1 leased path and 3 unleased paths in one commit.
+	f.git(f.work, "switch", "--create", "task", f.initial)
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "pkg/ok"), 0750)).To(Succeed())
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "api"), 0750)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "pkg/ok/f.go"), []byte("package ok\n"), 0600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "api/a.go"), []byte("package api\n"), 0600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "api/b.go"), []byte("package api\n"), 0600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(f.work, "go.sum"), []byte("sum\n"), 0600)).To(Succeed())
+	f.git(f.work, "add", "-A")
+	f.git(f.work, "commit", "-m", "Touch leased and unleased paths")
+	f.git(f.work, "push", f.bare, "HEAD:refs/heads/task")
+	in.Commit = f.git(f.work, "rev-parse", "HEAD")
+
+	a := GitMerger{CheckLease: acceptLease}
+	_, err := a.Land(t.Context(), in, []v1.PathPattern{"pkg/ok/**"})
+	g.Expect(err).To(MatchError(ErrOutsideLease))
+	outErr, ok := errors.AsType[*OutsideLeaseError](err)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(outErr.Truncated).To(BeFalse())
+	g.Expect(outErr.Paths).To(Equal([]string{"api/a.go", "api/b.go", "go.sum"}))
+	g.Expect(err.Error()).To(ContainSubstring("(3)"))
+
+	// Exceeding maxReportedPaths (64) truncates cleanly to 64 entries and sets Truncated=true.
+	g.Expect(os.MkdirAll(filepath.Join(f.work, "extra"), 0750)).To(Succeed())
+	for i := range maxReportedPaths + 6 {
+		name := filepath.Join(f.work, "extra", fmt.Sprintf("file-%03d.txt", i))
+		g.Expect(os.WriteFile(name, []byte("x\n"), 0600)).To(Succeed())
+	}
+	f.git(f.work, "add", "-A")
+	f.git(f.work, "commit", "-m", "Touch more than 64 unleased paths")
+	f.git(f.work, "push", "--force", f.bare, "HEAD:refs/heads/task")
+	in.Commit = f.git(f.work, "rev-parse", "HEAD")
+
+	_, err = a.Land(t.Context(), in, []v1.PathPattern{"pkg/ok/**"})
+	g.Expect(err).To(MatchError(ErrOutsideLease))
+	outErr, ok = errors.AsType[*OutsideLeaseError](err)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(outErr.Paths).To(HaveLen(maxReportedPaths))
+	g.Expect(outErr.Truncated).To(BeTrue())
+	g.Expect(err.Error()).To(ContainSubstring("64+"))
 }
 
 func TestGitLandExpectedBaseIdempotencyAndEdgeCases(t *testing.T) {

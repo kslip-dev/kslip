@@ -48,10 +48,10 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func makeSourceRun(ns, name string, uid types.UID, finishedAt time.Time, items []map[string]any) *v1.WorkflowRun {
+func makeSourceRun(name string, uid types.UID, finishedAt time.Time, items []map[string]any) *v1.WorkflowRun {
 	raw, _ := json.Marshal(map[string]any{"items": items})
 	return &v1.WorkflowRun{
-		Namespace:         ns,
+		Namespace:         "team",
 		Name:              name,
 		UID:               uid,
 		CreationTimestamp: metav1.NewTime(finishedAt.Add(-time.Second)),
@@ -96,7 +96,7 @@ func TestDispatchPartialCapacityDoesNotLivelockWithHistoryPruning(t *testing.T) 
 	disp.Spec.MaxConcurrent = 1
 	disp.Spec.HistoryLimit = 1
 
-	run := makeSourceRun("team", "plan-1", "run-uid-1", now, []map[string]any{
+	run := makeSourceRun("plan-1", "run-uid-1", now, []map[string]any{
 		{"id": "item-a", "title": "A"},
 		{"id": "item-b", "title": "B"},
 		{"id": "item-c", "title": "C"},
@@ -163,7 +163,7 @@ func TestDispatchProcessedRunUIDsRolloverDoesNotRedispatch(t *testing.T) {
 	objs = append(objs, disp, as)
 	for i := range totalRuns {
 		uid := types.UID(fmt.Sprintf("%08x-1111-2222-3333-444444444444", i+1))
-		objs = append(objs, makeSourceRun("team", fmt.Sprintf("plan-%03d", i), uid, base.Add(time.Duration(i)*time.Second), []map[string]any{
+		objs = append(objs, makeSourceRun(fmt.Sprintf("plan-%03d", i), uid, base.Add(time.Duration(i)*time.Second), []map[string]any{
 			{"id": fmt.Sprintf("item-%03d", i), "title": fmt.Sprintf("Work %d", i)},
 		}))
 	}
@@ -219,15 +219,25 @@ func TestSelectAgentSetAndMatchesSourceAndInvalidBacklog(t *testing.T) {
 		AgentSetField:             "team",
 		FallbackToDefaultAgentSet: &noFallback,
 	}
-	as, ok := selectAgentSet(spec, map[string]any{"team": "Invalid_Team"}, map[string]int32{"default-team": 1})
-	g.Expect(ok).To(BeFalse())
-	g.Expect(as).To(BeEmpty())
+	sel := selectAgentSet(spec, map[string]any{"team": "Invalid_Team"}, map[string]int32{"default-team": 1})
+	g.Expect(sel.ok).To(BeFalse())
+	g.Expect(sel.target).To(BeEmpty())
+	g.Expect(sel.requested).To(Equal("Invalid_Team"))
 
-	// With fallback enabled (default), invalid name falls back to default.
+	// With fallback enabled (default), invalid name falls back to default and records fallback attribution.
 	spec.FallbackToDefaultAgentSet = nil
-	as, ok = selectAgentSet(spec, map[string]any{"team": "Invalid_Team"}, map[string]int32{"default-team": 1})
-	g.Expect(ok).To(BeTrue())
-	g.Expect(as).To(Equal("default-team"))
+	sel = selectAgentSet(spec, map[string]any{"team": "Invalid_Team"}, map[string]int32{"default-team": 1})
+	g.Expect(sel.ok).To(BeTrue())
+	g.Expect(sel.target).To(Equal("default-team"))
+	g.Expect(sel.requested).To(Equal("Invalid_Team"))
+	g.Expect(sel.fallback).To(BeTrue())
+
+	// Requesting defaultAgentSet explicitly is not marked as fallback.
+	sel = selectAgentSet(spec, map[string]any{"team": "default-team"}, map[string]int32{"default-team": 0})
+	g.Expect(sel.ok).To(BeTrue())
+	g.Expect(sel.target).To(Equal("default-team"))
+	g.Expect(sel.requested).To(Equal("default-team"))
+	g.Expect(sel.fallback).To(BeFalse())
 
 	// matchesSource must check kslip.dev API group on WorkflowSchedule controller ownerRef.
 	foreignOwner := &v1.WorkflowRun{
@@ -248,7 +258,7 @@ func TestSelectAgentSetAndMatchesSourceAndInvalidBacklog(t *testing.T) {
 	// Forbidden error on WorkflowBacklog Create sets Ready=False instead of returning a transient error.
 	scheme := newTestScheme(t)
 	disp := baseDispatch("forbidden", "disp-uid-3")
-	run := makeSourceRun("team", "plan-1", "run-uid-3", time.Unix(1_700_000_000, 0), []map[string]any{{"id": "a", "title": "A"}})
+	run := makeSourceRun("plan-1", "run-uid-3", time.Unix(1_700_000_000, 0), []map[string]any{{"id": "a", "title": "A"}})
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&v1.WorkflowDispatch{}).
 		WithObjects(disp, run).
@@ -376,4 +386,192 @@ func TestDispatchValidationExtractionAndHelpers(t *testing.T) {
 	g.Expect(err).To(HaveOccurred())
 	_, err = extractLeaseOverride(leaseSpec, map[string]any{"mode": "Bogus"})
 	g.Expect(err).To(HaveOccurred())
+}
+
+func TestDispatchPausedBacklogsHoldDedupeKeyAndResistPruning(t *testing.T) {
+	g := NewWithT(t)
+	scheme := newTestScheme(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	disp := baseDispatch("paused-dedupe", "disp-uid-paused")
+	disp.Spec.DedupeKeyField = "id"
+	disp.Spec.MaxConcurrent = 1
+	disp.Spec.HistoryLimit = 1
+
+	as := &v1.AgentSet{
+		Namespace: "team", Name: "default-team",
+		Status: v1.AgentSetStatus{BoundReplicas: 2},
+	}
+	run1 := makeSourceRun("plan-1", "run-uid-p1", now, []map[string]any{
+		{"id": "issue-89", "title": "Fix checkout rounding"},
+	})
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&v1.WorkflowDispatch{}, &v1.WorkflowBacklog{}, &v1.WorkflowRun{}, &v1.AgentSet{}).
+		WithObjects(disp, as, run1).Build()
+
+	recorder := events.NewFakeRecorder(32)
+	r := &Reconciler{
+		Client:   kube,
+		Recorder: recorder,
+		Now:      func() time.Time { return now },
+	}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disp)}
+
+	// Cycle 1 dispatches issue-89.
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	var got v1.WorkflowDispatch
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+	pausedName := got.Status.ActiveBacklogs[0]
+
+	// Backlog pauses for human intervention.
+	pausedBL := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: pausedName}, pausedBL)).To(Succeed())
+	pausedBL.Status.Phase = v1.BacklogPaused
+	g.Expect(kube.Status().Update(t.Context(), pausedBL)).To(Succeed())
+
+	// Cycle 2 repeats issue-89 and introduces unrelated issue-90.
+	// Paused issue-89 must NOT block MaxConcurrent=1 for issue-90, MUST suppress
+	// duplicate issue-89, and MUST appear in PausedBacklogs.
+	run2 := makeSourceRun("plan-2", "run-uid-p2", now.Add(time.Minute), []map[string]any{
+		{"id": "issue-89", "title": "Fix checkout rounding again"},
+		{"id": "issue-90", "title": "Add receipt link"},
+	})
+	g.Expect(kube.Create(t.Context(), run2)).To(Succeed())
+
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.PausedBacklogs).To(Equal([]string{pausedName}))
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+	g.Expect(got.Status.LastSourceRun).NotTo(BeNil())
+	g.Expect(got.Status.LastSourceRun.Dispatched).To(Equal(int32(1)))
+	g.Expect(got.Status.LastSourceRun.Skipped).To(Equal(int32(1)))
+
+	// Complete two more terminal backlogs with HistoryLimit=1: pausedBL must NOT be pruned.
+	bl90 := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: got.Status.ActiveBacklogs[0]}, bl90)).To(Succeed())
+	bl90.Status.Phase = v1.BacklogSucceeded
+	g.Expect(kube.Status().Update(t.Context(), bl90)).To(Succeed())
+
+	run3 := makeSourceRun("plan-3", "run-uid-p3", now.Add(2*time.Minute), []map[string]any{
+		{"id": "issue-91", "title": "Update metrics"},
+	})
+	g.Expect(kube.Create(t.Context(), run3)).To(Succeed())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	bl91 := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: got.Status.ActiveBacklogs[0]}, bl91)).To(Succeed())
+	bl91.Status.Phase = v1.BacklogSucceeded
+	g.Expect(kube.Status().Update(t.Context(), bl91)).To(Succeed())
+
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Paused backlog still exists and is tracked in PausedBacklogs.
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: pausedName}, pausedBL)).To(Succeed())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.PausedBacklogs).To(Equal([]string{pausedName}))
+
+	// Once the operator cancels the paused backlog, issue-89 can be dispatched again.
+	pausedBL.Status.Phase = v1.BacklogCanceled
+	g.Expect(kube.Status().Update(t.Context(), pausedBL)).To(Succeed())
+	run4 := makeSourceRun("plan-4", "run-uid-p4", now.Add(3*time.Minute), []map[string]any{
+		{"id": "issue-89", "title": "Re-steered checkout rounding"},
+	})
+	g.Expect(kube.Create(t.Context(), run4)).To(Succeed())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.PausedBacklogs).To(BeEmpty())
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+	g.Expect(got.Status.LastSourceRun.Dispatched).To(Equal(int32(1)))
+	g.Expect(got.Status.LastSourceRun.Skipped).To(Equal(int32(0)))
+}
+
+func TestDispatchTruncationEventAndFallbackAttribution(t *testing.T) {
+	g := NewWithT(t)
+	scheme := newTestScheme(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	disp := baseDispatch("trunc-fallback", "disp-uid-tf")
+	disp.Spec.AgentSetField = "team"
+	disp.Spec.MaxConcurrent = 1
+	disp.Spec.MaxItemsPerRun = 2
+
+	// default-team has 0 bound replicas so fallback triggers AgentSetUnbound warning too.
+	defaultAS := &v1.AgentSet{
+		Namespace: "team", Name: "default-team",
+		Status: v1.AgentSetStatus{BoundReplicas: 0},
+	}
+	specialistAS := &v1.AgentSet{
+		Namespace: "team", Name: "storage-team",
+		Status: v1.AgentSetStatus{BoundReplicas: 1},
+	}
+	run := makeSourceRun("plan-big", "run-uid-big", now, []map[string]any{
+		{"id": "item-1", "title": "Direct specialist", "team": "storage-team"},
+		{"id": "item-2", "title": "Overflow missing team", "team": "missing-team"},
+		{"id": "item-3", "title": "Truncated A", "team": "storage-team"},
+		{"id": "item-4", "title": "Truncated B", "team": "storage-team"},
+	})
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&v1.WorkflowDispatch{}, &v1.WorkflowBacklog{}, &v1.WorkflowRun{}, &v1.AgentSet{}).
+		WithObjects(disp, defaultAS, specialistAS, run).Build()
+
+	recorder := events.NewFakeRecorder(32)
+	r := &Reconciler{Client: kube, Recorder: recorder, Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disp)}
+
+	// Pass 1 dispatches item-1 to storage-team, then hits MaxConcurrent=1.
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	var got v1.WorkflowDispatch
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+
+	bl1 := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: got.Status.ActiveBacklogs[0]}, bl1)).To(Succeed())
+	g.Expect(bl1.Spec.AgentSet).To(Equal("storage-team"))
+	g.Expect(bl1.Annotations[dispatchRequestedAgentSetAnnotation]).To(Equal("storage-team"))
+	g.Expect(bl1.Annotations[dispatchFallbackAnnotation]).To(BeEmpty())
+
+	// Finish item-1 so pass 2 dispatches item-2 (fallback -> default-team) and completes the run.
+	bl1.Status.Phase = v1.BacklogSucceeded
+	g.Expect(kube.Status().Update(t.Context(), bl1)).To(Succeed())
+
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+	g.Expect(got.Status.LastSourceRun).NotTo(BeNil())
+	g.Expect(got.Status.LastSourceRun.Dispatched).To(Equal(int32(2)))
+	g.Expect(got.Status.LastSourceRun.Skipped).To(Equal(int32(2)))
+	g.Expect(got.Status.LastSourceRun.Truncated).To(Equal(int32(2)))
+
+	bl2 := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: got.Status.ActiveBacklogs[0]}, bl2)).To(Succeed())
+	g.Expect(bl2.Spec.AgentSet).To(Equal("default-team"))
+	g.Expect(bl2.Annotations[dispatchRequestedAgentSetAnnotation]).To(Equal("missing-team"))
+	g.Expect(bl2.Annotations[dispatchFallbackAnnotation]).To(Equal("true"))
+
+	close(recorder.Events)
+	var truncatedEvents, unboundEvents int
+	for ev := range recorder.Events {
+		if strings.Contains(ev, "ItemsTruncated") {
+			truncatedEvents++
+		}
+		if strings.Contains(ev, "AgentSetUnbound") {
+			unboundEvents++
+		}
+	}
+	g.Expect(truncatedEvents).To(Equal(1))
+	g.Expect(unboundEvents).To(Equal(1))
 }
