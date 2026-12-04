@@ -139,6 +139,12 @@ type WorkflowScheduleSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	CarryForwardStep string `json:"carryForwardStep,omitempty"`
+	// TriggerNonce starts an immediate cycle when changed to a new non-empty
+	// value, bypassing interval, cooldown, and failure backoff while honoring
+	// suspend, maxCycles, and active-run concurrency.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	TriggerNonce string `json:"triggerNonce,omitempty"`
 }
 
 // WorkflowScheduleLastRun records the outcome of the latest settled cycle.
@@ -189,6 +195,10 @@ type WorkflowScheduleStatus struct {
 	// LastPublishedCommit records the latest confirmed Git landing across cycles.
 	// +optional
 	LastPublishedCommit string `json:"lastPublishedCommit,omitempty"`
+	// LastHandledTriggerNonce records the latest spec.triggerNonce value that
+	// launched a cycle.
+	// +optional
+	LastHandledTriggerNonce string `json:"lastHandledTriggerNonce,omitempty"`
 	// LastRun summarizes the latest completed cycle.
 	// +optional
 	LastRun *WorkflowScheduleLastRun `json:"lastRun,omitempty"`
@@ -205,6 +215,8 @@ type WorkflowScheduleStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=kslip
+// +kubebuilder:selectablefield:JSONPath=".spec.agentSet"
+// +kubebuilder:selectablefield:JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=".spec.mode"
 // +kubebuilder:printcolumn:name="Cycles",type=integer,JSONPath=".status.cycles"
 // +kubebuilder:printcolumn:name="Active",type=string,JSONPath=".status.activeRun"

@@ -473,3 +473,47 @@ func TestAgentPromptAllowsMaxInstructionsPlusContext(t *testing.T) {
 	g.Expect(len(prompt)).To(BeNumerically(">", 48<<10))
 	g.Expect(len(prompt)).To(BeNumerically("<=", maxPromptBytes))
 }
+
+func TestVerifierParamsApplyDefaultsAndRequireDeclaredParams(t *testing.T) {
+	g := NewWithT(t)
+	declared := []v1.VerifierParam{
+		{Name: "mode", Default: "canary"},
+		{Name: "target_env", Required: true},
+	}
+
+	// Missing required param fails cleanly.
+	missingStep := v1.WorkflowStep{
+		Name:   "check",
+		Verify: &v1.WorkflowVerifyStep{Verifier: "slo-probe"},
+	}
+	_, _, _, err := resolveVerifyInputs(missingStep, nil, declared)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring(`requires param "target_env"`))
+
+	// Supplying required param gets merged with declared default.
+	okStep := v1.WorkflowStep{
+		Name: "check",
+		Verify: &v1.WorkflowVerifyStep{
+			Verifier: "slo-probe",
+			Params:   map[string]string{"target_env": "prod"},
+		},
+	}
+	params, merged, encoded, err := resolveVerifyInputs(okStep, nil, declared)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(params).To(Equal(map[string]string{"mode": "canary", "target_env": "prod"}))
+	g.Expect(merged).To(HaveKeyWithValue("mode", "canary"))
+	g.Expect(merged).To(HaveKeyWithValue("target_env", "prod"))
+	g.Expect(string(encoded)).To(ContainSubstring(`"mode":"canary"`))
+
+	// Explicit step param overrides declared default.
+	overrideStep := v1.WorkflowStep{
+		Name: "check",
+		Verify: &v1.WorkflowVerifyStep{
+			Verifier: "slo-probe",
+			Params:   map[string]string{"mode": "full", "target_env": "staging"},
+		},
+	}
+	params, _, _, err = resolveVerifyInputs(overrideStep, nil, declared)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(params["mode"]).To(Equal("full"))
+}

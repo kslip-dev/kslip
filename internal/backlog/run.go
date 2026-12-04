@@ -24,6 +24,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -74,8 +75,19 @@ func (s backlogState) createRun(
 		}
 		return ctrl.Result{}, err
 	}
+	runLabels := map[string]string{
+		v1.LabelOwnerKind: "WorkflowBacklog",
+	}
+	if len(validation.IsValidLabelValue(b.Name)) == 0 {
+		runLabels[v1.LabelOwnerName] = b.Name
+		runLabels[v1.LabelBacklogName] = b.Name
+	}
+	if dispName := b.Labels[v1.LabelDispatchName]; dispName != "" && len(validation.IsValidLabelValue(dispName)) == 0 {
+		runLabels[v1.LabelDispatchName] = dispName
+	}
 	run := &v1.WorkflowRun{
 		Name: attempt.RunName, Namespace: b.Namespace, Finalizers: []string{runFinalizer},
+		Labels:          runLabels,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(b, v1.GroupVersion.WithKind("WorkflowBacklog"))},
 		Annotations:     map[string]string{recipeDigestAnnotation: digest, recipeNameAnnotation: item.Recipe.Name + "/" + item.Recipe.Key},
 		Spec:            spec,

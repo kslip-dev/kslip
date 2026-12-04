@@ -500,3 +500,76 @@ func TestScheduleCarryForwardStepAndDroppedEvent(t *testing.T) {
 	}
 	g.Expect(sawMissing).To(BeTrue())
 }
+
+func TestScheduleTriggerNonceLaunchesImmediateCycleAndStampsLabels(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	cm := &corev1.ConfigMap{
+		Namespace: "team", Name: "recipes", Immutable: new(true),
+		Data: map[string]string{"check.yaml": scopedRecipeYAML},
+	}
+	sched := &v1.WorkflowSchedule{
+		Namespace: "team", Name: "plan-loop", UID: types.UID("sched-nonce"),
+		Spec: v1.WorkflowScheduleSpec{
+			AgentSet:        "crew",
+			Mode:            v1.WorkflowScheduleContinuous,
+			CooldownSeconds: new(int32(900)),
+			Recipe:          v1.WorkflowRecipeReference{Name: "recipes", Key: "check.yaml"},
+		},
+		Status: v1.WorkflowScheduleStatus{
+			Cycles: 1,
+			LastRun: &v1.WorkflowScheduleLastRun{
+				Cycle:      1,
+				RunName:    "sched-sched-nonce-1",
+				Phase:      v1.WorkflowRunSucceeded,
+				FinishedAt: new(metav1.NewTime(now)),
+			},
+		},
+	}
+	kube := newScheduleClient(t, cm, sched)
+	r := &Reconciler{Client: kube, Recorder: events.NewFakeRecorder(16), Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sched)}
+
+	// Without TriggerNonce, schedule stays waiting for the 900s cooldown.
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.ActiveRun).To(BeEmpty())
+
+	// Setting TriggerNonce while suspended does NOT launch a cycle.
+	sched.Spec.Suspend = true
+	sched.Spec.TriggerNonce = "run-now-1"
+	g.Expect(kube.Update(t.Context(), sched)).To(Succeed())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.ActiveRun).To(BeEmpty())
+
+	// Unsuspending launches immediately, persists LastHandledTriggerNonce, and stamps lineage labels.
+	sched.Spec.Suspend = false
+	g.Expect(kube.Update(t.Context(), sched)).To(Succeed())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.Cycles).To(Equal(int64(2)))
+	g.Expect(sched.Status.ActiveRun).To(Equal("sched-sched-nonce-2"))
+	g.Expect(sched.Status.LastHandledTriggerNonce).To(Equal("run-now-1"))
+
+	run2 := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: "sched-sched-nonce-2"}, run2)).To(Succeed())
+	g.Expect(run2.Labels).To(HaveKeyWithValue(v1.LabelOwnerKind, "WorkflowSchedule"))
+	g.Expect(run2.Labels).To(HaveKeyWithValue(v1.LabelOwnerName, sched.Name))
+	g.Expect(run2.Labels).To(HaveKeyWithValue(v1.LabelScheduleName, sched.Name))
+
+	// Completing run2 with the same TriggerNonce returns to waiting for cooldown (does not re-fire).
+	run2.Status.Phase = v1.WorkflowRunSucceeded
+	g.Expect(kube.Status().Update(t.Context(), run2)).To(Succeed())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, sched)).To(Succeed())
+	g.Expect(sched.Status.ActiveRun).To(BeEmpty())
+	g.Expect(sched.Status.Cycles).To(Equal(int64(2)))
+}

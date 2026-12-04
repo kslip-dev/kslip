@@ -23,6 +23,9 @@ spec:
     - jsonPath: .status.boundReplicas
       name: Bound
       type: integer
+    - jsonPath: .status.currentReplicas
+      name: Current
+      type: integer
     - jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
@@ -190,6 +193,12 @@ spec:
                       description: Bound is the number of those claims that are bound.
                       format: int32
                       type: integer
+                    current:
+                      description: |-
+                        Current is the number of bound claims in the group whose Session pins
+                        the Agent's latest successful revision.
+                      format: int32
+                      type: integer
                     name:
                       description: Name of the group.
                       type: string
@@ -268,6 +277,12 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentReplicas:
+                description: |-
+                  CurrentReplicas is the number of bound claims across all groups whose
+                  Session pins the Agent's latest successful revision.
+                format: int32
+                type: integer
               observedGeneration:
                 description: ObservedGeneration is the generation of the set this
                   status describes.

@@ -116,3 +116,14 @@ backlogs, if another writer moves the target, the next run fails its base check
 and the backlog pauses. Set `spec.cancel: true` to stop the active child and
 retain the record. The backlog waits for the child to settle before it reports
 `Canceled` or `TimedOut`.
+
+## Status and lineage
+
+`status` reports `observedGeneration`, `phase`, `reason`, `message`,
+`conditions` (`Ready=True` once the backlog succeeds and `False` otherwise),
+timing fields, and per-item attempt records. Each retry attempt records its
+`retryKind` (`repair`, `target_advanced`, or `transient`), and each item
+reports `repairAttemptsUsed`, `targetAdvancedRetriesUsed`, and
+`transientRetriesUsed`. Every child `WorkflowRun` carries lineage labels
+(`kslip.dev/owner-kind: WorkflowBacklog`, `kslip.dev/owner-name`,
+`kslip.dev/backlog-name`, and any propagated `kslip.dev/dispatch-name`).

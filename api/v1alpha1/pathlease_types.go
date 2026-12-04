@@ -152,6 +152,31 @@ const (
 	ReasonLeaseNotHeld = "NotHeld"
 )
 
+// PathLeaseConflictKind classifies how two PathLeases conflict.
+// +kubebuilder:validation:Enum=WriteWrite;WriteRead;ReadWrite
+type PathLeaseConflictKind string
+
+const (
+	// PathLeaseConflictWriteWrite means both leases write to a common path.
+	PathLeaseConflictWriteWrite PathLeaseConflictKind = "WriteWrite"
+	// PathLeaseConflictWriteRead means this lease writes to a path an earlier lease reads.
+	PathLeaseConflictWriteRead PathLeaseConflictKind = "WriteRead"
+	// PathLeaseConflictReadWrite means this lease reads a path an earlier lease writes.
+	PathLeaseConflictReadWrite PathLeaseConflictKind = "ReadWrite"
+)
+
+// PathLeaseConflict explains why an earlier lease blocks or precedes this lease.
+type PathLeaseConflict struct {
+	// Lease names the earlier conflicting PathLease.
+	Lease string `json:"lease"`
+	// Kind classifies whether the intersection is WriteWrite, WriteRead, or ReadWrite.
+	Kind PathLeaseConflictKind `json:"kind"`
+	// Pattern is this lease's intersecting pattern.
+	Pattern PathPattern `json:"pattern"`
+	// ConflictingPattern is the earlier lease's intersecting pattern.
+	ConflictingPattern PathPattern `json:"conflictingPattern"`
+}
+
 // PathLeaseStatus reports where a PathLease stands among the leases it
 // conflicts with.
 type PathLeaseStatus struct {
@@ -183,6 +208,13 @@ type PathLeaseStatus struct {
 	// +optional
 	MergeAfter []string `json:"mergeAfter,omitempty"`
 
+	// Conflicts records the first intersecting pattern pair for up to 16
+	// earlier conflicting leases, in queue order.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Conflicts []PathLeaseConflict `json:"conflicts,omitempty"`
+
 	// Conditions report the state of the lease. Held is True while its work
 	// may proceed. MergeReady is True while it is held and no earlier
 	// conflicting lease remains.
@@ -200,6 +232,7 @@ type PathLeaseStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=kslip
 // +kubebuilder:selectablefield:JSONPath=".spec.repository"
+// +kubebuilder:selectablefield:JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Repository",type="string",JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Holder",type="string",JSONPath=".spec.holder"
 // +kubebuilder:printcolumn:name="Mode",type="string",JSONPath=".spec.mode"

@@ -88,7 +88,11 @@ func (s runState) acquireLease(
 		return false, err
 	}
 	err := kube.AcquireLease(ctx, change.LeaseRequest{
-		Key: key, Repository: inputs.repositoryKey, Reads: inputs.reads, Writes: inputs.writes,
+		Key:         key,
+		Repository:  inputs.repositoryKey,
+		Reads:       inputs.reads,
+		Writes:      inputs.writes,
+		Labels:      change.LeaseOwnerLabels("WorkflowRun", s.run.Name),
 		Annotations: map[string]string{leaseRunAnnotation: s.run.Name},
 	})
 	if errors.Is(err, change.ErrLeaseUnavailable) {
@@ -312,6 +316,9 @@ func (s runState) lease(step *v1.WorkflowStepStatus) (change.Kubernetes, change.
 	// The holder includes the run UID. Explicit ownership and cleanup keep
 	// foreground deletion from removing a lease during push readback.
 	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
-		Namespace: key.Namespace, Name: key.Name, Holder: key.Name, UID: step.LeaseUID,
+		Namespace: key.Namespace,
+		Name:      key.Name,
+		Holder:    change.FormatLeaseHolder("WorkflowRun", s.run.Name, s.run.UID, step.Name),
+		UID:       step.LeaseUID,
 	}
 }

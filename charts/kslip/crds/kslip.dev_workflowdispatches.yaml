@@ -222,6 +222,13 @@ spec:
                 description: Source identifies the upstream WorkflowRuns and output
                   array to fan out.
                 properties:
+                  backlogName:
+                    description: |-
+                      BacklogName selects WorkflowRuns controlled by the named WorkflowBacklog in
+                      the dispatch's namespace. Mutually exclusive with scheduleName and selector.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
                   itemsField:
                     description: ItemsField names the top-level JSON array field in
                       the step output.
@@ -231,14 +238,14 @@ spec:
                   scheduleName:
                     description: |-
                       ScheduleName selects WorkflowRuns controlled by the named WorkflowSchedule in
-                      the dispatch's namespace. Mutually exclusive with selector.
+                      the dispatch's namespace. Mutually exclusive with backlogName and selector.
                     maxLength: 253
                     minLength: 1
                     type: string
                   selector:
                     description: |-
                       Selector matches WorkflowRuns in the dispatch's namespace by label.
-                      Mutually exclusive with scheduleName.
+                      Mutually exclusive with scheduleName and backlogName.
                     properties:
                       matchExpressions:
                         description: matchExpressions is a list of label selector
@@ -294,8 +301,12 @@ spec:
                 - step
                 type: object
                 x-kubernetes-validations:
-                - message: set scheduleName or selector
-                  rule: has(self.scheduleName)!=has(self.selector)
+                - message: set a source
+                  rule: has(self.scheduleName)||has(self.backlogName)||has(self.selector)
+                - message: one source
+                  rule: '!(has(self.scheduleName)&&(has(self.backlogName)||has(self.selector)))'
+                - message: one source
+                  rule: '!(has(self.backlogName)&&has(self.selector))'
               suspend:
                 default: false
                 description: Suspend pauses dispatching new WorkflowBacklogs while
@@ -502,6 +513,9 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .spec.defaultAgentSet
+    - jsonPath: .spec.repository
     served: true
     storage: true
     subresources:

@@ -19,6 +19,7 @@ package change
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,4 +239,43 @@ func TestRenewLeasePreservesSchedulingStatusAndRequiresFreshMergeAuthorization(t
 	status, err = kube.RenewLease(ctx, key)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(status).To(Equal(LeaseStatus{Held: true, MergeReady: true}))
+}
+
+func TestFormatLeaseHolderLabelsAndLegacyHolderCompatibility(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	holder := FormatLeaseHolder("WorkflowRun", "checkout-rounding", "run-uid-1", "repo")
+	g.Expect(holder).To(Equal("WorkflowRun/checkout-rounding/run-uid-1/repo"))
+
+	longHolder := FormatLeaseHolder("WorkflowRun", strings.Repeat("a", 260), "run-uid-1", "repo")
+	g.Expect(len(longHolder)).To(Equal(maxLeaseHolderLength))
+	g.Expect(longHolder).To(HaveSuffix("/run-uid-1/repo"))
+
+	labels := LeaseOwnerLabels("Change", "cart-fix")
+	g.Expect(labels).To(Equal(map[string]string{
+		kslipv1alpha1.LabelOwnerKind: "Change",
+		kslipv1alpha1.LabelOwnerName: "cart-fix",
+	}))
+	longLabels := LeaseOwnerLabels("Change", strings.Repeat("b", 70))
+	g.Expect(longLabels).To(Equal(map[string]string{
+		kslipv1alpha1.LabelOwnerKind: "Change",
+	}))
+
+	// A pre-upgrade lease with name-only Holder is still recognized when UID matches.
+	legacyLease := &kslipv1alpha1.PathLease{
+		Namespace: "team", Name: "workflow-uid-lease-repository", UID: "lease-uid-legacy",
+		Spec: kslipv1alpha1.PathLeaseSpec{
+			Holder: "workflow-uid-lease-repository",
+		},
+	}
+	kube := changeKubernetes(t, legacyLease)
+	got, err := kube.ownedLease(ctx, LeaseKey{
+		Namespace: "team",
+		Name:      "workflow-uid-lease-repository",
+		Holder:    "WorkflowRun/checkout/uid/repo",
+		UID:       "lease-uid-legacy",
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(got.UID).To(Equal(legacyLease.UID))
 }

@@ -37,7 +37,7 @@ func TestVerifierSourceIsolation(t *testing.T) {
 	evidence := &v1.WorkflowVerification{Image: testVerifierImagePrefix + strings.Repeat("b", 64), CandidateCommit: strings.Repeat("a", 40)}
 	spec := s.run.Spec.Steps[1]
 	spec.Verify.Params = map[string]string{"specDigestSha256": strings.Repeat("b", 64), "ignore": "data"}
-	job := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, nil, nil)
+	job := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil)
 	g.Expect(job.Spec.Template.Labels).To(HaveKeyWithValue("kslip.dev/component", "verifier"))
 	pod := job.Spec.Template.Spec
 	g.Expect(pod.RuntimeClassName).To(HaveValue(Equal("gvisor")))
@@ -58,14 +58,14 @@ func TestVerifierSourceIsolation(t *testing.T) {
 	g.Expect(pod.Volumes[2].ConfigMap.Name).To(Equal("source-ca"))
 
 	evidence.CandidateCommit = ""
-	probe := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, nil, nil).Spec.Template.Spec
+	probe := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil).Spec.Template.Spec
 	g.Expect(probe.InitContainers).To(BeEmpty())
 	g.Expect(probe.ServiceAccountName).To(BeEmpty())
 	g.Expect(probe.RuntimeClassName).To(HaveValue(Equal("gvisor")))
 
 	s.VerifierPods = VerifierPodOptions{}
 	evidence.CandidateCommit = strings.Repeat("a", 40)
-	plain := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, nil, nil).Spec.Template.Spec
+	plain := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil).Spec.Template.Spec
 	g.Expect(plain.InitContainers).To(BeEmpty())
 	g.Expect(plain.Volumes).To(BeEmpty())
 	g.Expect(plain.RuntimeClassName).To(BeNil())

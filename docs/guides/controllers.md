@@ -14,6 +14,7 @@ custom readiness fields:
 | `AgentSet` | `Ready=True` (`AllClaimsBound`) | Every declared seat exists and is bound. |
 | `PathLease` | `Held=True` / `MergeReady=True` | Work may start (`Held`); work may merge (`MergeReady`). |
 | `WorkflowRun` | `Ready=True` | Run succeeded; `Ready=False` reports the active or failure reason. |
+| `WorkflowBacklog` | `Ready=True` | Backlog succeeded; `Ready=False` reports `Running`, `WaitingForRetry`, `Paused`, `ItemBlocked`, `InvalidRecipe`, `Canceled`, or `DeadlineExceeded`. |
 | `WorkflowSchedule` | `Ready=True` | Schedule is `Running`, `Scheduled`, or `Completed`; `False` on `Suspended`, `InvalidSchedule`, or `InvalidRecipe`. |
 | `WorkflowDispatch` | `Ready=True` | Dispatch is `Watching` or `AtCapacity`; `False` on `Suspended` or `InvalidDispatch`. |
 

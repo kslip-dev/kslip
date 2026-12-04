@@ -27,6 +27,7 @@ spec:
 | `description` | Optional summary of what the verifier checks. |
 | `allowedNamespaces` | Optional list of up to 64 namespaces permitted to reference this Verifier. Empty allows every namespace. |
 | `defaultTimeoutSeconds` | Optional Job timeout in seconds (1 to 3600) applied when a `WorkflowRun` verify step omits `timeoutSeconds`. Defaults to 600. |
+| `params` | Optional list of up to 32 named `KSLIP_PARAM_<NAME>` parameter definitions (`name`, `description`, `required`, `default`). Default values are injected into verifier Jobs when a step omits them, and steps missing a `required` parameter fail with `InvalidInputs`. |
 
 ## Resolution
 

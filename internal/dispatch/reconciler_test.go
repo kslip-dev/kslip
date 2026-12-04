@@ -249,11 +249,15 @@ func TestSelectAgentSetAndMatchesSourceAndInvalidBacklog(t *testing.T) {
 			Controller: new(true),
 		}},
 	}
-	g.Expect(matchesSource(v1.WorkflowDispatchSource{ScheduleName: "nightly"}, foreignOwner)).To(BeFalse())
+	g.Expect(matchesSource(&v1.WorkflowDispatch{
+		Spec: v1.WorkflowDispatchSpec{Source: v1.WorkflowDispatchSource{ScheduleName: "nightly"}},
+	}, foreignOwner)).To(BeFalse())
 
 	kslipOwner := foreignOwner.DeepCopy()
 	kslipOwner.OwnerReferences[0].APIVersion = v1.GroupVersion.String()
-	g.Expect(matchesSource(v1.WorkflowDispatchSource{ScheduleName: "nightly"}, kslipOwner)).To(BeTrue())
+	g.Expect(matchesSource(&v1.WorkflowDispatch{
+		Spec: v1.WorkflowDispatchSpec{Source: v1.WorkflowDispatchSource{ScheduleName: "nightly"}},
+	}, kslipOwner)).To(BeTrue())
 
 	// Forbidden error on WorkflowBacklog Create sets Ready=False instead of returning a transient error.
 	scheme := newTestScheme(t)
@@ -574,4 +578,69 @@ func TestDispatchTruncationEventAndFallbackAttribution(t *testing.T) {
 	}
 	g.Expect(truncatedEvents).To(Equal(1))
 	g.Expect(unboundEvents).To(Equal(1))
+}
+
+func TestDispatchBacklogNameSourceAndSelfLoopGuard(t *testing.T) {
+	g := NewWithT(t)
+	scheme := newTestScheme(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	bl := &v1.WorkflowBacklog{Namespace: "team", Name: "upstream-plan", UID: types.UID("bl-up-1")}
+	disp := &v1.WorkflowDispatch{
+		Namespace: "team", Name: "fanout-from-backlog", UID: types.UID("disp-uid-bl"),
+		Spec: v1.WorkflowDispatchSpec{
+			Source: v1.WorkflowDispatchSource{
+				BacklogName: bl.Name,
+				Step:        "plan",
+				ItemsField:  "items",
+			},
+			DefaultAgentSet: "default-team",
+			Recipe:          v1.WorkflowRecipeReference{Name: "recipes", Key: "work.yaml"},
+			InputMappings:   map[string]string{"task": "title"},
+		},
+	}
+	as := &v1.AgentSet{
+		Namespace: "team", Name: "default-team",
+		Status: v1.AgentSetStatus{BoundReplicas: 2},
+	}
+
+	// Matching run controlled by the upstream WorkflowBacklog.
+	upstreamRun := makeSourceRun("backlog-up-1", "run-uid-bl-1", now, []map[string]any{
+		{"id": "t1", "title": "Build worker"},
+	})
+	upstreamRun.Labels = map[string]string{v1.LabelBacklogName: bl.Name}
+	upstreamRun.OwnerReferences = []metav1.OwnerReference{
+		*metav1.NewControllerRef(bl, v1.GroupVersion.WithKind("WorkflowBacklog")),
+	}
+
+	// Self-owned run carrying this dispatch's own label must be skipped to prevent loops.
+	selfLoopRun := makeSourceRun("self-loop-run", "run-uid-self", now.Add(time.Second), []map[string]any{
+		{"id": "t2", "title": "Should never loop"},
+	})
+	selfLoopRun.Labels = map[string]string{v1.LabelDispatchName: disp.Name}
+	selfLoopRun.OwnerReferences = []metav1.OwnerReference{
+		*metav1.NewControllerRef(bl, v1.GroupVersion.WithKind("WorkflowBacklog")),
+	}
+
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&v1.WorkflowDispatch{}, &v1.WorkflowBacklog{}, &v1.WorkflowRun{}, &v1.AgentSet{}).
+		WithObjects(disp, as, upstreamRun, selfLoopRun).Build()
+
+	r := &Reconciler{Client: kube, Recorder: events.NewFakeRecorder(16), Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disp)}
+
+	_, err := r.Reconcile(t.Context(), req)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	var got v1.WorkflowDispatch
+	g.Expect(kube.Get(t.Context(), req.NamespacedName, &got)).To(Succeed())
+	g.Expect(got.Status.DispatchedRuns).To(Equal(int64(1)))
+	g.Expect(got.Status.DispatchedItems).To(Equal(int64(1)))
+	g.Expect(got.Status.ActiveBacklogs).To(HaveLen(1))
+
+	spawned := &v1.WorkflowBacklog{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: got.Status.ActiveBacklogs[0]}, spawned)).To(Succeed())
+	g.Expect(spawned.Labels).To(HaveKeyWithValue(v1.LabelOwnerKind, "WorkflowDispatch"))
+	g.Expect(spawned.Labels).To(HaveKeyWithValue(v1.LabelOwnerName, disp.Name))
+	g.Expect(spawned.Labels).To(HaveKeyWithValue(v1.LabelDispatchName, disp.Name))
 }

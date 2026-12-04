@@ -49,7 +49,7 @@ const (
 	waitInterval       = 5 * time.Second
 	reconcileSoon      = time.Millisecond
 	maxMessage         = 1024
-	leaseRunAnnotation = "kslip.dev/workflow-run"
+	leaseRunAnnotation = v1.AnnotationWorkflowRun
 )
 
 // Reconciler advances a run from durable step results and side-effect intents.

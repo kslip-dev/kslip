@@ -207,6 +207,13 @@ spec:
                 maxLength: 255
                 minLength: 1
                 type: string
+              triggerNonce:
+                description: |-
+                  TriggerNonce starts an immediate cycle when changed to a new non-empty
+                  value, bypassing interval, cooldown, and failure backoff while honoring
+                  suspend, maxCycles, and active-run concurrency.
+                maxLength: 64
+                type: string
             required:
             - agentSet
             - recipe
@@ -296,6 +303,11 @@ spec:
                 description: Cycles counts the total cycles started by this schedule.
                 format: int64
                 type: integer
+              lastHandledTriggerNonce:
+                description: |-
+                  LastHandledTriggerNonce records the latest spec.triggerNonce value that
+                  launched a cycle.
+                type: string
               lastPublishedCommit:
                 description: LastPublishedCommit records the latest confirmed Git
                   landing across cycles.
@@ -372,6 +384,9 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .spec.agentSet
+    - jsonPath: .spec.repository
     served: true
     storage: true
     subresources:

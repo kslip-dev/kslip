@@ -231,6 +231,47 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              conflicts:
+                description: |-
+                  Conflicts records the first intersecting pattern pair for up to 16
+                  earlier conflicting leases, in queue order.
+                items:
+                  description: PathLeaseConflict explains why an earlier lease blocks
+                    or precedes this lease.
+                  properties:
+                    conflictingPattern:
+                      description: ConflictingPattern is the earlier lease's intersecting
+                        pattern.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*$
+                      type: string
+                    kind:
+                      description: Kind classifies whether the intersection is WriteWrite,
+                        WriteRead, or ReadWrite.
+                      enum:
+                      - WriteWrite
+                      - WriteRead
+                      - ReadWrite
+                      type: string
+                    lease:
+                      description: Lease names the earlier conflicting PathLease.
+                      type: string
+                    pattern:
+                      description: Pattern is this lease's intersecting pattern.
+                      maxLength: 256
+                      minLength: 1
+                      pattern: ^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))*$
+                      type: string
+                  required:
+                  - conflictingPattern
+                  - kind
+                  - lease
+                  - pattern
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               mergeAfter:
                 description: |-
                   MergeAfter names the earlier leases whose work merges before this
@@ -275,6 +316,7 @@ spec:
         type: object
     selectableFields:
     - jsonPath: .spec.repository
+    - jsonPath: .status.phase
     served: true
     storage: true
     subresources:

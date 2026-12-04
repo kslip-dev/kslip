@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -308,4 +309,102 @@ func TestBacklogReconcilerInvalidSpecRunLostAndDeadlineStop(t *testing.T) {
 	g.Expect(bl.Status.Phase).To(Equal(v1.BacklogTimedOut))
 	g.Expect(bl.Status.Reason).To(Equal("DeadlineExceeded"))
 	g.Expect(strings.TrimSpace(outcomeMessage(&v1.WorkflowBacklogAttempt{Phase: v1.WorkflowRunSucceeded}, true))).NotTo(BeEmpty())
+}
+
+func TestBacklogConditionsRetryKindAndLineageLabels(t *testing.T) {
+	g := NewWithT(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	cm := recipeConfigMap("team", "recipes", "work.yaml", simpleScopedRecipe)
+	bl := &v1.WorkflowBacklog{
+		Namespace:         "team",
+		Name:              "track-1",
+		UID:               types.UID("bl-cond-1"),
+		Generation:        3,
+		CreationTimestamp: metav1.NewTime(now),
+		Labels:            map[string]string{v1.LabelDispatchName: "fanout-a"},
+		Finalizers:        []string{backlogFinalizer},
+		Spec: v1.WorkflowBacklogSpec{
+			AgentSet:       "crew",
+			TimeoutSeconds: 600,
+			Items: []v1.WorkflowBacklogItem{{
+				Name:                    "first",
+				Recipe:                  v1.WorkflowRecipeReference{Name: "recipes", Key: "work.yaml"},
+				RepairAttempts:          1,
+				TransientRetries:        1,
+				TransientBackoffSeconds: new(int32(0)),
+			}},
+		},
+	}
+	kube := newBacklogFakeClient(t, cm, bl)
+	r := &Reconciler{Client: kube, Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(bl)}
+
+	reconcileN := func(n int) {
+		for range n {
+			_, err := r.Reconcile(t.Context(), req)
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		g.Expect(kube.Get(t.Context(), req.NamespacedName, bl)).To(Succeed())
+	}
+
+	// Start initial attempt: Ready=False (Running), ObservedGeneration=3, child run carries lineage labels.
+	reconcileN(3)
+	g.Expect(bl.Status.ObservedGeneration).To(Equal(int64(3)))
+	ready := meta.FindStatusCondition(bl.Status.Conditions, v1.WorkflowBacklogConditionReady)
+	g.Expect(ready).NotTo(BeNil())
+	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(ready.Reason).To(Equal(v1.BacklogRunning))
+	g.Expect(bl.Status.Items[0].Attempts).To(HaveLen(1))
+	g.Expect(bl.Status.Items[0].Attempts[0].RetryKind).To(BeEmpty())
+
+	run1 := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: bl.Status.Items[0].Attempts[0].RunName}, run1)).To(Succeed())
+	g.Expect(run1.Labels).To(HaveKeyWithValue(v1.LabelOwnerKind, "WorkflowBacklog"))
+	g.Expect(run1.Labels).To(HaveKeyWithValue(v1.LabelOwnerName, "track-1"))
+	g.Expect(run1.Labels).To(HaveKeyWithValue(v1.LabelBacklogName, "track-1"))
+	g.Expect(run1.Labels).To(HaveKeyWithValue(v1.LabelDispatchName, "fanout-a"))
+
+	// Attempt 1 fails with VerificationRejected -> Attempt 2 gets RetryKind=repair and RepairAttemptsUsed=1.
+	run1.Status.Phase = v1.WorkflowRunFailed
+	run1.Status.Reason = reasonVerificationRejected
+	g.Expect(kube.Status().Update(t.Context(), run1)).To(Succeed())
+	reconcileN(3)
+	g.Expect(bl.Status.Items[0].Attempts).To(HaveLen(2))
+	g.Expect(bl.Status.Items[0].Attempts[1].RetryKind).To(Equal(v1.BacklogRetryRepair))
+	g.Expect(bl.Status.Items[0].RepairAttemptsUsed).To(Equal(int32(1)))
+
+	// Attempt 2 fails with TargetAdvanced -> Attempt 3 gets RetryKind=target_advanced and TargetAdvancedRetriesUsed=1.
+	run2 := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: bl.Status.Items[0].Attempts[1].RunName}, run2)).To(Succeed())
+	run2.Status.Phase = v1.WorkflowRunFailed
+	run2.Status.Reason = reasonTargetAdvanced
+	g.Expect(kube.Status().Update(t.Context(), run2)).To(Succeed())
+	reconcileN(3)
+	g.Expect(bl.Status.Items[0].Attempts).To(HaveLen(3))
+	g.Expect(bl.Status.Items[0].Attempts[2].RetryKind).To(Equal(v1.BacklogRetryTargetAdvanced))
+	g.Expect(bl.Status.Items[0].TargetAdvancedRetriesUsed).To(Equal(int32(1)))
+
+	// Attempt 3 fails with VerificationInfrastructureError -> Attempt 4 gets RetryKind=transient and TransientRetriesUsed=1.
+	run3 := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: bl.Status.Items[0].Attempts[2].RunName}, run3)).To(Succeed())
+	run3.Status.Phase = v1.WorkflowRunFailed
+	run3.Status.Reason = reasonVerificationInfrastructureError
+	g.Expect(kube.Status().Update(t.Context(), run3)).To(Succeed())
+	reconcileN(3)
+	g.Expect(bl.Status.Items[0].Attempts).To(HaveLen(4))
+	g.Expect(bl.Status.Items[0].Attempts[3].RetryKind).To(Equal(v1.BacklogRetryTransient))
+	g.Expect(bl.Status.Items[0].TransientRetriesUsed).To(Equal(int32(1)))
+
+	// Attempt 4 succeeds -> Ready=True (Completed).
+	run4 := &v1.WorkflowRun{}
+	g.Expect(kube.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: bl.Status.Items[0].Attempts[3].RunName}, run4)).To(Succeed())
+	run4.Status.Phase = v1.WorkflowRunSucceeded
+	g.Expect(kube.Status().Update(t.Context(), run4)).To(Succeed())
+	reconcileN(2)
+	g.Expect(bl.Status.Phase).To(Equal(v1.BacklogSucceeded))
+	ready = meta.FindStatusCondition(bl.Status.Conditions, v1.WorkflowBacklogConditionReady)
+	g.Expect(ready).NotTo(BeNil())
+	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(ready.Reason).To(Equal("Completed"))
 }

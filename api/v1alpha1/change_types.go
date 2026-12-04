@@ -248,6 +248,9 @@ type ChangeStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=kslip
+// +kubebuilder:selectablefield:JSONPath=".spec.agentSet"
+// +kubebuilder:selectablefield:JSONPath=".spec.repository"
+// +kubebuilder:selectablefield:JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Repository",type=string,JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="Base",type=string,JSONPath=".spec.baseBranch"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"

@@ -18,6 +18,25 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// VerifierParam declares a named KSLIP_PARAM_<NAME> input accepted by a Verifier image.
+type VerifierParam struct {
+	// Name is the parameter key exposed as KSLIP_PARAM_<UPPER(NAME)>.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]{0,62}$`
+	Name string `json:"name"`
+	// Description explains how the verifier uses this parameter.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	Description string `json:"description,omitempty"`
+	// Required rejects WorkflowRun verify steps that omit this parameter from
+	// both verify.params and inputsFrom (unless Default is non-empty).
+	// +optional
+	Required bool `json:"required,omitempty"`
+	// Default supplies a fallback parameter value when a step omits this key.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Default string `json:"default,omitempty"`
+}
+
 // VerifierSpec declares a trusted, digest-pinned verification Job image.
 type VerifierSpec struct {
 	// Image is an OCI image reference pinned by a sha256 digest.
@@ -41,6 +60,13 @@ type VerifierSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=3600
 	DefaultTimeoutSeconds int32 `json:"defaultTimeoutSeconds,omitempty"`
+	// Params documents optional and required KSLIP_PARAM_<NAME> inputs accepted
+	// by this verifier and supplies default values when a step omits them.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	Params []VerifierParam `json:"params,omitempty"`
 }
 
 // Verifier registers an operator-trusted verification Job image by digest.

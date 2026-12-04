@@ -107,6 +107,9 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				return ctrl.Result{}, err
 			}
 			switch outcome {
+			case claimBoundCurrent:
+				groupStatus.Bound++
+				groupStatus.Current++
 			case claimBound:
 				groupStatus.Bound++
 			case claimNameTaken:
@@ -116,6 +119,7 @@ func (r *AgentSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		status.Claims = append(status.Claims, groupStatus)
 		status.Replicas += groupStatus.Replicas
 		status.BoundReplicas += groupStatus.Bound
+		status.CurrentReplicas += groupStatus.Current
 	}
 
 	// Claims the set no longer declares: a group that was removed, or indexes
@@ -181,8 +185,12 @@ type claimOutcome int
 const (
 	// claimPending means the claim exists, or is on its way, and is unbound.
 	claimPending claimOutcome = iota
-	// claimBound means the claim exists and is bound.
+	// claimBound means the claim exists and is bound, but its Session is not on
+	// the latest Agent revision.
 	claimBound
+	// claimBoundCurrent means the claim exists, is bound, and pins the latest
+	// successful Agent revision.
+	claimBoundCurrent
 	// claimNameTaken means a claim the set does not own holds the name.
 	claimNameTaken
 )
@@ -254,6 +262,9 @@ func (r *AgentSetReconciler) ensureClaim(
 		}
 	}
 	if current.Status.Phase == kslipv1alpha1.AgentClaimBound {
+		if meta.IsStatusConditionTrue(current.Status.Conditions, kslipv1alpha1.AgentClaimConditionRevisionCurrent) {
+			return claimBoundCurrent, nil
+		}
 		return claimBound, nil
 	}
 	return claimPending, nil
@@ -373,6 +384,8 @@ func (r *AgentSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			after := update.ObjectNew.(*kslipv1alpha1.AgentClaim)
 			return before.Generation != after.Generation ||
 				before.Status.Phase != after.Status.Phase ||
+				meta.IsStatusConditionTrue(before.Status.Conditions, kslipv1alpha1.AgentClaimConditionRevisionCurrent) !=
+					meta.IsStatusConditionTrue(after.Status.Conditions, kslipv1alpha1.AgentClaimConditionRevisionCurrent) ||
 				before.DeletionTimestamp.IsZero() != after.DeletionTimestamp.IsZero() ||
 				!maps.Equal(before.Labels, after.Labels) ||
 				!maps.Equal(before.Annotations, after.Annotations) ||
