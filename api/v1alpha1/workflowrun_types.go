@@ -410,6 +410,18 @@ type WorkflowStepStatus struct {
 	// LandedCommit is the candidate SHA confirmed on the target branch.
 	// +optional
 	LandedCommit string `json:"landedCommit,omitempty"`
+	// OutsidePaths lists up to 64 changed paths outside the lease's declared
+	// writes when a landing step fails with OutsideLease.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	OutsidePaths []string `json:"outsidePaths,omitempty"`
+	// ConflictingPaths lists up to 64 protected paths modified by target branch
+	// commits since BaseCommit when disjoint rebase fails with TargetAdvanced.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	ConflictingPaths []string `json:"conflictingPaths,omitempty"`
 	// Output is the bounded JSON object returned by the step.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

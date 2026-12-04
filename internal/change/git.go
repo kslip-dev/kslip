@@ -145,6 +145,11 @@ type MergeResult struct {
 	AlreadyLanded bool
 	// PushStarted reports whether a local push process started, even on error.
 	PushStarted bool
+	// ConflictingPaths lists up to 64 protected paths modified by the target
+	// branch since ExpectedBase when disjoint rebase refuses to replay.
+	ConflictingPaths []string
+	// ConflictingPathsTruncated reports that more than 64 protected paths collided.
+	ConflictingPathsTruncated bool
 }
 
 // GitMerger merges task branches using the controller's Git credentials.
@@ -234,12 +239,19 @@ func (a *GitMerger) merge(ctx context.Context, in MergeInput, writes []v1.PathPa
 			if !in.AllowDisjointRebase || len(writes) == 0 {
 				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
 			}
-			rebased, ok, rebaseErr := repo.rebaseDisjoint(ctx, in.ExpectedBase, baseCommit, taskCommit, writes, in.ProtectedPaths)
+			rebased, ok, conflicts, truncated, rebaseErr := repo.rebaseDisjoint(
+				ctx, in.ExpectedBase, baseCommit, taskCommit, writes, in.ProtectedPaths,
+			)
 			if rebaseErr != nil {
 				return MergeResult{}, rebaseErr
 			}
 			if !ok {
-				return MergeResult{BaseCommit: baseCommit, Moved: true}, nil
+				return MergeResult{
+					BaseCommit:                baseCommit,
+					Moved:                     true,
+					ConflictingPaths:          conflicts,
+					ConflictingPathsTruncated: truncated,
+				}, nil
 			}
 			return a.push(ctx, repo, in, base, baseCommit, rebased, true)
 		}
@@ -628,54 +640,54 @@ func (repo gitRepository) checkPush(ctx context.Context, ref, oldBase, taskCommi
 func (repo gitRepository) rebaseDisjoint(
 	ctx context.Context, expectedBase, liveBase, taskCommit string,
 	writes, protected []v1.PathPattern,
-) (string, bool, error) {
+) (string, bool, []string, bool, error) {
 	if taskCommit == expectedBase {
-		return "", false, ErrCandidateUnchanged
+		return "", false, nil, false, ErrCandidateUnchanged
 	}
 	targetForward, err := repo.hasAncestor(ctx, liveBase, expectedBase)
 	if err != nil || !targetForward {
-		return "", false, err
+		return "", false, nil, false, err
 	}
 	candidateForward, err := repo.hasAncestor(ctx, taskCommit, expectedBase)
 	if err != nil || !candidateForward {
-		return "", false, err
+		return "", false, nil, false, err
 	}
 	alreadyOnLiveBase, err := repo.hasAncestor(ctx, taskCommit, liveBase)
 	if err != nil || alreadyOnLiveBase {
-		return "", false, err
+		return "", false, nil, false, err
 	}
 	if err := repo.checkChangedPaths(ctx, expectedBase, taskCommit, writes); err != nil {
-		return "", false, err
+		return "", false, nil, false, err
 	}
 	checkPatterns := protected
 	if len(checkPatterns) == 0 {
 		checkPatterns = writes
 	}
-	disjoint, err := repo.checkDisjointPaths(ctx, expectedBase, liveBase, checkPatterns)
-	if err != nil || !disjoint {
-		return "", false, err
+	conflicts, truncated, err := repo.checkDisjointPaths(ctx, expectedBase, liveBase, checkPatterns)
+	if err != nil || len(conflicts) > 0 {
+		return "", false, conflicts, truncated, err
 	}
 	treeOut, err := repo.run(ctx, "merge-tree", "--write-tree", "--merge-base="+expectedBase, liveBase, taskCommit)
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
 			// Real merge conflict: fall back to TargetAdvanced.
-			return "", false, nil
+			return "", false, nil, false, nil
 		}
-		return "", false, fmt.Errorf("merge-tree disjoint rebase: %w", err)
+		return "", false, nil, false, fmt.Errorf("merge-tree disjoint rebase: %w", err)
 	}
 	treeOID, _, _ := strings.Cut(treeOut, "\n")
 	treeOID = strings.TrimSpace(treeOID)
 	if !ValidCommit(treeOID) {
-		return "", false, fmt.Errorf("merge-tree produced invalid tree OID %q", treeOID)
+		return "", false, nil, false, fmt.Errorf("merge-tree produced invalid tree OID %q", treeOID)
 	}
 	rebased, err := repo.createRebasedCommit(ctx, liveBase, taskCommit, treeOID)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, false, err
 	}
 	if err := repo.checkChangedPaths(ctx, liveBase, rebased, writes); err != nil {
-		return "", false, err
+		return "", false, nil, false, err
 	}
-	return rebased, true, nil
+	return rebased, true, nil, false, nil
 }
 
 func (repo gitRepository) createRebasedCommit(ctx context.Context, parent, sourceCommit, treeOID string) (string, error) {

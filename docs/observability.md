@@ -111,7 +111,7 @@ unit/type suffixes (`_total`, `_seconds`).
 | `kslip.workflow.schedule.cycles` | `kslip_workflow_schedule_cycles_total` | Counter | `{cycle}` | `mode`, `phase`, `reason` | Completed WorkflowSchedule cycles by mode (`Interval`, `Continuous`). |
 | `kslip.workflow.schedule.cycle.duration` | `kslip_workflow_schedule_cycle_duration_seconds` | Histogram | `s` | `mode`, `phase` | Duration of completed WorkflowSchedule cycles. |
 | `kslip.workflow.dispatch.runs` | `kslip_workflow_dispatch_runs_total` | Counter | `{run}` | `outcome` | Source WorkflowRuns evaluated by WorkflowDispatch (`processed`, `empty_or_invalid`). |
-| `kslip.workflow.dispatch.items` | `kslip_workflow_dispatch_items_total` | Counter | `{item}` | `outcome`, `skip_reason` | Items evaluated by WorkflowDispatch (`dispatched` or `skipped` with `duplicate_key`, `agentset_unavailable`, `invalid_lease`). |
+| `kslip.workflow.dispatch.items` | `kslip_workflow_dispatch_items_total` | Counter | `{item}` | `outcome`, `skip_reason` | Items evaluated by WorkflowDispatch (`dispatched` or `skipped` with `duplicate_key`, `agentset_unavailable`, `invalid_lease`, `max_items_exceeded`). |
 | `kslip.kagent.session.request.duration` | `kslip_kagent_session_request_duration_seconds` | Histogram | `s` | `operation`, `error.type` | Latency of kagent Session gRPC operations (`create`, `get`, `delete`, `revert`). |
 
 ### Cache-backed cluster inventory gauges

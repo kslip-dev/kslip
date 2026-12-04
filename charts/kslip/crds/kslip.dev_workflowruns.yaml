@@ -718,6 +718,15 @@ spec:
                     claimName:
                       description: ClaimName names the selected seat.
                       type: string
+                    conflictingPaths:
+                      description: |-
+                        ConflictingPaths lists up to 64 protected paths modified by target branch
+                        commits since BaseCommit when disjoint rebase fails with TargetAdvanced.
+                      items:
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
                     finishedAt:
                       description: FinishedAt is when the step reached a terminal
                         phase.
@@ -741,6 +750,15 @@ spec:
                         step.
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
+                    outsidePaths:
+                      description: |-
+                        OutsidePaths lists up to 64 changed paths outside the lease's declared
+                        writes when a landing step fails with OutsideLease.
+                      items:
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
                     phase:
                       description: Phase is the state of this step.
                       enum:

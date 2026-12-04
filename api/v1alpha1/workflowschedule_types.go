@@ -53,6 +53,7 @@ const WorkflowScheduleConditionReady = "Ready"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scope)&&has(self.repository))",message="set at most one of scope and repository"
 // +kubebuilder:validation:XValidation:rule="!has(self.gitCredentialsSecretRef)||has(self.repository)",message="credentials need repo"
 // +kubebuilder:validation:XValidation:rule="self.mode=='Continuous'||has(self.intervalSeconds)",message="intervalSeconds required"
+// +kubebuilder:validation:XValidation:rule="!has(self.carryForwardStep)||self.carryForwardOutput",message="needs carryForwardOutput"
 type WorkflowScheduleSpec struct {
 	// AgentSet names the team in the schedule's namespace.
 	// +kubebuilder:validation:MinLength=1
@@ -126,11 +127,18 @@ type WorkflowScheduleSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=50
 	HistoryLimit int32 `json:"historyLimit,omitempty"`
-	// CarryForwardOutput passes the previous cycle's bounded last-step JSON output
+	// CarryForwardOutput passes the previous cycle's bounded JSON output
 	// and outcome into the next cycle's recipe context as priorCycle.
 	// +optional
 	// +kubebuilder:default=false
 	CarryForwardOutput bool `json:"carryForwardOutput,omitempty"`
+	// CarryForwardStep names the WorkflowRun step whose JSON output is carried
+	// forward when carryForwardOutput is true. When unset, kslip selects the
+	// last step in spec order that produced JSON output.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	CarryForwardStep string `json:"carryForwardStep,omitempty"`
 }
 
 // WorkflowScheduleLastRun records the outcome of the latest settled cycle.
@@ -144,9 +152,15 @@ type WorkflowScheduleLastRun struct {
 	// LandedCommit records any confirmed Git publication from the cycle.
 	// +optional
 	LandedCommit string `json:"landedCommit,omitempty"`
-	// Output stores a bounded compact JSON copy of the final step's output when CarryForwardOutput is enabled.
+	// Output stores a bounded compact JSON copy of the selected step's output when CarryForwardOutput is enabled.
 	// +optional
 	Output string `json:"output,omitempty"`
+	// OutputBytes records the compact JSON byte length of the selected step's output when CarryForwardOutput is enabled.
+	// +optional
+	OutputBytes int32 `json:"outputBytes,omitempty"`
+	// OutputDropped reports that the selected step's compact JSON output exceeded the 4 KiB carry-forward limit and was omitted.
+	// +optional
+	OutputDropped bool `json:"outputDropped,omitempty"`
 	// FinishedAt records when the controller observed the run settle.
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`

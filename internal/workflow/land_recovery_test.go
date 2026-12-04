@@ -281,6 +281,34 @@ func TestReserveRepositoryClearsStaleWaitingForLeaseReason(t *testing.T) {
 	g.Expect(run.Status.Reason).To(BeEmpty())
 }
 
+func TestLandingResultPopulatesOutsideAndConflictingPaths(t *testing.T) {
+	g := NewWithT(t)
+
+	s := runState{run: &v1.WorkflowRun{}}
+	step := &v1.WorkflowStepStatus{Name: "land"}
+	_, err := s.landingResult(step, change.MergeResult{}, &change.OutsideLeaseError{
+		Paths: []string{"api/types.go", "go.sum"},
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(step.Reason).To(Equal("OutsideLease"))
+	g.Expect(step.OutsidePaths).To(Equal([]string{"api/types.go", "go.sum"}))
+	g.Expect(step.Message).To(ContainSubstring("api/types.go"))
+
+	s2 := runState{run: &v1.WorkflowRun{}}
+	step2 := &v1.WorkflowStepStatus{Name: "land"}
+	liveSHA := strings.Repeat("b", 40)
+	_, err = s2.landingResult(step2, change.MergeResult{
+		Moved:            true,
+		BaseCommit:       liveSHA,
+		ConflictingPaths: []string{"go.mod", "pkg/api/schema.go"},
+	}, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(step2.Reason).To(Equal("TargetAdvanced"))
+	g.Expect(step2.ConflictingPaths).To(Equal([]string{"go.mod", "pkg/api/schema.go"}))
+	g.Expect(step2.Message).To(ContainSubstring(liveSHA))
+	g.Expect(step2.Message).To(ContainSubstring("go.mod"))
+}
+
 func recoveryGit(t *testing.T, bare string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"--git-dir", bare}, args...)...)

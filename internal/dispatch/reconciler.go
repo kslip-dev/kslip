@@ -61,9 +61,12 @@ const (
 	maxProcessedRunUIDs   = 50
 	maxRecipeInputBytes   = 1024
 
-	dispatchSourceRunAnnotation = "kslip.dev/dispatch-source-run"
-	dispatchSourceUIDAnnotation = "kslip.dev/dispatch-source-uid"
-	dispatchKeyAnnotation       = "kslip.dev/dispatch-key"
+	dispatchSourceRunAnnotation         = "kslip.dev/dispatch-source-run"
+	dispatchSourceUIDAnnotation         = "kslip.dev/dispatch-source-uid"
+	dispatchKeyAnnotation               = "kslip.dev/dispatch-key"
+	dispatchRequestedAgentSetAnnotation = "kslip.dev/requested-agentset"
+	dispatchFallbackAnnotation          = "kslip.dev/dispatch-fallback"
+	maxRequestedAgentSetAnnotationBytes = 253
 )
 
 var (
@@ -170,11 +173,12 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 		return nil
 	}
 
-	active, activeKeys, finished, err := r.inspectOwnedBacklogs(ctx, disp)
+	owned, err := r.inspectOwnedBacklogs(ctx, disp)
 	if err != nil {
 		return err
 	}
-	disp.Status.ActiveBacklogs = active
+	disp.Status.ActiveBacklogs = owned.active
+	disp.Status.PausedBacklogs = owned.paused
 
 	pendingRuns, runsByUID, err := r.pendingSourceRuns(ctx, disp)
 	if err != nil {
@@ -184,7 +188,7 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 	for i := range pendingRuns {
 		pendingUIDs[string(pendingRuns[i].UID)] = true
 	}
-	if err := r.pruneHistory(ctx, disp, finished, pendingUIDs); err != nil {
+	if err := r.pruneHistory(ctx, disp, owned.finished, pendingUIDs); err != nil {
 		return err
 	}
 
@@ -194,15 +198,15 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 	}
 
 	maxConc := effectiveMaxConcurrent(disp.Spec)
-	if len(active) >= maxConc {
+	if len(owned.active) >= maxConc {
 		setReady(disp, metav1.ConditionTrue, "AtCapacity",
-			fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+			fmt.Sprintf("%d/%d concurrent backlogs active", len(owned.active), maxConc))
 		return nil
 	}
 
 	if len(pendingRuns) == 0 {
 		setReady(disp, metav1.ConditionTrue, "Watching",
-			fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+			fmt.Sprintf("%d/%d concurrent backlogs active", len(owned.active), maxConc))
 		return nil
 	}
 
@@ -212,17 +216,20 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 	}
 
 	for i := range pendingRuns {
-		if len(active) >= maxConc {
+		if len(owned.active) >= maxConc {
 			setReady(disp, metav1.ConditionTrue, "AtCapacity",
-				fmt.Sprintf("%d/%d concurrent backlogs active", len(active), maxConc))
+				fmt.Sprintf("%d/%d concurrent backlogs active", len(owned.active), maxConc))
 			return nil
 		}
 		run := &pendingRuns[i]
-		dispatched, skipped, hitCap, procErr := r.dispatchSourceRun(ctx, disp, run, activeKeys, agentSets, maxConc-len(active))
+		dispatched, skipped, truncated, hitCap, procErr := r.dispatchSourceRun(
+			ctx, disp, run, owned.activeKeys, agentSets, maxConc-len(owned.active),
+		)
 		if procErr != nil {
 			if apierrors.IsInvalid(procErr) || apierrors.IsForbidden(procErr) {
-				if refreshed, _, _, listErr := r.inspectOwnedBacklogs(ctx, disp); listErr == nil {
-					disp.Status.ActiveBacklogs = refreshed
+				if refreshed, listErr := r.inspectOwnedBacklogs(ctx, disp); listErr == nil {
+					disp.Status.ActiveBacklogs = refreshed.active
+					disp.Status.PausedBacklogs = refreshed.paused
 				}
 				setReady(disp, metav1.ConditionFalse, "InvalidBacklog", procErr.Error())
 				return nil
@@ -230,26 +237,28 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 			return procErr
 		}
 		if hitCap {
-			active, _, _, listErr := r.inspectOwnedBacklogs(ctx, disp)
+			refreshed, listErr := r.inspectOwnedBacklogs(ctx, disp)
 			if listErr != nil {
 				return listErr
 			}
-			disp.Status.ActiveBacklogs = active
+			disp.Status.ActiveBacklogs = refreshed.active
+			disp.Status.PausedBacklogs = refreshed.paused
 			setReady(disp, metav1.ConditionTrue, "AtCapacity",
 				fmt.Sprintf("dispatched %d item(s) from %s; waiting for capacity", dispatched, run.Name))
 			return nil
 		}
-		recordProcessedRun(disp, run, runsByUID, dispatched, skipped, r.now())
+		recordProcessedRun(disp, run, runsByUID, dispatched, skipped, truncated, r.now())
 		telemetry.RecordWorkflowDispatchRun(ctx, "processed")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "SourceProcessed", "Dispatch",
 				"Processed source WorkflowRun %s (dispatched=%d, skipped=%d)", run.Name, dispatched, skipped)
 		}
-		active, activeKeys, _, err = r.inspectOwnedBacklogs(ctx, disp)
+		owned, err = r.inspectOwnedBacklogs(ctx, disp)
 		if err != nil {
 			return err
 		}
-		disp.Status.ActiveBacklogs = active
+		disp.Status.ActiveBacklogs = owned.active
+		disp.Status.PausedBacklogs = owned.paused
 	}
 
 	setReady(disp, metav1.ConditionTrue, "Watching",
@@ -257,31 +266,43 @@ func (r *Reconciler) advance(ctx context.Context, disp *v1.WorkflowDispatch) err
 	return nil
 }
 
+type ownedBacklogs struct {
+	active     []string
+	paused     []string
+	activeKeys map[string]bool
+	finished   []v1.WorkflowBacklog
+}
+
 func (r *Reconciler) inspectOwnedBacklogs(
 	ctx context.Context, disp *v1.WorkflowDispatch,
-) ([]string, map[string]bool, []v1.WorkflowBacklog, error) {
+) (ownedBacklogs, error) {
 	var list v1.WorkflowBacklogList
 	if err := r.reader().List(ctx, &list, client.InNamespace(disp.Namespace)); err != nil {
-		return nil, nil, nil, err
+		return ownedBacklogs{}, err
 	}
-	var active []string
-	activeKeys := make(map[string]bool)
-	var finished []v1.WorkflowBacklog
+	res := ownedBacklogs{activeKeys: make(map[string]bool)}
 	for _, bl := range list.Items {
 		if !metav1.IsControlledBy(&bl, disp) || bl.DeletionTimestamp != nil {
 			continue
 		}
-		if isBacklogActive(bl.Status.Phase) {
-			active = append(active, bl.Name)
+		switch {
+		case isBacklogActive(bl.Status.Phase):
+			res.active = append(res.active, bl.Name)
 			if key := bl.Annotations[dispatchKeyAnnotation]; key != "" {
-				activeKeys[key] = true
+				res.activeKeys[key] = true
 			}
-		} else {
-			finished = append(finished, bl)
+		case bl.Status.Phase == v1.BacklogPaused:
+			res.paused = append(res.paused, bl.Name)
+			if key := bl.Annotations[dispatchKeyAnnotation]; key != "" {
+				res.activeKeys[key] = true
+			}
+		default:
+			res.finished = append(res.finished, bl)
 		}
 	}
-	slices.Sort(active)
-	return active, activeKeys, finished, nil
+	slices.Sort(res.active)
+	slices.Sort(res.paused)
+	return res, nil
 }
 
 func isBacklogActive(phase string) bool {
@@ -393,7 +414,7 @@ func (r *Reconciler) boundAgentSets(ctx context.Context, namespace string) (map[
 func (r *Reconciler) dispatchSourceRun(
 	ctx context.Context, disp *v1.WorkflowDispatch, run *v1.WorkflowRun,
 	activeKeys map[string]bool, boundSets map[string]int32, slots int,
-) (int32, int32, bool, error) {
+) (int32, int32, int32, bool, error) {
 	items, err := extractItems(run, disp.Spec.Source.Step, disp.Spec.Source.ItemsField)
 	if err != nil {
 		telemetry.RecordWorkflowDispatchRun(ctx, "empty_or_invalid")
@@ -401,13 +422,16 @@ func (r *Reconciler) dispatchSourceRun(
 			r.Recorder.Eventf(disp, nil, corev1.EventTypeWarning, "ItemSkipped", "Extract",
 				"Source WorkflowRun %s produced no usable items: %v", run.Name, err)
 		}
-		return 0, 0, false, nil
+		return 0, 0, 0, false, nil
 	}
 	maxItems := int(disp.Spec.MaxItemsPerRun)
 	if maxItems <= 0 {
 		maxItems = defaultMaxItemsPerRun
 	}
-	if len(items) > maxItems {
+	totalItems := len(items)
+	var truncated int32
+	if totalItems > maxItems {
+		truncated = int32(totalItems - maxItems)
 		items = items[:maxItems]
 	}
 
@@ -419,11 +443,11 @@ func (r *Reconciler) dispatchSourceRun(
 			alreadyDispatched++
 			continue
 		} else if !apierrors.IsNotFound(getErr) {
-			return alreadyDispatched + dispatched, skipped, false, getErr
+			return alreadyDispatched + dispatched, skipped, 0, false, getErr
 		}
 
 		if slots <= 0 {
-			return dispatched, skipped, true, nil
+			return dispatched, skipped, 0, true, nil
 		}
 
 		dedupeKey := ""
@@ -432,13 +456,13 @@ func (r *Reconciler) dispatchSourceRun(
 			if dedupeKey != "" && activeKeys[dedupeKey] {
 				skipped++
 				telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "duplicate_key")
-				r.emitSkipped(disp, run.Name, idx, "duplicate active key "+dedupeKey)
+				r.emitSkipped(disp, run.Name, idx, "duplicate active or paused key "+dedupeKey)
 				continue
 			}
 		}
 
-		targetAS, ok := selectAgentSet(disp.Spec, item, boundSets)
-		if !ok {
+		sel := selectAgentSet(disp.Spec, item, boundSets)
+		if !sel.ok {
 			skipped++
 			telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "agentset_unavailable")
 			r.emitSkipped(disp, run.Name, idx, "target AgentSet unavailable and fallback disabled")
@@ -453,13 +477,13 @@ func (r *Reconciler) dispatchSourceRun(
 			continue
 		}
 
-		bl := buildBacklog(disp, run, blName, idx, item, targetAS, dedupeKey, leaseOverride)
+		bl := buildBacklog(disp, run, blName, idx, item, sel, dedupeKey, leaseOverride)
 		if err := r.Create(ctx, bl); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				alreadyDispatched++
 				continue
 			}
-			return alreadyDispatched + dispatched, skipped, false, err
+			return alreadyDispatched + dispatched, skipped, 0, false, err
 		}
 		slots--
 		dispatched++
@@ -468,12 +492,40 @@ func (r *Reconciler) dispatchSourceRun(
 		if dedupeKey != "" {
 			activeKeys[dedupeKey] = true
 		}
+		r.recordBacklogDispatched(disp, bl.Name, run.Name, sel, boundSets[sel.target])
+	}
+	if truncated > 0 {
+		skipped += truncated
+		for range truncated {
+			telemetry.RecordWorkflowDispatchItem(ctx, "skipped", "max_items_exceeded")
+		}
 		if r.Recorder != nil {
-			r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "BacklogDispatched", "Dispatch",
-				"Dispatched WorkflowBacklog %s to AgentSet %s from %s", bl.Name, targetAS, run.Name)
+			r.Recorder.Eventf(disp, nil, corev1.EventTypeWarning, "ItemsTruncated", "Truncate",
+				"Source WorkflowRun %s produced %d items; truncated %d beyond maxItemsPerRun=%d",
+				run.Name, totalItems, truncated, maxItems)
 		}
 	}
-	return alreadyDispatched + dispatched, skipped, false, nil
+	return alreadyDispatched + dispatched, skipped, truncated, false, nil
+}
+
+func (r *Reconciler) recordBacklogDispatched(
+	disp *v1.WorkflowDispatch, backlogName, runName string, sel agentSetSelection, boundReplicas int32,
+) {
+	if r.Recorder == nil {
+		return
+	}
+	if sel.fallback {
+		r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "BacklogDispatched", "Dispatch",
+			"Dispatched WorkflowBacklog %s to fallback AgentSet %s (requested %s) from %s",
+			backlogName, sel.target, sel.requested, runName)
+	} else {
+		r.Recorder.Eventf(disp, nil, corev1.EventTypeNormal, "BacklogDispatched", "Dispatch",
+			"Dispatched WorkflowBacklog %s to AgentSet %s from %s", backlogName, sel.target, runName)
+	}
+	if boundReplicas == 0 {
+		r.Recorder.Eventf(disp, nil, corev1.EventTypeWarning, "AgentSetUnbound", "Dispatch",
+			"Dispatched WorkflowBacklog %s to AgentSet %s with zero bound replicas", backlogName, sel.target)
+	}
 }
 
 func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx int, reason string) {
@@ -485,7 +537,7 @@ func (r *Reconciler) emitSkipped(disp *v1.WorkflowDispatch, runName string, idx 
 
 func buildBacklog(
 	disp *v1.WorkflowDispatch, run *v1.WorkflowRun, blName string, idx int,
-	item map[string]any, targetAS, dedupeKey string, lease *v1.WorkflowLeaseOverride,
+	item map[string]any, sel agentSetSelection, dedupeKey string, lease *v1.WorkflowLeaseOverride,
 ) *v1.WorkflowBacklog {
 	inputs := make(map[string]v1.WorkflowRecipeInput, len(disp.Spec.Inputs)+len(disp.Spec.InputMappings))
 	maps.Copy(inputs, disp.Spec.Inputs)
@@ -515,6 +567,12 @@ func buildBacklog(
 	if dedupeKey != "" {
 		annotations[dispatchKeyAnnotation] = dedupeKey
 	}
+	if sel.requested != "" {
+		annotations[dispatchRequestedAgentSetAnnotation] = boundedAnnotation(sel.requested, maxRequestedAgentSetAnnotationBytes)
+	}
+	if sel.fallback {
+		annotations[dispatchFallbackAnnotation] = "true"
+	}
 
 	var backoff *int32
 	if disp.Spec.TransientBackoffSeconds != nil {
@@ -529,7 +587,7 @@ func buildBacklog(
 			*metav1.NewControllerRef(disp, v1.GroupVersion.WithKind("WorkflowDispatch")),
 		},
 		Spec: v1.WorkflowBacklogSpec{
-			AgentSet:                targetAS,
+			AgentSet:                sel.target,
 			Scope:                   disp.Spec.Scope,
 			Repository:              disp.Spec.Repository,
 			GitCredentialsSecretRef: disp.Spec.GitCredentialsSecretRef.DeepCopy(),
@@ -632,19 +690,42 @@ func parsePathPatterns(item map[string]any, field string) ([]v1.PathPattern, err
 	}
 }
 
-func selectAgentSet(spec v1.WorkflowDispatchSpec, item map[string]any, boundSets map[string]int32) (string, bool) {
+type agentSetSelection struct {
+	target    string
+	requested string
+	fallback  bool
+	ok        bool
+}
+
+func selectAgentSet(spec v1.WorkflowDispatchSpec, item map[string]any, boundSets map[string]int32) agentSetSelection {
 	if spec.AgentSetField != "" {
 		requested := strings.TrimSpace(scalarString(item[spec.AgentSetField]))
 		if requested != "" {
 			if len(validation.IsDNS1123Subdomain(requested)) == 0 && boundSets[requested] > 0 {
-				return requested, true
+				return agentSetSelection{target: requested, requested: requested, ok: true}
+			}
+			if requested == spec.DefaultAgentSet {
+				return agentSetSelection{target: spec.DefaultAgentSet, requested: requested, ok: true}
 			}
 			if spec.FallbackToDefaultAgentSet != nil && !*spec.FallbackToDefaultAgentSet {
-				return "", false
+				return agentSetSelection{requested: requested}
+			}
+			return agentSetSelection{
+				target:    spec.DefaultAgentSet,
+				requested: requested,
+				fallback:  true,
+				ok:        true,
 			}
 		}
 	}
-	return spec.DefaultAgentSet, true
+	return agentSetSelection{target: spec.DefaultAgentSet, ok: true}
+}
+
+func boundedAnnotation(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxBytes], "")
 }
 
 func matchesSource(src v1.WorkflowDispatchSource, run *v1.WorkflowRun) bool {
@@ -692,7 +773,7 @@ func extractItems(run *v1.WorkflowRun, stepName, itemsField string) ([]map[strin
 
 func recordProcessedRun(
 	disp *v1.WorkflowDispatch, run *v1.WorkflowRun, runsByUID map[types.UID]v1.WorkflowRun,
-	dispatched, skipped int32, now time.Time,
+	dispatched, skipped, truncated int32, now time.Time,
 ) {
 	disp.Status.DispatchedRuns++
 	disp.Status.LastSourceRun = &v1.WorkflowDispatchSourceRun{
@@ -700,6 +781,7 @@ func recordProcessedRun(
 		RunUID:      run.UID,
 		Dispatched:  dispatched,
 		Skipped:     skipped,
+		Truncated:   truncated,
 		ProcessedAt: new(metav1.NewTime(now)),
 	}
 	disp.Status.ProcessedRunUIDs = append(disp.Status.ProcessedRunUIDs, run.UID)

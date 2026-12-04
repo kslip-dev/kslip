@@ -650,7 +650,7 @@ func TestChangeResolveSeatsTimeoutAndRetryMergeErrors(t *testing.T) {
 		"InvalidCredentials": ErrInvalidCredentials,
 		"TargetMissing":      ErrTargetMissing,
 		"BranchMissing":      ErrCandidateChanged,
-		"OutsideLease":       ErrOutsideLease,
+		"OutsideLease":       &OutsideLeaseError{Paths: []string{"api/types.go", "go.sum"}},
 	} {
 		t.Run(reason, func(t *testing.T) {
 			g := NewWithT(t)
@@ -661,6 +661,9 @@ func TestChangeResolveSeatsTimeoutAndRetryMergeErrors(t *testing.T) {
 			g.Expect(changed).To(BeTrue())
 			g.Expect(run.change.Status.Phase).To(Equal(v1.ChangeStopping))
 			g.Expect(run.change.Status.Reason).To(Equal(reason))
+			if reason == "OutsideLease" {
+				g.Expect(task.OutsidePaths).To(Equal([]string{"api/types.go", "go.sum"}))
+			}
 		})
 	}
 }

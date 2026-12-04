@@ -316,6 +316,15 @@ spec:
                         lost.
                       format: date-time
                       type: string
+                    outsidePaths:
+                      description: |-
+                        OutsidePaths lists up to 64 changed paths outside the task lease's declared
+                        writes when merging fails with OutsideLease.
+                      items:
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
                     phase:
                       description: Phase reports the progress of this task.
                       enum:

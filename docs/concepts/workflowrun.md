@@ -108,7 +108,10 @@ Use the patterns described in [PathLease](pathlease.md).
 The controller acquires an ordered PathLease when the landing step becomes
 ready. It verifies the candidate branch tip, checks that the candidate
 fast-forwards the current target, and compares the final trees to enforce
-the lease's write paths. A rename counts as changes to both paths.
+the lease's write paths. A rename counts as changes to both paths. When the
+candidate modifies paths outside the lease's writes, the step fails with
+`OutsideLease` and records up to 64 unleased paths in
+`status.steps[].outsidePaths`.
 The check covers the net tree difference. Intermediate commits remain in
 Git history, and a candidate that changes history with an identical tree
 can land. The controller pushes the exact commit only if the target still
@@ -170,9 +173,10 @@ require evidence for the exact candidate and base. By default kslip fails the
 landing with `TargetAdvanced` if the target changed after the base was recorded.
 Set `land.allowDisjointRebase: true` to replay the verified candidate onto the
 live target when every target commit since `BaseCommit` touches only paths
-outside the run's declared `reads` and `writes` (overlapping target changes
-still fail with `TargetAdvanced`). The controller releases the run-wide lease
-after work and any push readback settle.
+outside the run's declared `reads` and `writes`. Overlapping target changes
+fail with `TargetAdvanced`, naming the live target SHA in `status.steps[].message`
+and recording up to 64 colliding paths in `status.steps[].conflictingPaths`. The
+controller releases the run-wide lease after work and any push readback settle.
 
 [WorkflowBacklog](workflowbacklog.md) supplies the repository, target, and
 run-wide lease when it renders an immutable recipe as a WorkflowRun.

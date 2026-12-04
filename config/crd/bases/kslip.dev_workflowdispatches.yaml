@@ -76,7 +76,7 @@ spec:
               dedupeKeyField:
                 description: |-
                   DedupeKeyField names an optional field on each item used to avoid spawning
-                  duplicate active WorkflowBacklogs for the same key.
+                  duplicate active or paused WorkflowBacklogs for the same key.
                 maxLength: 128
                 minLength: 1
                 type: string
@@ -116,8 +116,8 @@ spec:
               historyLimit:
                 default: 20
                 description: |-
-                  HistoryLimit retains this many finished owned WorkflowBacklogs before pruning
-                  older ones. Defaults to 20 (max 50).
+                  HistoryLimit retains this many terminal owned WorkflowBacklogs before pruning
+                  older ones. Paused backlogs are excluded from pruning. Defaults to 20 (max 50).
                 format: int32
                 maximum: 50
                 minimum: 1
@@ -349,11 +349,12 @@ spec:
             - message: needs scope or repo
               rule: '!has(self.modeField)||has(self.scope)||has(self.repository)'
           status:
-            description: WorkflowDispatchStatus reports active dispatches, counters,
-              and processed source UIDs.
+            description: WorkflowDispatchStatus reports active dispatches, paused
+              backlogs, counters, and processed source UIDs.
             properties:
               activeBacklogs:
-                description: ActiveBacklogs lists the names of active owned WorkflowBacklogs.
+                description: ActiveBacklogs lists the names of active owned WorkflowBacklogs
+                  counting toward maxConcurrent.
                 items:
                   type: string
                 type: array
@@ -451,6 +452,11 @@ spec:
                   skipped:
                     format: int32
                     type: integer
+                  truncated:
+                    description: Truncated counts items omitted because the source
+                      run emitted more than maxItemsPerRun items.
+                    format: int32
+                    type: integer
                 required:
                 - dispatched
                 - runName
@@ -461,6 +467,14 @@ spec:
                   this status describes.
                 format: int64
                 type: integer
+              pausedBacklogs:
+                description: |-
+                  PausedBacklogs lists the names of paused owned WorkflowBacklogs awaiting operator action.
+                  Paused backlogs retain their deduplication keys and are excluded from history pruning.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
               processedRunUIDs:
                 description: ProcessedRunUIDs retains a bounded list of recent processed
                   source WorkflowRun UIDs.

@@ -11,7 +11,8 @@ when it has no active or queued Assignment and its Session is ready.
 When a lease reports `MergeReady`, the controller checks the live lease,
 verifies that the net tree difference stays within the task's declared write
 paths, and fast-forwards the base branch to the task commit. If a task modifies
-paths outside its declared writes, the Change fails with `OutsideLease`. If the
+paths outside its declared writes, the Change fails with `OutsideLease` and
+records up to 64 unleased paths in `status.tasks[].outsidePaths`. If the
 base advances, the same builder rebases and pushes the task branch. Each task
 gets one rebase for every other task in its batch, plus three for other writers.
 The number of bound builder seats at the start of planning sets the batch

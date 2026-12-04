@@ -176,13 +176,16 @@ func (s runState) landingResult(step *v1.WorkflowStepStatus, result change.Merge
 	case errors.Is(err, change.ErrTargetMissing):
 		return s.targetMissing(step), nil
 	case errors.Is(err, change.ErrOutsideLease):
+		if outErr, ok := errors.AsType[*change.OutsideLeaseError](err); ok {
+			step.OutsidePaths = slices.Clone(outErr.Paths)
+		}
 		return s.fail(step, "OutsideLease", err), nil
 	case err != nil:
 		step.Reason = "GitRetry"
 		step.Message = message(err.Error())
 		return false, nil
 	case result.Moved:
-		return s.targetAdvanced(step), nil
+		return s.targetAdvanced(step, result), nil
 	default:
 		step.LandedCommit = result.Commit
 		step.Reason = "Landed"
@@ -194,7 +197,20 @@ func (s runState) landingResult(step *v1.WorkflowStepStatus, result change.Merge
 	}
 }
 
-func (s runState) targetAdvanced(step *v1.WorkflowStepStatus) bool {
+func (s runState) targetAdvanced(step *v1.WorkflowStepStatus, result change.MergeResult) bool {
+	if len(result.ConflictingPaths) > 0 {
+		step.ConflictingPaths = slices.Clone(result.ConflictingPaths)
+		return s.fail(step, "TargetAdvanced", fmt.Errorf(
+			"target advanced to %s and modified protected paths: %s",
+			result.BaseCommit, change.FormatPathSample(result.ConflictingPaths, result.ConflictingPathsTruncated),
+		))
+	}
+	if result.BaseCommit != "" {
+		return s.fail(step, "TargetAdvanced", fmt.Errorf(
+			"the target advanced to %s and cannot be fast-forwarded to the candidate at the observed revision",
+			result.BaseCommit,
+		))
+	}
 	return s.fail(step, "TargetAdvanced", errors.New("the target cannot be fast-forwarded to the candidate at the observed revision"))
 }
 
