@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+
+- Fixed a `v0.3.0` regression where `seat.Reconciler` compared `WorkflowRun`
+  `repositoryLease` holders against the lease name instead of the formatted
+  `PathLease.spec.holder` value (`WorkflowRun/<name>/<uid>/repo`), causing every
+  `WorkflowRun` with `spec.repositoryLease` to fail on dispatch with
+  `WorkflowStopped`
+- Shared `FormatLeaseHolder` and `LeaseHolderMatches` helpers in `api/v1alpha1`
+  across `change`, `workflow`, and `seat` reconcilers, preserving
+  rolling-upgrade compatibility with legacy name-only holders when the persisted
+  lease UID matches
+- Extended `seat.Reconciler` pre-dispatch lease verification to cover
+  `WorkflowRun.spec.lease` scope leases in addition to `spec.repositoryLease`
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
@@ -135,7 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Automated verification, CodeQL, OpenSSF Scorecard, `govulncheck`, dependency
   license checks, and signed OCI/Helm release workflows
 
-[Unreleased]: https://github.com/kslip-dev/kslip/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/kslip-dev/kslip/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/kslip-dev/kslip/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/kslip-dev/kslip/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kslip-dev/kslip/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kslip-dev/kslip/releases/tag/v0.1.0
