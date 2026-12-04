@@ -165,7 +165,7 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 	}
 
 	nextAt := nextRunTime(sched, now)
-	if now.Before(nextAt) {
+	if !manualTriggerPending(sched) && now.Before(nextAt) {
 		sched.Status.NextRunTime = new(metav1.NewTime(nextAt))
 		setReady(sched, metav1.ConditionTrue, "Scheduled", fmt.Sprintf("next cycle at %s", nextAt.UTC().Format(time.RFC3339)))
 		return ctrl.Result{RequeueAfter: max(reconcileSoon, nextAt.Sub(now))}, nil
@@ -176,6 +176,10 @@ func (r *Reconciler) advance(ctx context.Context, sched *v1.WorkflowSchedule) (c
 		return ctrl.Result{RequeueAfter: reconcileSoon}, nil
 	}
 	return r.launchNextCycle(ctx, sched, now)
+}
+
+func manualTriggerPending(sched *v1.WorkflowSchedule) bool {
+	return sched.Spec.TriggerNonce != "" && sched.Spec.TriggerNonce != sched.Status.LastHandledTriggerNonce
 }
 
 func (r *Reconciler) observeActive(
@@ -326,9 +330,17 @@ func (r *Reconciler) launchNextCycle(ctx context.Context, sched *v1.WorkflowSche
 	}
 
 	runName := fmt.Sprintf("sched-%s-%d", sched.UID, nextCycle)
+	runLabels := map[string]string{
+		v1.LabelOwnerKind: "WorkflowSchedule",
+	}
+	if len(validation.IsValidLabelValue(sched.Name)) == 0 {
+		runLabels[v1.LabelOwnerName] = sched.Name
+		runLabels[v1.LabelScheduleName] = sched.Name
+	}
 	run := &v1.WorkflowRun{
 		Name:      runName,
 		Namespace: sched.Namespace,
+		Labels:    runLabels,
 		OwnerReferences: []metav1.OwnerReference{
 			*metav1.NewControllerRef(sched, v1.GroupVersion.WithKind("WorkflowSchedule")),
 		},
@@ -364,6 +376,9 @@ func (r *Reconciler) launchNextCycle(ctx context.Context, sched *v1.WorkflowSche
 	sched.Status.ActiveRunUID = run.UID
 	sched.Status.LastScheduledTime = new(metav1.NewTime(now))
 	sched.Status.NextRunTime = nil
+	if sched.Spec.TriggerNonce != "" {
+		sched.Status.LastHandledTriggerNonce = sched.Spec.TriggerNonce
+	}
 	setReady(sched, metav1.ConditionTrue, "Running", fmt.Sprintf("started cycle %d (%s)", nextCycle, run.Name))
 	if r.Recorder != nil {
 		r.Recorder.Eventf(sched, nil, corev1.EventTypeNormal, "CycleStarted", "Start",

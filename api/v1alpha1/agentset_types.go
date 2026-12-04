@@ -123,6 +123,11 @@ type ClaimGroupStatus struct {
 	// Bound is the number of those claims that are bound.
 	// +required
 	Bound int32 `json:"bound"`
+
+	// Current is the number of bound claims in the group whose Session pins
+	// the Agent's latest successful revision.
+	// +optional
+	Current int32 `json:"current,omitempty"`
 }
 
 // AgentSetStatus reports the claims of an AgentSet.
@@ -138,6 +143,11 @@ type AgentSetStatus struct {
 	// BoundReplicas is the number of those claims that are bound.
 	// +optional
 	BoundReplicas int32 `json:"boundReplicas"`
+
+	// CurrentReplicas is the number of bound claims across all groups whose
+	// Session pins the Agent's latest successful revision.
+	// +optional
+	CurrentReplicas int32 `json:"currentReplicas,omitempty"`
 
 	// Claims reports each group, in the order the spec lists them.
 	// +listType=map
@@ -161,6 +171,7 @@ type AgentSetStatus struct {
 // +kubebuilder:resource:categories=kslip
 // +kubebuilder:printcolumn:name="Claims",type="integer",JSONPath=".status.replicas"
 // +kubebuilder:printcolumn:name="Bound",type="integer",JSONPath=".status.boundReplicas"
+// +kubebuilder:printcolumn:name="Current",type="integer",JSONPath=".status.currentReplicas"
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="an AgentSet name is at most 63 characters"

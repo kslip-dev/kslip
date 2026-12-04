@@ -80,6 +80,41 @@ spec:
                 minLength: 1
                 pattern: ^[^@[:space:]]+@sha256:[a-f0-9]{64}$
                 type: string
+              params:
+                description: |-
+                  Params documents optional and required KSLIP_PARAM_<NAME> inputs accepted
+                  by this verifier and supplies default values when a step omits them.
+                items:
+                  description: VerifierParam declares a named KSLIP_PARAM_<NAME> input
+                    accepted by a Verifier image.
+                  properties:
+                    default:
+                      description: Default supplies a fallback parameter value when
+                        a step omits this key.
+                      maxLength: 1024
+                      type: string
+                    description:
+                      description: Description explains how the verifier uses this
+                        parameter.
+                      maxLength: 512
+                      type: string
+                    name:
+                      description: Name is the parameter key exposed as KSLIP_PARAM_<UPPER(NAME)>.
+                      pattern: ^[a-zA-Z][a-zA-Z0-9_]{0,62}$
+                      type: string
+                    required:
+                      description: |-
+                        Required rejects WorkflowRun verify steps that omit this parameter from
+                        both verify.params and inputsFrom (unless Default is non-empty).
+                      type: boolean
+                  required:
+                  - name
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
             required:
             - image
             type: object

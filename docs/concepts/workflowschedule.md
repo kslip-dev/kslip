@@ -55,13 +55,17 @@ kubectl --namespace team-a apply -f config/samples/workflowschedule-continuous.y
 | `historyLimit` | Number of finished child `WorkflowRun`s retained before older runs are deleted (defaults to 10, max 50). |
 | `carryForwardOutput` | Passes the prior cycle's outcome and bounded JSON output (up to 4 KiB) into `Recipe inputs (JSON)` as `priorCycle`. Keep base step instructions concise so rendered instructions stay within the 48 KiB assignment prompt ceiling after `priorCycle` is appended. |
 | `carryForwardStep` | Optional step name whose JSON output is carried forward when `carryForwardOutput` is `true`. When omitted, kslip selects the last step in spec order with JSON output. |
+| `triggerNonce` | Changing this field to a new non-empty value launches an immediate cycle, bypassing interval, cooldown, and failure backoff while honoring `suspend`, `maxCycles`, and active-run concurrency. |
 
 ## Status and events
 
 `status` reports `observedGeneration`, total `cycles`, `activeRun`,
-`lastScheduledTime`, `nextRunTime`, `lastPublishedCommit`, `lastRun` (including
-`outputBytes` and `outputDropped` when a carry-forward payload exceeds 4 KiB),
-and the `Ready` condition (`Running`, `Scheduled`, `Suspended`, `Completed`,
-`InvalidSchedule`, or `InvalidRecipe`). kslip emits Kubernetes Events on
-`CycleStarted`, `CycleSucceeded`, `CycleFailed`, `CarryForwardDropped`, and
+`lastScheduledTime`, `nextRunTime`, `lastPublishedCommit`,
+`lastHandledTriggerNonce`, `lastRun` (including `outputBytes` and
+`outputDropped` when a carry-forward payload exceeds 4 KiB), and the `Ready`
+condition (`Running`, `Scheduled`, `Suspended`, `Completed`, `InvalidSchedule`,
+or `InvalidRecipe`). Each child `WorkflowRun` carries lineage labels
+(`kslip.dev/owner-kind: WorkflowSchedule`, `kslip.dev/owner-name`, and
+`kslip.dev/schedule-name`). kslip emits Kubernetes Events on `CycleStarted`,
+`CycleSucceeded`, `CycleFailed`, `CarryForwardDropped`, and
 `CarryForwardStepMissing`.

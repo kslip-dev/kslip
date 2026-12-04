@@ -31,8 +31,8 @@ spec:
 
 ```console
 $ kubectl get agentsets,agentclaims --namespace team-a
-NAME                            CLAIMS   BOUND   READY   AGE
-agentset.kslip.dev/checkout     3        3       True    2m
+NAME                            CLAIMS   BOUND   CURRENT   READY   AGE
+agentset.kslip.dev/checkout     3        3       3         True    2m
 
 NAME                                       AGENT     PHASE   SESSION                                AGE
 agentclaim.kslip.dev/checkout-builder-0    builder   Bound   0193e3c2-6f2e-7c5a-9b1d-4d2f8a6c1e77   2m
@@ -84,7 +84,8 @@ claims when the set is deleted, and kslip deletes their Sessions.
 |---|---|
 | `replicas` | Number of claims the set declares, across its groups. |
 | `boundReplicas` | Number of those claims that are bound. |
-| `claims` | The declared and bound counts of each group, in the order the spec lists the groups. |
+| `currentReplicas` | Number of bound claims across all groups whose Session pins the Agent's latest successful revision (`RevisionCurrent=True`). |
+| `claims` | The declared, bound, and current counts of each group, in the order the spec lists the groups. |
 | `conditions` | `Ready`, described below. |
 
 `Ready` is `True` while every claim the set declares exists and is bound.

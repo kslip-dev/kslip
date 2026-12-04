@@ -152,17 +152,24 @@ func Intersects(a, b Pattern) bool {
 	return search.from(0, 0)
 }
 
-// AnyIntersect reports whether some path is described by a pattern of each
-// list.
-func AnyIntersect(as, bs []Pattern) bool {
+// FirstIntersection returns the first pair of patterns from as and bs that
+// describe a common path.
+func FirstIntersection(as, bs []Pattern) (Pattern, Pattern, bool) {
 	for _, a := range as {
 		for _, b := range bs {
 			if Intersects(a, b) {
-				return true
+				return a, b, true
 			}
 		}
 	}
-	return false
+	return Pattern{}, Pattern{}, false
+}
+
+// AnyIntersect reports whether some path is described by a pattern of each
+// list.
+func AnyIntersect(as, bs []Pattern) bool {
+	_, _, ok := FirstIntersection(as, bs)
+	return ok
 }
 
 // intersection searches for a path both patterns describe. It walks the two

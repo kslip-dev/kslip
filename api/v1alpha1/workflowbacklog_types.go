@@ -145,6 +145,9 @@ type WorkflowBacklogSpec struct {
 }
 
 const (
+	// WorkflowBacklogConditionReady is True once the WorkflowBacklog succeeds and False otherwise.
+	WorkflowBacklogConditionReady = "Ready"
+
 	BacklogRunning   = "Running"
 	BacklogPaused    = "Paused"
 	BacklogStopping  = "Stopping"
@@ -153,11 +156,27 @@ const (
 	BacklogTimedOut  = "TimedOut"
 )
 
+// WorkflowBacklogRetryKind classifies which retry budget launched a retry attempt.
+// +kubebuilder:validation:Enum=repair;target_advanced;transient
+type WorkflowBacklogRetryKind string
+
+const (
+	// BacklogRetryRepair indicates a retry after VerificationRejected or GateRejected.
+	BacklogRetryRepair WorkflowBacklogRetryKind = "repair"
+	// BacklogRetryTargetAdvanced indicates a retry after TargetAdvanced.
+	BacklogRetryTargetAdvanced WorkflowBacklogRetryKind = "target_advanced"
+	// BacklogRetryTransient indicates a retry after a transient infrastructure failure.
+	BacklogRetryTransient WorkflowBacklogRetryKind = "transient"
+)
+
 // WorkflowBacklogAttempt identifies one child WorkflowRun and its observed outcome.
 type WorkflowBacklogAttempt struct {
 	RunName string `json:"runName"`
 	// +optional
 	RunUID types.UID `json:"runUID,omitempty"`
+	// RetryKind records the retry budget that launched this attempt, or empty for the first attempt.
+	// +optional
+	RetryKind WorkflowBacklogRetryKind `json:"retryKind,omitempty"`
 	// +optional
 	Phase WorkflowRunPhase `json:"phase,omitempty"`
 	// +optional
@@ -181,6 +200,15 @@ type WorkflowBacklogItemStatus struct {
 	Name string `json:"name"`
 	// RecipeDigest identifies the recipe document selected for all attempts.
 	RecipeDigest string `json:"recipeDigest"`
+	// RepairAttemptsUsed counts retries launched against repairAttempts.
+	// +optional
+	RepairAttemptsUsed int32 `json:"repairAttemptsUsed,omitempty"`
+	// TargetAdvancedRetriesUsed counts retries launched after TargetAdvanced.
+	// +optional
+	TargetAdvancedRetriesUsed int32 `json:"targetAdvancedRetriesUsed,omitempty"`
+	// TransientRetriesUsed counts retries launched against transientRetries.
+	// +optional
+	TransientRetriesUsed int32 `json:"transientRetriesUsed,omitempty"`
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=16
 	Attempts []WorkflowBacklogAttempt `json:"attempts"`
@@ -188,6 +216,9 @@ type WorkflowBacklogItemStatus struct {
 
 // WorkflowBacklogStatus records progress and any confirmed Git checkpoint.
 type WorkflowBacklogStatus struct {
+	// ObservedGeneration is the generation of the backlog this status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// +optional
@@ -215,12 +246,21 @@ type WorkflowBacklogStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=32
 	Items []WorkflowBacklogItemStatus `json:"items,omitempty"`
+	// Conditions report the readiness of the WorkflowBacklog. Ready is True once
+	// the WorkflowBacklog succeeds and False otherwise.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // WorkflowBacklog runs a finite ordered list of recipes under one deadline.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=kslip
+// +kubebuilder:selectablefield:JSONPath=".spec.agentSet"
+// +kubebuilder:selectablefield:JSONPath=".spec.repository"
+// +kubebuilder:selectablefield:JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=".spec.targetBranch"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"

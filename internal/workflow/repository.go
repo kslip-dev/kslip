@@ -89,7 +89,10 @@ func landingWithLease(land *v1.WorkflowLandStep, lease *v1.WorkflowRepositoryLea
 func (s runState) repositoryLease() (change.Kubernetes, change.LeaseKey) {
 	name := s.run.RepositoryLeaseName()
 	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
-		Namespace: s.run.Namespace, Name: name, Holder: name, UID: s.run.Status.RepositoryLeaseUID,
+		Namespace: s.run.Namespace,
+		Name:      name,
+		Holder:    change.FormatLeaseHolder("WorkflowRun", s.run.Name, s.run.UID, "repo"),
+		UID:       s.run.Status.RepositoryLeaseUID,
 	}
 }
 
@@ -102,7 +105,12 @@ func (s runState) reserveRepository(ctx context.Context) (bool, error) {
 	}
 	if key.UID == "" {
 		err := kube.AcquireLease(ctx, change.LeaseRequest{
-			Key: key, Repository: repository, Mode: lease.Mode, Reads: lease.Reads, Writes: lease.Writes,
+			Key:         key,
+			Repository:  repository,
+			Mode:        lease.Mode,
+			Reads:       lease.Reads,
+			Writes:      lease.Writes,
+			Labels:      change.LeaseOwnerLabels("WorkflowRun", s.run.Name),
 			Annotations: map[string]string{leaseRunAnnotation: s.run.Name},
 		})
 		if err == nil {
@@ -172,7 +180,10 @@ func (s runState) repositoryError(err error) error {
 func (s runState) scopeLease() (change.Kubernetes, change.LeaseKey) {
 	name := s.run.ScopeLeaseName()
 	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
-		Namespace: s.run.Namespace, Name: name, Holder: name, UID: s.run.Status.LeaseUID,
+		Namespace: s.run.Namespace,
+		Name:      name,
+		Holder:    change.FormatLeaseHolder("WorkflowRun", s.run.Name, s.run.UID, "scope"),
+		UID:       s.run.Status.LeaseUID,
 	}
 }
 
@@ -185,7 +196,12 @@ func (s runState) reserveScope(ctx context.Context) (bool, error) {
 	}
 	if key.UID == "" {
 		err := kube.AcquireLease(ctx, change.LeaseRequest{
-			Key: key, Repository: lease.Scope, Mode: mode, Reads: lease.Reads, Writes: lease.Writes,
+			Key:         key,
+			Repository:  lease.Scope,
+			Mode:        mode,
+			Reads:       lease.Reads,
+			Writes:      lease.Writes,
+			Labels:      change.LeaseOwnerLabels("WorkflowRun", s.run.Name),
 			Annotations: map[string]string{leaseRunAnnotation: s.run.Name},
 		})
 		if err == nil {

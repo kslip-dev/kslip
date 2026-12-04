@@ -61,11 +61,11 @@ const (
 	maxProcessedRunUIDs   = 50
 	maxRecipeInputBytes   = 1024
 
-	dispatchSourceRunAnnotation         = "kslip.dev/dispatch-source-run"
-	dispatchSourceUIDAnnotation         = "kslip.dev/dispatch-source-uid"
-	dispatchKeyAnnotation               = "kslip.dev/dispatch-key"
-	dispatchRequestedAgentSetAnnotation = "kslip.dev/requested-agentset"
-	dispatchFallbackAnnotation          = "kslip.dev/dispatch-fallback"
+	dispatchSourceRunAnnotation         = v1.AnnotationDispatchSourceRun
+	dispatchSourceUIDAnnotation         = v1.AnnotationDispatchSourceUID
+	dispatchKeyAnnotation               = v1.AnnotationDispatchKey
+	dispatchRequestedAgentSetAnnotation = v1.AnnotationRequestedAgentSet
+	dispatchFallbackAnnotation          = v1.AnnotationDispatchFallback
 	maxRequestedAgentSetAnnotationBytes = 253
 )
 
@@ -141,7 +141,7 @@ func (r *Reconciler) dispatchesForRun(ctx context.Context, obj client.Object) []
 	var reqs []reconcile.Request
 	for i := range list.Items {
 		d := &list.Items[i]
-		if matchesSource(d.Spec.Source, run) {
+		if matchesSource(d, run) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
 		}
 	}
@@ -383,7 +383,7 @@ func (r *Reconciler) pendingSourceRuns(
 		if atOrBeforeCursor(&run, disp.Status.ProcessedThrough, disp.Status.ProcessedThroughUID) {
 			continue
 		}
-		if matchesSource(disp.Spec.Source, &run) {
+		if matchesSource(disp, &run) {
 			pending = append(pending, run)
 		}
 	}
@@ -579,9 +579,18 @@ func buildBacklog(
 		backoff = new(*disp.Spec.TransientBackoffSeconds)
 	}
 
+	blLabels := map[string]string{
+		v1.LabelOwnerKind: "WorkflowDispatch",
+	}
+	if len(validation.IsValidLabelValue(disp.Name)) == 0 {
+		blLabels[v1.LabelOwnerName] = disp.Name
+		blLabels[v1.LabelDispatchName] = disp.Name
+	}
+
 	return &v1.WorkflowBacklog{
 		Namespace:   disp.Namespace,
 		Name:        blName,
+		Labels:      blLabels,
 		Annotations: annotations,
 		OwnerReferences: []metav1.OwnerReference{
 			*metav1.NewControllerRef(disp, v1.GroupVersion.WithKind("WorkflowDispatch")),
@@ -728,16 +737,16 @@ func boundedAnnotation(s string, maxBytes int) string {
 	return strings.ToValidUTF8(s[:maxBytes], "")
 }
 
-func matchesSource(src v1.WorkflowDispatchSource, run *v1.WorkflowRun) bool {
-	if src.ScheduleName != "" {
-		for _, ref := range run.OwnerReferences {
-			if ref.Controller != nil && *ref.Controller &&
-				(ref.APIVersion == v1.GroupVersion.String() || strings.HasPrefix(ref.APIVersion, v1.GroupVersion.Group+"/")) &&
-				ref.Kind == "WorkflowSchedule" && ref.Name == src.ScheduleName {
-				return true
-			}
-		}
+func matchesSource(disp *v1.WorkflowDispatch, run *v1.WorkflowRun) bool {
+	if disp.Name != "" && run.Labels[v1.LabelDispatchName] == disp.Name {
 		return false
+	}
+	src := disp.Spec.Source
+	if src.ScheduleName != "" {
+		return ownedByKslipController(run, "WorkflowSchedule", src.ScheduleName)
+	}
+	if src.BacklogName != "" {
+		return ownedByKslipController(run, "WorkflowBacklog", src.BacklogName)
 	}
 	if src.Selector != nil {
 		sel, err := metav1.LabelSelectorAsSelector(src.Selector)
@@ -745,6 +754,17 @@ func matchesSource(src v1.WorkflowDispatchSource, run *v1.WorkflowRun) bool {
 			return false
 		}
 		return sel.Matches(labels.Set(run.Labels))
+	}
+	return false
+}
+
+func ownedByKslipController(run *v1.WorkflowRun, kind, name string) bool {
+	for _, ref := range run.OwnerReferences {
+		if ref.Controller != nil && *ref.Controller &&
+			(ref.APIVersion == v1.GroupVersion.String() || strings.HasPrefix(ref.APIVersion, v1.GroupVersion.Group+"/")) &&
+			ref.Kind == kind && ref.Name == name {
+			return true
+		}
 	}
 	return false
 }
@@ -889,13 +909,24 @@ func effectiveMaxConcurrent(spec v1.WorkflowDispatchSpec) int {
 }
 
 func validateDispatch(spec v1.WorkflowDispatchSpec) error {
-	if (spec.Source.ScheduleName != "") == (spec.Source.Selector != nil) {
-		return errors.New("source must set exactly one of scheduleName and selector")
+	sources := 0
+	if spec.Source.ScheduleName != "" {
+		sources++
+	}
+	if spec.Source.BacklogName != "" {
+		sources++
+		if bad := validation.IsDNS1123Subdomain(spec.Source.BacklogName); len(bad) != 0 {
+			return fmt.Errorf("source.backlogName: %s", strings.Join(bad, ", "))
+		}
 	}
 	if spec.Source.Selector != nil {
+		sources++
 		if _, err := metav1.LabelSelectorAsSelector(spec.Source.Selector); err != nil {
 			return fmt.Errorf("source.selector: %w", err)
 		}
+	}
+	if sources != 1 {
+		return errors.New("source must set exactly one of scheduleName, backlogName, and selector")
 	}
 	if bad := validation.IsDNS1123Subdomain(spec.DefaultAgentSet); len(bad) != 0 {
 		return fmt.Errorf("defaultAgentSet: %s", strings.Join(bad, ", "))

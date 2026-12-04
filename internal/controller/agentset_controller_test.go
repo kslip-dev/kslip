@@ -160,9 +160,10 @@ func TestSetCreatesItsClaims(t *testing.T) {
 	tm.g.Expect(owner.BlockOwnerDeletion).To(HaveValue(BeTrue()))
 	tm.g.Expect(claims["crew-planner-0"].Spec.AgentRef.Name).To(Equal("planner"))
 
+	tm.g.Expect(tm.set.Status.CurrentReplicas).To(BeEquivalentTo(3))
 	tm.g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
-		{Name: "planner", Replicas: 1, Bound: 1},
-		{Name: "builder", Replicas: 2, Bound: 2},
+		{Name: "planner", Replicas: 1, Bound: 1, Current: 1},
+		{Name: "builder", Replicas: 2, Bound: 2, Current: 2},
 	}))
 
 	sessions := map[string]bool{}
@@ -227,7 +228,9 @@ func TestSetAddsAndRemovesGroups(t *testing.T) {
 		})
 	})
 	tm.settled("crew-builder-0")
-	tm.g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{{Name: "builder", Replicas: 1, Bound: 1}}))
+	tm.g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
+		{Name: "builder", Replicas: 1, Bound: 1, Current: 1},
+	}))
 }
 
 func TestSetAppliesTemplateChangesInPlace(t *testing.T) {
@@ -320,8 +323,8 @@ func TestSetReportsUnboundClaims(t *testing.T) {
 	tm.g.Eventually(func(g Gomega) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(tm.set), tm.set)).To(Succeed())
 		g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
-			{Name: "builder", Replicas: 1, Bound: 1},
-			{Name: "reviewer", Replicas: 2, Bound: 0},
+			{Name: "builder", Replicas: 1, Bound: 1, Current: 1},
+			{Name: "reviewer", Replicas: 2, Bound: 0, Current: 0},
 		}))
 	}).Should(Succeed())
 	ready := tm.ready(metav1.ConditionFalse, kslipv1alpha1.ReasonClaimsPending)
@@ -374,6 +377,26 @@ func TestSetSkipsApplyOnClaimReservationStatusChurn(t *testing.T) {
 		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(&claim), current)).To(Succeed())
 		g.Expect(current.Generation).To(Equal(generationBefore))
 		g.Expect(current.ResourceVersion).To(Equal(rvAfterStatus))
+	}).Should(Succeed())
+}
+
+func TestSetTracksCurrentReplicasAcrossRevisionRollout(t *testing.T) {
+	tm := newTeam(t)
+	builder := tm.addAgent("builder", "rev-1")
+	cg := group("builder", 1, "builder")
+	cg.Template.Spec.RebindPolicy = kslipv1alpha1.RebindOnLoss
+	tm.declare(cg)
+	tm.settled("crew-builder-0")
+	tm.g.Expect(tm.set.Status.CurrentReplicas).To(BeEquivalentTo(1))
+
+	tm.reviseAgent(builder, "rev-2")
+	tm.g.Eventually(func(g Gomega) {
+		g.Expect(kube.Get(ctx, client.ObjectKeyFromObject(tm.set), tm.set)).To(Succeed())
+		g.Expect(tm.set.Status.BoundReplicas).To(BeEquivalentTo(1))
+		g.Expect(tm.set.Status.CurrentReplicas).To(BeEquivalentTo(0))
+		g.Expect(tm.set.Status.Claims).To(Equal([]kslipv1alpha1.ClaimGroupStatus{
+			{Name: "builder", Replicas: 1, Bound: 1, Current: 0},
+		}))
 	}).Should(Succeed())
 }
 

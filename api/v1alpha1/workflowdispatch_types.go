@@ -26,16 +26,24 @@ const WorkflowDispatchConditionReady = "Ready"
 
 // WorkflowDispatchSource selects completed WorkflowRuns whose step output supplies
 // items to fan out into independent WorkflowBacklogs.
-// +kubebuilder:validation:XValidation:rule="has(self.scheduleName)!=has(self.selector)",message="set scheduleName or selector"
+// +kubebuilder:validation:XValidation:rule="has(self.scheduleName)||has(self.backlogName)||has(self.selector)",message="set a source"
+// +kubebuilder:validation:XValidation:rule="!(has(self.scheduleName)&&(has(self.backlogName)||has(self.selector)))",message="one source"
+// +kubebuilder:validation:XValidation:rule="!(has(self.backlogName)&&has(self.selector))",message="one source"
 type WorkflowDispatchSource struct {
 	// ScheduleName selects WorkflowRuns controlled by the named WorkflowSchedule in
-	// the dispatch's namespace. Mutually exclusive with selector.
+	// the dispatch's namespace. Mutually exclusive with backlogName and selector.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	ScheduleName string `json:"scheduleName,omitempty"`
+	// BacklogName selects WorkflowRuns controlled by the named WorkflowBacklog in
+	// the dispatch's namespace. Mutually exclusive with scheduleName and selector.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	BacklogName string `json:"backlogName,omitempty"`
 	// Selector matches WorkflowRuns in the dispatch's namespace by label.
-	// Mutually exclusive with scheduleName.
+	// Mutually exclusive with scheduleName and backlogName.
 	// +optional
 	Selector *metav1.LabelSelector `json:"selector,omitempty"`
 	// Step names the WorkflowRun step whose JSON output contains the items array.
@@ -250,6 +258,8 @@ type WorkflowDispatchStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=kslip
+// +kubebuilder:selectablefield:JSONPath=".spec.defaultAgentSet"
+// +kubebuilder:selectablefield:JSONPath=".spec.repository"
 // +kubebuilder:printcolumn:name="DefaultTeam",type=string,JSONPath=".spec.defaultAgentSet"
 // +kubebuilder:printcolumn:name="Dispatched",type=integer,JSONPath=".status.dispatchedItems"
 // +kubebuilder:printcolumn:name="Suspend",type=boolean,JSONPath=".spec.suspend"

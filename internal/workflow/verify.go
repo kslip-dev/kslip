@@ -163,25 +163,35 @@ func (s runState) advanceVerification(ctx context.Context, stepSpec v1.WorkflowS
 	}
 }
 
-func (s runState) resolveVerifier(ctx context.Context, name string) (string, int32, error) {
+type resolvedVerifier struct {
+	image          string
+	defaultTimeout int32
+	params         []v1.VerifierParam
+}
+
+func (s runState) resolveVerifier(ctx context.Context, name string) (resolvedVerifier, error) {
 	var cr v1.Verifier
 	err := s.reader().Get(ctx, client.ObjectKey{Name: name}, &cr)
 	switch {
 	case err == nil:
 		if len(cr.Spec.AllowedNamespaces) > 0 && !slices.Contains(cr.Spec.AllowedNamespaces, s.run.Namespace) {
-			return "", 0, fmt.Errorf("%w: verifier %q is not allowed in namespace %q", errVerifierUnavailable, name, s.run.Namespace)
+			return resolvedVerifier{}, fmt.Errorf("%w: verifier %q is not allowed in namespace %q", errVerifierUnavailable, name, s.run.Namespace)
 		}
 		if !immutableImage.MatchString(cr.Spec.Image) {
-			return "", 0, fmt.Errorf("%w: verifier %q image must be pinned by a sha256 digest", errVerifierUnavailable, name)
+			return resolvedVerifier{}, fmt.Errorf("%w: verifier %q image must be pinned by a sha256 digest", errVerifierUnavailable, name)
 		}
-		return cr.Spec.Image, cr.Spec.DefaultTimeoutSeconds, nil
+		return resolvedVerifier{
+			image:          cr.Spec.Image,
+			defaultTimeout: cr.Spec.DefaultTimeoutSeconds,
+			params:         cr.Spec.Params,
+		}, nil
 	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
 		if image, ok := s.Verifiers[name]; ok {
-			return image, 0, nil
+			return resolvedVerifier{image: image}, nil
 		}
-		return "", 0, fmt.Errorf("%w: verifier %q is not registered", errVerifierUnavailable, name)
+		return resolvedVerifier{}, fmt.Errorf("%w: verifier %q is not registered", errVerifierUnavailable, name)
 	default:
-		return "", 0, err
+		return resolvedVerifier{}, err
 	}
 }
 
@@ -189,14 +199,14 @@ var errVerifierUnavailable = errors.New("verifier unavailable")
 
 func (s runState) prepareVerification(ctx context.Context, stepSpec v1.WorkflowStep, step *v1.WorkflowStepStatus) (bool, error) {
 	spec := stepSpec.Verify
-	image, _, err := s.resolveVerifier(ctx, spec.Verifier)
+	ver, err := s.resolveVerifier(ctx, spec.Verifier)
 	if err != nil {
 		if errors.Is(err, errVerifierUnavailable) {
 			return s.fail(step, "VerifierUnavailable", err), nil
 		}
 		return false, err
 	}
-	evidence := &v1.WorkflowVerification{Image: image}
+	evidence := &v1.WorkflowVerification{Image: ver.image}
 	if spec.CandidateBranch != nil {
 		branch, err := resolveString(*spec.CandidateBranch, s.stored.Steps)
 		if err != nil || change.ValidateBranch(branch) != nil || branch == s.run.Spec.RepositoryLease.TargetBranch {
@@ -210,7 +220,7 @@ func (s runState) prepareVerification(ctx context.Context, stepSpec v1.WorkflowS
 		evidence.CandidateBranch = branch
 		evidence.CandidateCommit = commit
 	}
-	if _, _, err := resolveVerifyInputs(stepSpec, s.stored.Steps); err != nil {
+	if _, _, _, err := resolveVerifyInputs(stepSpec, s.stored.Steps, ver.params); err != nil {
 		return s.fail(step, "InvalidInputs", err), nil
 	}
 	step.Verification = evidence
@@ -218,27 +228,50 @@ func (s runState) prepareVerification(ctx context.Context, stepSpec v1.WorkflowS
 	return true, nil
 }
 
-func resolveVerifyInputs(stepSpec v1.WorkflowStep, statuses []v1.WorkflowStepStatus) (map[string]any, []byte, error) {
+func resolveVerifyInputs(
+	stepSpec v1.WorkflowStep, statuses []v1.WorkflowStepStatus, declared []v1.VerifierParam,
+) (map[string]string, map[string]any, []byte, error) {
 	resolved, err := resolveInputs(stepSpec, statuses)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	merged := make(map[string]any, len(stepSpec.Verify.Params)+len(resolved))
-	for k, v := range stepSpec.Verify.Params {
+	effectiveParams := make(map[string]string, len(stepSpec.Verify.Params)+len(declared))
+	for _, p := range declared {
+		if p.Default == "" {
+			continue
+		}
+		if _, fromInputs := resolved[p.Name]; fromInputs {
+			continue
+		}
+		effectiveParams[p.Name] = p.Default
+	}
+	maps.Copy(effectiveParams, stepSpec.Verify.Params)
+
+	merged := make(map[string]any, len(effectiveParams)+len(resolved))
+	for k, v := range effectiveParams {
 		merged[k] = v
 	}
 	maps.Copy(merged, resolved)
+
+	for _, p := range declared {
+		if !p.Required {
+			continue
+		}
+		if _, ok := merged[p.Name]; !ok {
+			return nil, nil, nil, fmt.Errorf("verifier %q requires param %q", stepSpec.Verify.Verifier, p.Name)
+		}
+	}
 	if len(merged) == 0 {
-		return nil, nil, nil
+		return effectiveParams, nil, nil, nil
 	}
 	encoded, err := json.Marshal(merged)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(encoded) > maxVerifyInputBytes {
-		return nil, nil, fmt.Errorf("verifier inputs exceed %d bytes", maxVerifyInputBytes)
+		return nil, nil, nil, fmt.Errorf("verifier inputs exceed %d bytes", maxVerifyInputBytes)
 	}
-	return merged, encoded, nil
+	return effectiveParams, merged, encoded, nil
 }
 
 func (s runState) planVerificationAttempt(step *v1.WorkflowStepStatus) {
@@ -269,19 +302,20 @@ func (s runState) startVerification(
 	if deadline < time.Second {
 		return false, errRunStopping
 	}
+	ver, verErr := s.resolveVerifier(ctx, stepSpec.Verify.Verifier)
 	timeout := stepSpec.Verify.TimeoutSeconds
 	if timeout == 0 {
-		if _, defaultTimeout, err := s.resolveVerifier(ctx, stepSpec.Verify.Verifier); err == nil && defaultTimeout > 0 {
-			timeout = defaultTimeout
+		if verErr == nil && ver.defaultTimeout > 0 {
+			timeout = ver.defaultTimeout
 		} else {
 			timeout = 600
 		}
 	}
-	inputs, encodedInputs, err := resolveVerifyInputs(stepSpec, s.stored.Steps)
+	params, inputs, encodedInputs, err := resolveVerifyInputs(stepSpec, s.stored.Steps, ver.params)
 	if err != nil {
 		return s.fail(step, "InvalidInputs", err), nil
 	}
-	job := s.verifierJob(stepSpec, step.Verification, key, min(int64(deadline/time.Second), int64(timeout)), inputs, encodedInputs)
+	job := s.verifierJob(stepSpec, step.Verification, key, min(int64(deadline/time.Second), int64(timeout)), params, inputs, encodedInputs)
 	err = s.Create(ctx, job)
 	switch {
 	case apierrors.IsAlreadyExists(err):
@@ -319,7 +353,7 @@ func scalarEnvValue(value any) (string, bool) {
 
 func (s runState) verifierJob(
 	stepSpec v1.WorkflowStep, evidence *v1.WorkflowVerification, key client.ObjectKey,
-	seconds int64, inputs map[string]any, encodedInputs []byte,
+	seconds int64, params map[string]string, inputs map[string]any, encodedInputs []byte,
 ) *batchv1.Job {
 	env := []corev1.EnvVar{
 		{Name: "KSLIP_RUN_NAME", Value: escapeJobEnv(s.run.Name)},
@@ -339,7 +373,7 @@ func (s runState) verifierJob(
 	if len(encodedInputs) > 0 {
 		env = append(env, corev1.EnvVar{Name: "KSLIP_INPUTS", Value: escapeJobEnv(string(encodedInputs))})
 	}
-	if params := stepSpec.Verify.Params; len(params) > 0 {
+	if len(params) > 0 {
 		keys := slices.Sorted(maps.Keys(params))
 		for _, k := range keys {
 			env = append(env, corev1.EnvVar{

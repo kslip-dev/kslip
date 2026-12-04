@@ -121,7 +121,13 @@ migrations and lock files.
 | `phase` | `Pending`, `Held` or `Expired`. |
 | `waitingFor` | The earlier leases this lease waits for. The lease is `Pending` while there are any. |
 | `mergeAfter` | The earlier leases whose work merges before this lease's. |
+| `conflicts` | Up to 16 conflict records explaining the first intersecting pattern pair (`lease`, `kind`: `WriteWrite`, `WriteRead`, or `ReadWrite`, `pattern`, and `conflictingPattern`) for earlier conflicting leases in queue order. |
 | `conditions` | `Held` and `MergeReady`. |
+
+Leases created by kslip's `WorkflowRun` and `Change` controllers set readable
+`spec.holder` identifiers (`WorkflowRun/<name>/<uid>/<role>` or
+`Change/<name>/<uid>/<task>`) and stamp `kslip.dev/owner-kind` and
+`kslip.dev/owner-name` labels.
 
 `Held` is `True` while the work may proceed. `MergeReady` is `True` while the
 lease is held and no earlier lease it conflicts with remains, so the work may

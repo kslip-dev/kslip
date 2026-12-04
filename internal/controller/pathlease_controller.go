@@ -128,11 +128,17 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	pathLeaseGroupSize.Observe(float64(len(live)))
 
+	const maxReportedConflicts = 16
 	for i, later := range live {
 		var waitingFor, mergeAfter []string
+		var conflicts []kslipv1alpha1.PathLeaseConflict
 		for _, earlier := range live[:i] {
-			if !later.conflictsWith(earlier) {
+			conflict, ok := later.firstConflict(earlier)
+			if !ok {
 				continue
+			}
+			if len(conflicts) < maxReportedConflicts {
+				conflicts = append(conflicts, conflict)
 			}
 			// Either lease being Exclusive holds the later one back. Two
 			// Ordered leases proceed together and merge in order.
@@ -143,7 +149,7 @@ func (r *PathLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				mergeAfter = append(mergeAfter, earlier.lease.Name)
 			}
 		}
-		status := liveStatus(later.lease, waitingFor, mergeAfter)
+		status := liveStatus(later.lease, waitingFor, mergeAfter, conflicts)
 		if status.QueuePosition == 0 {
 			lastPosition++
 			status.QueuePosition = lastPosition
@@ -212,13 +218,35 @@ func newClaimedPaths(lease *kslipv1alpha1.PathLease) (*claimedPaths, error) {
 	return &claimedPaths{lease: lease, writes: writes, reads: reads}, nil
 }
 
-// conflictsWith reports whether two leases touch a common path in a way that
-// matters: both change it, or one changes what the other depends on. Two
-// leases that only depend on a path do not conflict.
-func (c *claimedPaths) conflictsWith(other *claimedPaths) bool {
-	return pathset.AnyIntersect(c.writes, other.writes) ||
-		pathset.AnyIntersect(c.writes, other.reads) ||
-		pathset.AnyIntersect(c.reads, other.writes)
+// firstConflict reports the first intersecting pattern pair between two leases
+// in a way that matters: both write it, or one writes what the other reads.
+// Two leases that only read a path do not conflict.
+func (c *claimedPaths) firstConflict(other *claimedPaths) (kslipv1alpha1.PathLeaseConflict, bool) {
+	if a, b, ok := pathset.FirstIntersection(c.writes, other.writes); ok {
+		return kslipv1alpha1.PathLeaseConflict{
+			Lease:              other.lease.Name,
+			Kind:               kslipv1alpha1.PathLeaseConflictWriteWrite,
+			Pattern:            kslipv1alpha1.PathPattern(a.String()),
+			ConflictingPattern: kslipv1alpha1.PathPattern(b.String()),
+		}, true
+	}
+	if a, b, ok := pathset.FirstIntersection(c.writes, other.reads); ok {
+		return kslipv1alpha1.PathLeaseConflict{
+			Lease:              other.lease.Name,
+			Kind:               kslipv1alpha1.PathLeaseConflictWriteRead,
+			Pattern:            kslipv1alpha1.PathPattern(a.String()),
+			ConflictingPattern: kslipv1alpha1.PathPattern(b.String()),
+		}, true
+	}
+	if a, b, ok := pathset.FirstIntersection(c.reads, other.writes); ok {
+		return kslipv1alpha1.PathLeaseConflict{
+			Lease:              other.lease.Name,
+			Kind:               kslipv1alpha1.PathLeaseConflictReadWrite,
+			Pattern:            kslipv1alpha1.PathPattern(a.String()),
+			ConflictingPattern: kslipv1alpha1.PathPattern(b.String()),
+		}, true
+	}
+	return kslipv1alpha1.PathLeaseConflict{}, false
 }
 
 func expiredStatus(lease *kslipv1alpha1.PathLease) kslipv1alpha1.PathLeaseStatus {
@@ -236,13 +264,16 @@ func expiredStatus(lease *kslipv1alpha1.PathLease) kslipv1alpha1.PathLeaseStatus
 	return status
 }
 
-func liveStatus(lease *kslipv1alpha1.PathLease, waitingFor, mergeAfter []string) kslipv1alpha1.PathLeaseStatus {
+func liveStatus(
+	lease *kslipv1alpha1.PathLease, waitingFor, mergeAfter []string, conflicts []kslipv1alpha1.PathLeaseConflict,
+) kslipv1alpha1.PathLeaseStatus {
 	status := kslipv1alpha1.PathLeaseStatus{
 		ObservedGeneration: lease.Generation,
 		QueuePosition:      lease.Status.QueuePosition,
 		Phase:              kslipv1alpha1.PathLeaseHeld,
 		WaitingFor:         waitingFor,
 		MergeAfter:         mergeAfter,
+		Conflicts:          conflicts,
 		Conditions:         slices.Clone(lease.Status.Conditions),
 	}
 	held := func(conditionStatus metav1.ConditionStatus, reason, message string) {

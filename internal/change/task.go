@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -153,7 +154,13 @@ func (run changeRun) checkActive(ctx context.Context) error {
 }
 
 func (run changeRun) leaseKey(task *v1.ChangeTaskStatus) LeaseKey {
-	return LeaseKey{Namespace: run.change.Namespace, Name: task.Lease, Holder: task.Lease, UID: task.LeaseUID}
+	suffix := strings.TrimPrefix(task.Lease, fmt.Sprintf("change-%s-", run.change.UID))
+	return LeaseKey{
+		Namespace: run.change.Namespace,
+		Name:      task.Lease,
+		Holder:    FormatLeaseHolder("Change", run.change.Name, run.change.UID, suffix),
+		UID:       task.LeaseUID,
+	}
 }
 
 func (run changeRun) progressTask(ctx context.Context, task *v1.ChangeTaskStatus, lease LeaseStatus, rebaseBudget int32) (bool, error) {
@@ -220,7 +227,12 @@ func (run changeRun) acquire(ctx context.Context, task *v1.ChangeTaskStatus, key
 		return false, err
 	}
 	if err := run.kube.AcquireLease(ctx, LeaseRequest{
-		Key: key, Repository: run.repository, Reads: task.Plan.Reads, Writes: task.Plan.Writes, Annotations: run.annotations(),
+		Key:         key,
+		Repository:  run.repository,
+		Reads:       task.Plan.Reads,
+		Writes:      task.Plan.Writes,
+		Labels:      LeaseOwnerLabels("Change", run.change.Name),
+		Annotations: run.annotations(),
 	}); err != nil {
 		return false, err
 	}

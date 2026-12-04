@@ -26,6 +26,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -103,7 +104,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return soon(), r.Update(ctx, object)
 	}
 	stored := object.Status.DeepCopy()
+	object.Status.ObservedGeneration = object.Generation
 	result, err := (backlogState{Reconciler: r, backlog: object}).advance(ctx)
+	syncReadyCondition(object)
 	if !equality.Semantic.DeepEqual(stored, &object.Status) {
 		updateErr := r.Status().Update(ctx, object)
 		if updateErr == nil {
@@ -159,7 +162,7 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 		b.Status.NextRetryAt = nil
 		return soon(), nil
 	case b.Status.Deadline != nil && !s.now().Before(b.Status.Deadline.Time):
-		b.Status.Phase, b.Status.Reason = v1.BacklogStopping, "DeadlineExceeded"
+		b.Status.Phase, b.Status.Reason = v1.BacklogStopping, reasonDeadlineExceeded
 		b.Status.NextRetryAt = nil
 		return soon(), nil
 	case b.Status.Phase == v1.BacklogPaused:
@@ -177,7 +180,7 @@ func (s backlogState) advance(ctx context.Context) (ctrl.Result, error) {
 	current, attempt := s.current()
 	switch {
 	case attempt == nil:
-		return s.plan(ctx, 0, nil)
+		return s.plan(ctx, 0, nil, "")
 	case !attempt.Phase.Terminal():
 		return s.observe(ctx, current, attempt, true)
 	default:
@@ -263,7 +266,9 @@ func (s backlogState) current() (*v1.WorkflowBacklogItemStatus, *v1.WorkflowBack
 	return item, &item.Attempts[len(item.Attempts)-1]
 }
 
-func (s backlogState) plan(ctx context.Context, index int, current *v1.WorkflowBacklogItemStatus) (ctrl.Result, error) {
+func (s backlogState) plan(
+	ctx context.Context, index int, current *v1.WorkflowBacklogItemStatus, retryKind v1.WorkflowBacklogRetryKind,
+) (ctrl.Result, error) {
 	b := s.backlog
 	item := b.Spec.Items[index]
 	document, digest, err := s.loadRecipe(ctx, item)
@@ -285,8 +290,17 @@ func (s backlogState) plan(ctx context.Context, index int, current *v1.WorkflowB
 	name := fmt.Sprintf("backlog-%s-%d-%d", b.UID, index+1, len(current.Attempts)+1)
 	current.Attempts = append(current.Attempts, v1.WorkflowBacklogAttempt{
 		RunName:   name,
+		RetryKind: retryKind,
 		StartedAt: new(metav1.NewTime(s.now())),
 	})
+	switch retryKind {
+	case v1.BacklogRetryRepair:
+		current.RepairAttemptsUsed++
+	case v1.BacklogRetryTargetAdvanced:
+		current.TargetAdvancedRetriesUsed++
+	case v1.BacklogRetryTransient:
+		current.TransientRetriesUsed++
+	}
 	b.Status.NextRetryAt = nil
 	b.Status.Reason = ""
 	b.Status.Message = ""
@@ -357,9 +371,13 @@ func (s backlogState) advanceAfterRun(
 			s.backlog.Status.FinishedAt = new(metav1.NewTime(s.now()))
 			return ctrl.Result{}, nil
 		}
-		return s.plan(ctx, index+1, nil)
+		return s.plan(ctx, index+1, nil, "")
 	case repairableRejection(attempt.Reason) && withinRepairBudget(current.Attempts, item.RepairAttempts):
-		return s.plan(ctx, index, current)
+		kind := v1.BacklogRetryRepair
+		if attempt.Reason == reasonTargetAdvanced {
+			kind = v1.BacklogRetryTargetAdvanced
+		}
+		return s.plan(ctx, index, current, kind)
 	case transientFailure(attempt) && withinTransientBudget(current.Attempts, item.TransientRetries):
 		return s.scheduleTransientRetry(ctx, index, item, current, attempt)
 	default:
@@ -406,7 +424,7 @@ func (s backlogState) scheduleTransientRetry(
 			return s.waitUntil(s.backlog.Status.NextRetryAt.Time), nil
 		}
 	}
-	return s.plan(ctx, index, current)
+	return s.plan(ctx, index, current, v1.BacklogRetryTransient)
 }
 
 func effectiveTransientBackoff(item v1.WorkflowBacklogItem) time.Duration {
@@ -427,6 +445,7 @@ const (
 	reasonAssignmentLost                  = "AssignmentLost"
 	reasonLeaseLost                       = "LeaseLost"
 	reasonAssignmentFailed                = "AssignmentFailed"
+	reasonDeadlineExceeded                = "DeadlineExceeded"
 )
 
 func repairableRejection(reason string) bool {
@@ -528,7 +547,7 @@ func (s backlogState) stop(ctx context.Context) (ctrl.Result, error) {
 
 func (s backlogState) finishStop() ctrl.Result {
 	s.backlog.Status.Phase = v1.BacklogCanceled
-	if s.backlog.Status.Reason == "DeadlineExceeded" {
+	if s.backlog.Status.Reason == reasonDeadlineExceeded {
 		s.backlog.Status.Phase = v1.BacklogTimedOut
 	}
 	s.backlog.Status.NextRetryAt = nil
@@ -572,4 +591,65 @@ func (s backlogState) waitUntil(target time.Time) ctrl.Result {
 
 func soon() ctrl.Result {
 	return ctrl.Result{RequeueAfter: reconcileSoon}
+}
+
+func syncReadyCondition(b *v1.WorkflowBacklog) {
+	if b.Status.Phase == "" {
+		return
+	}
+	status := metav1.ConditionFalse
+	reason := b.Status.Reason
+	msg := b.Status.Message
+	switch b.Status.Phase {
+	case v1.BacklogSucceeded:
+		status = metav1.ConditionTrue
+		if reason == "" {
+			reason = "Completed"
+		}
+		if msg == "" {
+			msg = "all backlog items completed"
+		}
+	case v1.BacklogRunning:
+		if reason == "" {
+			reason = v1.BacklogRunning
+		}
+		if msg == "" {
+			msg = "backlog is running"
+		}
+	case v1.BacklogPaused:
+		if reason == "" {
+			reason = v1.BacklogPaused
+		}
+		if msg == "" {
+			msg = "backlog is paused"
+		}
+	case v1.BacklogStopping:
+		if reason == "" {
+			reason = v1.BacklogStopping
+		}
+		if msg == "" {
+			msg = "backlog is stopping"
+		}
+	case v1.BacklogCanceled:
+		if reason == "" {
+			reason = v1.BacklogCanceled
+		}
+		if msg == "" {
+			msg = "backlog was canceled"
+		}
+	case v1.BacklogTimedOut:
+		if reason == "" {
+			reason = reasonDeadlineExceeded
+		}
+		if msg == "" {
+			msg = "backlog deadline exceeded"
+		}
+	}
+	meta.SetStatusCondition(&b.Status.Conditions, metav1.Condition{
+		Type:               v1.WorkflowBacklogConditionReady,
+		Status:             status,
+		Reason:             reason,
+		Message:            msg,
+		ObservedGeneration: b.Generation,
+	})
 }

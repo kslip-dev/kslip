@@ -28,8 +28,9 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 
 | Field | Purpose |
 | --- | --- |
-| `source.scheduleName` | Selects `WorkflowRun`s controlled by the named `WorkflowSchedule` in the same namespace. Mutually exclusive with `source.selector`. |
-| `source.selector` | Label selector matching source `WorkflowRun`s in the same namespace. Mutually exclusive with `source.scheduleName`. |
+| `source.scheduleName` | Selects `WorkflowRun`s controlled by the named `WorkflowSchedule` in the same namespace. Mutually exclusive with `source.backlogName` and `source.selector`. |
+| `source.backlogName` | Selects `WorkflowRun`s controlled by the named `WorkflowBacklog` in the same namespace. Mutually exclusive with `source.scheduleName` and `source.selector`. |
+| `source.selector` | Label selector matching source `WorkflowRun`s in the same namespace. Mutually exclusive with `source.scheduleName` and `source.backlogName`. Runs labeled with this dispatch's own `kslip.dev/dispatch-name` are excluded to prevent self-triggering loops. |
 | `source.step` | Step name in the source `WorkflowRun` whose JSON output holds the item array. |
 | `source.itemsField` | Top-level JSON array key inside `source.step`'s output. |
 | `defaultAgentSet` | Default `AgentSet` in the same namespace. |
@@ -59,8 +60,10 @@ kubectl --namespace team-a get workflowdispatch leadership-fanout --watch
 `status` reports `observedGeneration`, `activeBacklogs`, `pausedBacklogs`,
 `dispatchedRuns`, `dispatchedItems`, bounded `processedRunUIDs`, `lastSourceRun`
 (including `truncated`), and the `Ready` condition (`Watching`, `AtCapacity`,
-`Suspended`, or `InvalidDispatch`). Each spawned `WorkflowBacklog` records
-`kslip.dev/requested-agentset` when `agentSetField` is populated and
-`kslip.dev/dispatch-fallback: "true"` when routed to `defaultAgentSet` via
-fallback. kslip emits Kubernetes Events on `BacklogDispatched`,
-`AgentSetUnbound`, `ItemSkipped`, `ItemsTruncated`, and `SourceProcessed`.
+`Suspended`, or `InvalidDispatch`). Each spawned `WorkflowBacklog` carries
+lineage labels (`kslip.dev/owner-kind: WorkflowDispatch`, `kslip.dev/owner-name`,
+and `kslip.dev/dispatch-name`), records `kslip.dev/requested-agentset` when
+`agentSetField` is populated, and sets `kslip.dev/dispatch-fallback: "true"`
+when routed to `defaultAgentSet` via fallback. kslip emits Kubernetes Events on
+`BacklogDispatched`, `AgentSetUnbound`, `ItemSkipped`, `ItemsTruncated`, and
+`SourceProcessed`.
