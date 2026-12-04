@@ -505,9 +505,19 @@ func (run *WorkflowRun) ScopeLeaseName() string {
 	return "workflow-" + string(run.UID) + "-lease-scope"
 }
 
+// ScopeLeaseHolder is the spec.holder value of the run-wide scope PathLease.
+func (run *WorkflowRun) ScopeLeaseHolder() string {
+	return FormatLeaseHolder("WorkflowRun", run.Name, run.UID, "scope")
+}
+
 // RepositoryLeaseName is the deterministic name of the run-wide PathLease.
 func (run *WorkflowRun) RepositoryLeaseName() string {
 	return "workflow-" + string(run.UID) + "-lease-repository"
+}
+
+// RepositoryLeaseHolder is the spec.holder value of the run-wide repository PathLease.
+func (run *WorkflowRun) RepositoryLeaseHolder() string {
+	return FormatLeaseHolder("WorkflowRun", run.Name, run.UID, "repo")
 }
 
 // WorkflowRunList lists WorkflowRuns.

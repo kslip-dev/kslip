@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,28 +65,12 @@ type LeaseRequest struct {
 	Annotations map[string]string
 }
 
-const maxLeaseHolderLength = 253
+const maxLeaseHolderLength = kslipv1alpha1.MaxLeaseHolderLength
 
 // FormatLeaseHolder builds a readable, UID-unique PathLease holder identifier
 // within the 253-character CRD limit.
 func FormatLeaseHolder(kind, name string, uid types.UID, suffix string) string {
-	tail := "/" + string(uid)
-	if suffix != "" {
-		tail += "/" + suffix
-	}
-	prefix := kind + "/"
-	maxName := maxLeaseHolderLength - len(prefix) - len(tail)
-	if maxName <= 0 {
-		h := prefix + strings.TrimPrefix(tail, "/")
-		if len(h) > maxLeaseHolderLength {
-			return h[:maxLeaseHolderLength]
-		}
-		return h
-	}
-	if len(name) > maxName {
-		name = name[:maxName]
-	}
-	return prefix + name + tail
+	return kslipv1alpha1.FormatLeaseHolder(kind, name, uid, suffix)
 }
 
 // LeaseOwnerLabels returns standard kslip lineage labels for a controller-created PathLease.
@@ -285,7 +268,7 @@ func (k *Kubernetes) ownedLease(ctx context.Context, key LeaseKey) (*kslipv1alph
 	}
 	// Accept legacy name-only holders when the persisted lease UID already matches,
 	// so live controller upgrades do not orphan in-flight leases.
-	if lease.Spec.Holder != key.Holder && (key.UID == "" || lease.Spec.Holder != key.Name) {
+	if !kslipv1alpha1.LeaseHolderMatches(lease.Spec.Holder, key.Holder, key.Name, key.UID != "") {
 		return nil, leaseError(key, "has a different holder")
 	}
 	return lease, nil

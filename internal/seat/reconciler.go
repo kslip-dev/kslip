@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -468,7 +469,16 @@ func (r *Reconciler) workflowCutoff(
 		return time.Time{}, stopWorkflowStopped, nil
 	default:
 		if run.Spec.RepositoryLease != nil {
-			if reason, err := r.checkWorkflowRepositoryLease(ctx, run); err != nil || reason != "" {
+			if reason, err := r.checkWorkflowLease(
+				ctx, run.Namespace, run.RepositoryLeaseName(), run.RepositoryLeaseHolder(), run.Status.RepositoryLeaseUID,
+			); err != nil || reason != "" {
+				return time.Time{}, reason, err
+			}
+		}
+		if run.Spec.Lease != nil {
+			if reason, err := r.checkWorkflowLease(
+				ctx, run.Namespace, run.ScopeLeaseName(), run.ScopeLeaseHolder(), run.Status.LeaseUID,
+			); err != nil || reason != "" {
 				return time.Time{}, reason, err
 			}
 		}
@@ -476,21 +486,23 @@ func (r *Reconciler) workflowCutoff(
 	}
 }
 
-func (r *Reconciler) checkWorkflowRepositoryLease(ctx context.Context, run *kslipv1alpha1.WorkflowRun) (string, error) {
+func (r *Reconciler) checkWorkflowLease(
+	ctx context.Context, namespace, name, expectedHolder string, expectedUID types.UID,
+) (string, error) {
 	lease := &kslipv1alpha1.PathLease{}
-	key := client.ObjectKey{Namespace: run.Namespace, Name: run.RepositoryLeaseName()}
+	key := client.ObjectKey{Namespace: namespace, Name: name}
 	err := r.reader().Get(ctx, key, lease)
 	switch {
 	case apierrors.IsNotFound(err):
 		return stopWorkflowStopped, nil
 	case err != nil:
-		return "", fmt.Errorf("read workflow repository lease: %w", err)
-	case run.Status.RepositoryLeaseUID == "" || lease.UID != run.Status.RepositoryLeaseUID || lease.Spec.Holder != key.Name:
+		return "", fmt.Errorf("read workflow lease: %w", err)
+	case expectedUID == "" || lease.UID != expectedUID || !kslipv1alpha1.LeaseHolderMatches(lease.Spec.Holder, expectedHolder, key.Name, true):
 		return stopWorkflowStopped, nil
 	case !lease.DeletionTimestamp.IsZero() || lease.Status.Phase == kslipv1alpha1.PathLeaseExpired || !time.Now().Before(lease.ExpiresAt()):
 		return stopWorkflowStopped, nil
 	case lease.Status.Phase != kslipv1alpha1.PathLeaseHeld || lease.Status.ObservedGeneration != lease.Generation:
-		return "", errors.New("waiting for current workflow repository lease decision")
+		return "", errors.New("waiting for current workflow lease decision")
 	default:
 		return "", nil
 	}

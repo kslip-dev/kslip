@@ -91,7 +91,7 @@ func (s runState) repositoryLease() (change.Kubernetes, change.LeaseKey) {
 	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
 		Namespace: s.run.Namespace,
 		Name:      name,
-		Holder:    change.FormatLeaseHolder("WorkflowRun", s.run.Name, s.run.UID, "repo"),
+		Holder:    s.run.RepositoryLeaseHolder(),
 		UID:       s.run.Status.RepositoryLeaseUID,
 	}
 }
@@ -182,7 +182,7 @@ func (s runState) scopeLease() (change.Kubernetes, change.LeaseKey) {
 	return change.Kubernetes{Client: &change.ReadClient{Client: s.Client, Reader: s.reader()}}, change.LeaseKey{
 		Namespace: s.run.Namespace,
 		Name:      name,
-		Holder:    change.FormatLeaseHolder("WorkflowRun", s.run.Name, s.run.UID, "scope"),
+		Holder:    s.run.ScopeLeaseHolder(),
 		UID:       s.run.Status.LeaseUID,
 	}
 }
