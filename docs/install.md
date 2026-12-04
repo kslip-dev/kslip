@@ -68,7 +68,7 @@ Install the published OCI Helm chart from GitHub Container Registry:
 
 ```sh
 helm upgrade --install kslip oci://ghcr.io/kslip-dev/charts/kslip \
-  --version 0.2.0 \
+  --version 0.3.0 \
   --namespace kslip-system --create-namespace
 ```
 

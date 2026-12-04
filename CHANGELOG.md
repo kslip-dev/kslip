@@ -7,6 +7,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- OpenTelemetry controller instrumentation across all controllers and kagent
+  Session RPCs, cache-backed CRD inventory gauges, unified Prometheus `/metrics`
+  exposure, optional zero-duplication OTLP push export (`controller.telemetry.*`
+  / `OTEL_*`), and full metrics catalog documentation (`docs/observability.md`)
+- Landless repository-backed workflow recipes, per-item `WorkflowLeaseOverride`
+  (`item.lease`), and dynamic `WorkflowDispatch` lease fields (`readsField`,
+  `writesField`, `modeField`)
+- Bounded transient infrastructure retries (`transientRetries`,
+  `transientBackoffSeconds`) on `WorkflowBacklogItem` and `WorkflowDispatchSpec`,
+  plus `startedAt`/`finishedAt` timestamps on `WorkflowRun`, `WorkflowStep`,
+  `WorkflowVerificationAttempt`, `WorkflowBacklog`, and `WorkflowBacklogAttempt`
+- Standard ownership and lineage labels (`kslip.dev/owner-kind`,
+  `kslip.dev/owner-name`, `kslip.dev/backlog-name`, `kslip.dev/schedule-name`,
+  `kslip.dev/dispatch-name`), `WorkflowDispatch.spec.source.backlogName`, and a
+  self-loop guard skipping source runs carrying the dispatch's own label
+- Readable controller-managed `PathLease.spec.holder` values
+  (`<Kind>/<name>/<uid>/<suffix>`) with ownership labels and bounded
+  `PathLease.status.conflicts[]` reporting conflicting lease name, holder, kind
+  (`WriteWrite`, `WriteRead`, `ReadWrite`), and first overlapping path or scope
+- `AgentSet.status.currentReplicas`, per-group `status.claims[].current`, and a
+  `Current` kubectl printcolumn tracking seats pinned to each Agent's latest
+  successful revision
+- `WorkflowBacklog` status parity (`status.observedGeneration`, `Ready` status
+  condition, per-attempt `retryKind`, and per-item `repairAttemptsUsed`,
+  `targetAdvancedRetriesUsed`, and `transientRetriesUsed` counters)
+- `Verifier.spec.params[]` declarations with default application and required
+  parameter validation during verification job construction
+- On-demand `WorkflowSchedule` runs via `spec.triggerNonce` and
+  `status.lastHandledTriggerNonce`, plus explicit `spec.carryForwardStep`
+  selection and carry-forward size/drop diagnostics (`outputBytes`,
+  `outputDropped`, `CarryForwardDropped` / `CarryForwardStepMissing` events)
+- `WorkflowDispatch` paused-backlog tracking (`status.pausedBacklogs`),
+  truncation reporting (`status.lastSourceRun.truncated`, `ItemsTruncated`
+  event, `max_items_exceeded` telemetry), `AgentSetUnbound` warning events, and
+  routing fallback annotations (`kslip.dev/requested-agentset`,
+  `kslip.dev/dispatch-fallback`)
+- Structured Git path enforcement diagnostics: `outsidePaths` on `Change` tasks
+  and `WorkflowRun` steps (`OutsideLease`), and `conflictingPaths` with live
+  target SHA on disjoint-rebase `TargetAdvanced` failures
+- CRD `selectableFields` markers across `PathLease`, `Change`, `WorkflowRun`,
+  `WorkflowBacklog`, `WorkflowSchedule`, and `WorkflowDispatch`
+- Composable example suites (`examples/software-factory/`,
+  `examples/github-pr-review/` with `pr-gate-verifier`,
+  `examples/planning-fanout/`, `examples/sre-rollout/`) and architecture/operator
+  guides (`docs/guides/software-factory.md`, `docs/guides/controllers.md`)
+
+### Changed
+
+- Replaced the 8,192-character rendered recipe instruction limit with the 48 KiB
+  assignment prompt ceiling (64 KiB workflow prompt ceiling) and automatic
+  retry/carry-forward context compaction
+- Enforced TLS 1.2 minimum and minimum key lengths (RSA >= 2048, ECDSA >= 224,
+  or Ed25519) for `--metrics-cert-dir` certificates at startup and reload
+- Added Artifact Hub badge to `README.md` and `charts/kslip/README.md`, and
+  updated `.github/FUNDING.yml`
+
+### Fixed
+
+- Hardened pathset/CRD validation against `.` and `..` segments, `gitlimit`
+  double-release, per-resource Git credential/config isolation, `ExpectedBase`
+  validation, `AlreadyLanded` idempotency, and `ChangeStopping` /
+  `WorkflowRunStopping` cleanup recovery
+- Prevented `AgentSet` SSA hijack of foreign `AgentClaim`s, fixed `AgentClaim`
+  `SessionCreating` UID verification and replacement requeues, hardened kagent
+  callback receiver auth/JWKS cooldown, and prevented invalid UTF-8 truncation
+  panics
+- Added missing `workflowschedules/finalizers` and `workflowdispatches/finalizers`
+  RBAC rules, fixed `WorkflowBacklog` `DeadlineExceeded` busy-looping and
+  `TargetAdvanced` base-commit resets, preserved deduplication keys and excluded
+  `Paused` backlogs from `WorkflowDispatch` history pruning, and prevented
+  50-run rollover storms
+- Fixed Helm metrics Service name 63-char truncation, external HTTPS callback
+  URL notes, OTLP HTTP `/v1/metrics` path and flag precedence, and
+  `pr-gate-verifier` pagination and dismissed-review handling
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
@@ -56,6 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Automated verification, CodeQL, OpenSSF Scorecard, `govulncheck`, dependency
   license checks, and signed OCI/Helm release workflows
 
-[Unreleased]: https://github.com/kslip-dev/kslip/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kslip-dev/kslip/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kslip-dev/kslip/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kslip-dev/kslip/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kslip-dev/kslip/releases/tag/v0.1.0
