@@ -16,6 +16,43 @@ limitations under the License.
 
 package v1alpha1
 
+import (
+	"strings"
+
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// MaxLeaseHolderLength is the maximum length of PathLease.spec.holder.
+const MaxLeaseHolderLength = 253
+
+// FormatLeaseHolder builds a readable, UID-unique PathLease holder identifier
+// within MaxLeaseHolderLength.
+func FormatLeaseHolder(kind, name string, uid types.UID, suffix string) string {
+	tail := "/" + string(uid)
+	if suffix != "" {
+		tail += "/" + suffix
+	}
+	prefix := kind + "/"
+	maxName := MaxLeaseHolderLength - len(prefix) - len(tail)
+	if maxName <= 0 {
+		h := prefix + strings.TrimPrefix(tail, "/")
+		if len(h) > MaxLeaseHolderLength {
+			return h[:MaxLeaseHolderLength]
+		}
+		return h
+	}
+	if len(name) > maxName {
+		name = name[:maxName]
+	}
+	return prefix + name + tail
+}
+
+// LeaseHolderMatches reports whether holder equals expected, or equals
+// legacyName when the lease UID is already matched.
+func LeaseHolderMatches(holder, expected, legacyName string, uidMatched bool) bool {
+	return holder == expected || (uidMatched && holder == legacyName)
+}
+
 // Standard lineage labels stamped on controller-created kslip resources.
 const (
 	// LabelOwnerKind holds the Kubernetes Kind of the controller resource that

@@ -244,6 +244,129 @@ func TestDispatchDoesNotStartAfterTheWorkflowLosesItsRepositoryLease(t *testing.
 	b.g.Expect(b.server.Tasks(b.session)).To(BeEmpty())
 }
 
+func TestDispatchChecksWorkflowLeaseHolders(t *testing.T) {
+	for _, kind := range []string{"repository", "scope"} {
+		for _, tc := range []struct {
+			name        string
+			holder      func(*v1.WorkflowRun) string
+			leaseUID    types.UID
+			missing     bool
+			wantPhase   v1.AssignmentPhase
+			wantReason  string
+			wantTaskLen int
+		}{
+			{
+				name: "formatted holder",
+				holder: func(run *v1.WorkflowRun) string {
+					if kind == "repository" {
+						return run.RepositoryLeaseHolder()
+					}
+					return run.ScopeLeaseHolder()
+				},
+				leaseUID:    "lease-uid-1",
+				wantPhase:   v1.AssignmentRunning,
+				wantTaskLen: 1,
+			},
+			{
+				name: "legacy name holder",
+				holder: func(run *v1.WorkflowRun) string {
+					if kind == "repository" {
+						return run.RepositoryLeaseName()
+					}
+					return run.ScopeLeaseName()
+				},
+				leaseUID:    "lease-uid-1",
+				wantPhase:   v1.AssignmentRunning,
+				wantTaskLen: 1,
+			},
+			{
+				name: "wrong holder",
+				holder: func(*v1.WorkflowRun) string {
+					return "WorkflowRun/other/other-uid/repo"
+				},
+				leaseUID:    "lease-uid-1",
+				wantPhase:   v1.AssignmentFailed,
+				wantReason:  stopWorkflowStopped,
+				wantTaskLen: 0,
+			},
+			{
+				name: "wrong uid",
+				holder: func(run *v1.WorkflowRun) string {
+					if kind == "repository" {
+						return run.RepositoryLeaseHolder()
+					}
+					return run.ScopeLeaseHolder()
+				},
+				leaseUID:    "different-lease-uid",
+				wantPhase:   v1.AssignmentFailed,
+				wantReason:  stopWorkflowStopped,
+				wantTaskLen: 0,
+			},
+			{
+				name:        "missing lease",
+				missing:     true,
+				wantPhase:   v1.AssignmentFailed,
+				wantReason:  stopWorkflowStopped,
+				wantTaskLen: 0,
+			},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				b := newSeatBench(t)
+				run := newAssignmentWorkflow(b)
+				var leaseName, repo string
+				if kind == "repository" {
+					run.Spec.RepositoryLease = &v1.WorkflowRepositoryLease{
+						Repository: "https://git.example.org/team/repo", TargetBranch: "main", Writes: []v1.PathPattern{"cmd/**"},
+					}
+					run.Status.RepositoryLeaseUID = "lease-uid-1"
+					leaseName = run.RepositoryLeaseName()
+					repo = "git.example.org/team/repo"
+				} else {
+					run.Spec.Lease = &v1.WorkflowScopeLease{
+						Scope: "prod/checkout", Writes: []v1.PathPattern{"rings/canary/**"},
+					}
+					run.Status.LeaseUID = "lease-uid-1"
+					leaseName = run.ScopeLeaseName()
+					repo = "prod/checkout"
+				}
+				b.g.Expect(b.r.Create(t.Context(), run)).To(Succeed())
+
+				if !tc.missing {
+					lease := &v1.PathLease{
+						Namespace:  run.Namespace,
+						Name:       leaseName,
+						UID:        tc.leaseUID,
+						Generation: 2,
+						Spec: v1.PathLeaseSpec{
+							Repository:           repo,
+							Holder:               tc.holder(run),
+							Mode:                 v1.PathLeaseExclusive,
+							Writes:               []v1.PathPattern{"cmd/**"},
+							LeaseDurationSeconds: 300,
+							RenewTime:            new(metav1.NewMicroTime(time.Now())),
+						},
+						Status: v1.PathLeaseStatus{
+							Phase:              v1.PathLeaseHeld,
+							ObservedGeneration: 2,
+						},
+					}
+					b.g.Expect(b.r.Create(t.Context(), lease)).To(Succeed())
+				}
+
+				work := b.create("first", time.Now(), true)
+				b.update(work, func(work *v1.Assignment) {
+					work.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(run, v1.GroupVersion.WithKind("WorkflowRun"))}
+				})
+				b.phase(work, tc.wantPhase)
+				if tc.wantReason != "" {
+					b.g.Expect(work.Status.Reason).To(Equal(tc.wantReason))
+				}
+				b.g.Expect(b.server.Tasks(b.session)).To(HaveLen(tc.wantTaskLen))
+			})
+		}
+	}
+}
+
 func TestDispatchRecoversAnAmbiguousSendAfterWorkflowCancellation(t *testing.T) {
 	b := newSeatBench(t)
 	run := newAssignmentWorkflow(b)

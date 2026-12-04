@@ -19,13 +19,21 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -34,6 +42,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
+	"github.com/kslip-dev/kslip/internal/change"
+	"github.com/kslip-dev/kslip/internal/controller"
 	"github.com/kslip-dev/kslip/internal/kagent"
 	"github.com/kslip-dev/kslip/internal/kagent/fake"
 	"github.com/kslip-dev/kslip/internal/seat"
@@ -237,6 +247,145 @@ func TestWorkflowCutoffPreventsQueuedAssignmentSend(t *testing.T) {
 			g.Expect(fakeGateway.Tasks(session.ID)).To(BeEmpty())
 		})
 	}
+}
+
+func TestWorkflowRunWithLeaseDispatchesThroughSeatReconciler(t *testing.T) {
+	for _, kind := range []string{"repository", "scope"} {
+		t.Run(kind, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			kube, err := client.New(cfg, client.Options{Scheme: NewScheme()})
+			g.Expect(err).NotTo(HaveOccurred())
+			set := createWorkflowTeam(t, g, kube)
+			claimKey := client.ObjectKey{Namespace: set.Namespace, Name: set.Name + "-0"}
+
+			fakeGateway, err := fake.Start()
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(fakeGateway.Stop)
+			agentKey := client.ObjectKey{Namespace: set.Namespace, Name: "workflow-agent"}
+			fakeGateway.SetAgent(agentKey, "agent-uid", "agent-revision")
+			apiConfig := kagent.Config{APIURL: fakeGateway.URL()}
+			sessions, err := kagent.NewClient(apiConfig)
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(func() { g.Expect(sessions.Close()).To(Succeed()) })
+			session, err := sessions.Create(ctx, agentKey, "binding-lease-"+kind, claimKey.Name)
+			g.Expect(err).NotTo(HaveOccurred())
+			tasks, err := kagent.NewGateway(apiConfig)
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(func() { g.Expect(tasks.Close()).To(Succeed()) })
+
+			claim := &v1.AgentClaim{}
+			g.Expect(kube.Get(ctx, claimKey, claim)).To(Succeed())
+			claim.Status.Session.ID = session.ID
+			g.Expect(kube.Status().Update(ctx, claim)).To(Succeed())
+
+			run := &v1.WorkflowRun{Spec: v1.WorkflowRunSpec{
+				AgentSet: set.Name,
+				Steps:    []v1.WorkflowStep{workflowAgentStep("build")},
+			}}
+			var leaseRepoKey string
+			if kind == "repository" {
+				repoURL := startTestGitRepo(t, g)
+				leaseRepoKey, err = change.RepositoryKey(repoURL)
+				g.Expect(err).NotTo(HaveOccurred())
+				run.Spec.RepositoryLease = &v1.WorkflowRepositoryLease{
+					Repository:   repoURL,
+					TargetBranch: "main",
+					Mode:         v1.PathLeaseExclusive,
+					Writes:       []v1.PathPattern{"cmd/**"},
+				}
+			} else {
+				leaseRepoKey = "staging/checkout"
+				run.Spec.Lease = &v1.WorkflowScopeLease{
+					Scope:  leaseRepoKey,
+					Mode:   v1.PathLeaseExclusive,
+					Writes: []v1.PathPattern{"rings/canary/**"},
+				}
+			}
+			run.Namespace, run.GenerateName = set.Namespace, "workflow-lease-"
+			createWorkflowTestObject(t, g, kube, run)
+
+			// Run workflow, pathlease, and seat reconcilers together with real PathLease holder formatting.
+			leaseReconciler := &controller.PathLeaseReconciler{Client: kube, Recorder: events.NewFakeRecorder(16)}
+			dispatcher := &seat.Reconciler{Client: kube, APIReader: kube, Tasks: tasks}
+
+			advanceWorkflow(t, g, kube, run, 4)
+			var leaseKey client.ObjectKey
+			if kind == "repository" {
+				leaseKey = client.ObjectKey{Namespace: run.Namespace, Name: run.RepositoryLeaseName()}
+			} else {
+				leaseKey = client.ObjectKey{Namespace: run.Namespace, Name: run.ScopeLeaseName()}
+			}
+			lease := &v1.PathLease{}
+			g.Expect(kube.Get(ctx, leaseKey, lease)).To(Succeed())
+			if kind == "repository" {
+				g.Expect(lease.Spec.Holder).To(Equal(run.RepositoryLeaseHolder()))
+			} else {
+				g.Expect(lease.Spec.Holder).To(Equal(run.ScopeLeaseHolder()))
+			}
+
+			_, err = leaseReconciler.Reconcile(ctx, ctrl.Request{
+				Namespace: run.Namespace, Name: leaseRepoKey,
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+
+			// WorkflowRun sees Held, captures BaseCommit (for repository leases), and creates the Assignment.
+			advanceWorkflow(t, g, kube, run, 5)
+			work := readWorkflowAssignment(t, g, kube, run, 0)
+			g.Expect(work.Spec.ClaimName).To(Equal(claimKey.Name))
+
+			// Seat reconciler validates the real workflow PathLease and dispatches to kagent.
+			for range 6 {
+				_, err = dispatcher.Reconcile(ctx, ctrl.Request{NamespacedName: claimKey})
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			work = readWorkflowAssignment(t, g, kube, run, 0)
+			g.Expect(work.Status.Phase).To(Equal(v1.AssignmentRunning))
+			dispatched := fakeGateway.Tasks(session.ID)
+			g.Expect(dispatched).To(HaveLen(1))
+
+			// Complete the task and confirm WorkflowRun succeeds and releases its lease.
+			fakeGateway.Settle(string(dispatched[0].ID), a2a.TaskStateCompleted, "done")
+			for range 4 {
+				_, err = dispatcher.Reconcile(ctx, ctrl.Request{NamespacedName: claimKey})
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			work = readWorkflowAssignment(t, g, kube, run, 0)
+			g.Expect(work.Status.Phase).To(Equal(v1.AssignmentSucceeded))
+
+			advanceWorkflow(t, g, kube, run, 4)
+			g.Expect(run.Status.Phase).To(Equal(v1.WorkflowRunSucceeded))
+			g.Expect(apierrors.IsNotFound(kube.Get(ctx, leaseKey, &v1.PathLease{}))).To(BeTrue())
+		})
+	}
+}
+
+func startTestGitRepo(t *testing.T, g Gomega) string {
+	t.Helper()
+	root := t.TempDir()
+	bare := filepath.Join(root, "repo.git")
+	runGit := func(args ...string) string {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"--git-dir", bare}, args...)...)
+		out, err := cmd.CombinedOutput()
+		g.Expect(err).NotTo(HaveOccurred(), "git %v failed: %s", args, out)
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "--bare")
+	runGit("config", "user.name", "kslip Test")
+	runGit("config", "user.email", "kslip@example.com")
+	tree := runGit("mktree")
+	base := runGit("commit-tree", tree, "-m", "initial")
+	runGit("update-ref", "refs/heads/main", base)
+
+	gitPath, err := exec.LookPath("git")
+	g.Expect(err).NotTo(HaveOccurred())
+	server := httptest.NewServer(&cgi.Handler{
+		Path: gitPath,
+		Args: []string{"http-backend"},
+		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
+	})
+	t.Cleanup(server.Close)
+	return server.URL + "/repo.git"
 }
 
 func TestWorkflowWakesWhenAssignmentQueueEmpties(t *testing.T) {
