@@ -45,11 +45,13 @@ import (
 )
 
 const (
-	runFinalizer       = "kslip.dev/workflowrun"
-	waitInterval       = 5 * time.Second
-	reconcileSoon      = time.Millisecond
-	maxMessage         = 1024
-	leaseRunAnnotation = v1.AnnotationWorkflowRun
+	runFinalizer         = "kslip.dev/workflowrun"
+	waitInterval         = 5 * time.Second
+	reconcileSoon        = time.Millisecond
+	maxMessage           = 1024
+	leaseRunAnnotation   = v1.AnnotationWorkflowRun
+	reasonTimedOut       = "TimedOut"
+	deadlineExceededText = "the workflow exceeded its deadline"
 )
 
 // Reconciler advances a run from durable step results and side-effect intents.
@@ -361,14 +363,14 @@ func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
 		return s.stop("Canceled", "the workflow was canceled"), nil
 	}
 	if deadline := s.run.Status.Deadline; deadline != nil && !time.Now().Before(deadline.Time) {
-		return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+		return s.timeout(), nil
 	}
 	schemas, err := s.outputSchemas(ctx)
 	switch {
 	case errors.Is(err, errInvalidSchemaReference):
 		return s.stop("InvalidWorkflow", err.Error()), nil
 	case errors.Is(err, errSchemaResolutionTimedOut):
-		return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+		return s.timeout(), nil
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -382,7 +384,7 @@ func (s runState) advance(ctx context.Context) (ctrl.Result, error) {
 			deadline = limit.Time
 		}
 		if !time.Now().Before(deadline) {
-			return s.stop("TimedOut", "the workflow exceeded its deadline"), nil
+			return s.timeout(), nil
 		}
 		s.run.Status.Deadline = new(metav1.NewTime(deadline))
 		s.run.Status.OutputSchemas = schemas
@@ -496,6 +498,27 @@ func (s runState) fail(step *v1.WorkflowStepStatus, reason string, err error) bo
 	return true
 }
 
+func (s runState) timeout() ctrl.Result {
+	var active []string
+	for _, step := range s.run.Status.Steps {
+		if step.Phase == v1.WorkflowStepDispatching || step.Phase == v1.WorkflowStepRunning {
+			active = append(active, step.Name)
+		}
+	}
+	return s.stop(reasonTimedOut, formatTimeoutMessage(active))
+}
+
+func formatTimeoutMessage(steps []string) string {
+	switch len(steps) {
+	case 0:
+		return deadlineExceededText
+	case 1:
+		return "step " + steps[0] + ": " + deadlineExceededText
+	default:
+		return "steps " + strings.Join(steps, ", ") + ": " + deadlineExceededText
+	}
+}
+
 func (s runState) stop(reason, detail string) ctrl.Result {
 	s.run.Status.Phase = v1.WorkflowRunStopping
 	s.run.Status.Reason = reason
@@ -538,12 +561,25 @@ func (s runState) cleanup(ctx context.Context) (ctrl.Result, error) {
 	if err := s.releaseRepository(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
+	var timedOut []string
 	for i := range s.run.Status.Steps {
 		step := &s.run.Status.Steps[i]
-		if step.Phase != v1.WorkflowStepSucceeded && step.Phase != v1.WorkflowStepFailed {
-			step.Phase = v1.WorkflowStepCanceled
-			step.Reason = "WorkflowStopped"
+		if step.Phase == v1.WorkflowStepSucceeded || step.Phase == v1.WorkflowStepFailed {
+			continue
 		}
+		if s.run.Status.Reason == reasonTimedOut &&
+			(step.Phase == v1.WorkflowStepDispatching || step.Phase == v1.WorkflowStepRunning) {
+			step.Phase = v1.WorkflowStepFailed
+			step.Reason = reasonTimedOut
+			step.Message = deadlineExceededText
+			timedOut = append(timedOut, step.Name)
+			continue
+		}
+		step.Phase = v1.WorkflowStepCanceled
+		step.Reason = "WorkflowStopped"
+	}
+	if s.run.Status.Reason == reasonTimedOut {
+		s.run.Status.Message = message(formatTimeoutMessage(timedOut))
 	}
 	s.run.Status.Phase = v1.WorkflowRunFailed
 	if s.run.Status.Reason == "Canceled" {
