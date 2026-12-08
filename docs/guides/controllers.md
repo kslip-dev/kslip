@@ -99,8 +99,9 @@ post-land checks:
 - Follow the exit code contract strictly:
   - **Exit `0`**: verification passed.
   - **Exit `1`**: candidate rejected (`VerificationRejected`). Write a concise
-    single-line diagnostic to `/dev/termination-log`; `WorkflowBacklog` passes
-    that diagnostic into the next repair attempt's `priorAttempts`.
+    single-line diagnostic to `/dev/termination-log` or emit a JSON report with
+    `failures` on stdout; `WorkflowBacklog` passes that diagnostic into the next
+    repair attempt's `priorAttempts`.
   - **Any other non-zero exit (such as `2`)**: infrastructure error
     (`VerificationInfrastructureError`), retried on the same candidate up to
     `verify.infrastructureRetries` without spending the builder's

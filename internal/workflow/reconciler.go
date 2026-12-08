@@ -65,7 +65,9 @@ type Reconciler struct {
 	Verifiers map[string]string
 	// VerifierPods holds operator-controlled verifier Pod configuration.
 	VerifierPods VerifierPodOptions
-	gitSlots     gitlimit.Limiter
+	// PodLogs reads bounded container logs from verifier Pods for diagnostics.
+	PodLogs  PodLogReader
+	gitSlots gitlimit.Limiter
 }
 
 type runState struct {
@@ -114,6 +116,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexSeatWaiters(mgr.GetFieldIndexer()); err != nil {
 		return err
+	}
+	if r.PodLogs == nil && mgr.GetConfig() != nil {
+		podLogs, err := newKubePodLogReader(mgr.GetConfig())
+		if err != nil {
+			return err
+		}
+		r.PodLogs = podLogs
 	}
 	r.queueCache = mgr.GetCache()
 	return ctrl.NewControllerManagedBy(mgr).

@@ -166,6 +166,10 @@
         "verifierRuntimeClassName": {
           "type": "string"
         },
+        "verifierJobTTLSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
         "verifierSource": {
           "type": "object",
           "additionalProperties": false,

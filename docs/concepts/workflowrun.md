@@ -147,10 +147,13 @@ one of `spec.lease` and `spec.repositoryLease`.
 
 A `verify` step runs an operator-registered verifier image as a Kubernetes Job.
 Status records each Job attempt, its outcome (`Passed`, `Rejected`, or
-`InfrastructureError`), and any bounded `/dev/termination-log` diagnostic on
-exit code `1`. Use `infrastructureRetries` to retry runner errors. Each Job has
-its own `timeoutSeconds`, which defaults to 600 and is capped by the run
-deadline.
+`InfrastructureError`), and a bounded diagnostic from `/dev/termination-log`, a
+sanitized tail of verifier container logs (including structured JSON `failures`
+summaries when emitted), Pod waiting or scheduling state, or Job `FailedCreate`
+events. Finished verifier Jobs carry `ttlSecondsAfterFinished` (defaulting to
+`300` seconds) so completed and failed Pods are deleted automatically. Use
+`infrastructureRetries` to retry runner errors. Each Job has its own
+`timeoutSeconds`, which defaults to 600 and is capped by the run deadline.
 
 - **Candidate verification (Git):** Set `candidateBranch` and `commit` alongside
   `spec.repositoryLease`. The Job receives `KSLIP_REPOSITORY`,
