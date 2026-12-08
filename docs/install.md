@@ -206,7 +206,14 @@ also receive `KSLIP_REPOSITORY`, `KSLIP_TARGET_BRANCH`, `KSLIP_BASE_COMMIT`,
 candidate on its recorded base. Exit zero means the required checks passed.
 Exit one means the candidate failed. Other exits and Jobs that cannot complete
 are infrastructure errors. For a rejection, write a short diagnostic to
-`/dev/termination-log`.
+`/dev/termination-log`; when `/dev/termination-log` is empty, the controller
+reads a bounded tail of the verifier container's logs (extracting a JSON report
+with `failures` when present) if cluster RBAC allows `pods/log`.
+
+Every verifier Job sets `ttlSecondsAfterFinished` (defaulting to `300` seconds,
+configurable with `controller.verifierJobTTLSeconds` or
+`--verifier-job-ttl-seconds`) so finished verifier Pods do not exhaust namespace
+`ResourceQuota` limits.
 
 Verifier Jobs run in the WorkflowRun namespace as an unprivileged user
 without a ServiceAccount token or the controller's Git credentials.

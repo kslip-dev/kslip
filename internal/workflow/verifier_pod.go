@@ -28,7 +28,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-const sourceDirectory = "/kslip/input"
+const (
+	sourceDirectory = "/kslip/input"
+
+	// DefaultVerifierJobTTLSeconds is the default retention window for finished
+	// verifier Jobs before Kubernetes deletes them and their Pods.
+	DefaultVerifierJobTTLSeconds int32 = 300
+)
 
 // VerifierPodOptions holds operator-controlled settings for verifier Jobs.
 type VerifierPodOptions struct {
@@ -37,10 +43,15 @@ type VerifierPodOptions struct {
 	SourceImage      string
 	SourceAccount    string
 	SourceCA         string
+	JobTTLSeconds    *int32
 }
 
-// Validate rejects partially configured source delivery before the controller starts.
+// Validate rejects invalid verifier Job settings or partially configured source
+// delivery before the controller starts.
 func (o VerifierPodOptions) Validate() error {
+	if o.JobTTLSeconds != nil && *o.JobTTLSeconds < 0 {
+		return errors.New("verifier job TTL must be zero or greater")
+	}
 	for _, name := range []string{o.RuntimeClassName, o.SourceAccount, o.SourceCA} {
 		if name != "" && len(validation.IsDNS1123Subdomain(name)) != 0 {
 			return fmt.Errorf("invalid verifier Kubernetes resource name %q", name)
@@ -65,6 +76,13 @@ func (o VerifierPodOptions) Validate() error {
 		return errors.New("verifier source requires a digest-pinned init image and a dedicated ServiceAccount name")
 	}
 	return nil
+}
+
+func (o VerifierPodOptions) jobTTLSeconds() int32 {
+	if o.JobTTLSeconds != nil && *o.JobTTLSeconds >= 0 {
+		return *o.JobTTLSeconds
+	}
+	return DefaultVerifierJobTTLSeconds
 }
 
 func (o VerifierPodOptions) configure(template *corev1.PodTemplateSpec, candidate bool) {

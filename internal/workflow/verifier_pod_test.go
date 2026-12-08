@@ -65,15 +65,27 @@ func TestVerifierSourceIsolation(t *testing.T) {
 
 	s.VerifierPods = VerifierPodOptions{}
 	evidence.CandidateCommit = strings.Repeat("a", 40)
-	plain := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil).Spec.Template.Spec
+	plainJob := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil)
+	g.Expect(plainJob.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(DefaultVerifierJobTTLSeconds)))
+	plain := plainJob.Spec.Template.Spec
 	g.Expect(plain.InitContainers).To(BeEmpty())
 	g.Expect(plain.Volumes).To(BeEmpty())
 	g.Expect(plain.RuntimeClassName).To(BeNil())
+
+	s.VerifierPods = VerifierPodOptions{JobTTLSeconds: new(int32(0))}
+	zeroTTL := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil)
+	g.Expect(zeroTTL.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(int32(0))))
+
+	s.VerifierPods = VerifierPodOptions{JobTTLSeconds: new(int32(900))}
+	customTTL := s.verifierJob(spec, evidence, client.ObjectKey{Name: "job"}, 60, spec.Verify.Params, nil, nil)
+	g.Expect(customTTL.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(int32(900))))
 }
 
 func TestVerifierPodOptionsRejectIncompleteOrUntrustedSources(t *testing.T) {
 	validImage := testVerifierImagePrefix + strings.Repeat("e", 64)
 	for _, opts := range []VerifierPodOptions{
+		{JobTTLSeconds: new(int32(-1))},
+		{JobTTLSeconds: new(int32(-300))},
 		{RuntimeClassName: "bad name"},
 		{SourceImage: "registry/source:latest"},
 		{SourceURL: "https://host", SourceImage: "registry/source:latest", SourceAccount: "reader"},
@@ -85,5 +97,12 @@ func TestVerifierPodOptionsRejectIncompleteOrUntrustedSources(t *testing.T) {
 		{SourceURL: "https://host", SourceImage: validImage},
 	} {
 		NewWithT(t).Expect(opts.Validate()).NotTo(Succeed(), "%+v", opts)
+	}
+	for _, opts := range []VerifierPodOptions{
+		{},
+		{JobTTLSeconds: new(int32(0))},
+		{JobTTLSeconds: new(int32(300))},
+	} {
+		NewWithT(t).Expect(opts.Validate()).To(Succeed(), "%+v", opts)
 	}
 }

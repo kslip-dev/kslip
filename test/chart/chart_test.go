@@ -190,12 +190,17 @@ func TestEveryRenderingIsAcceptedByTheAPIServer(t *testing.T) {
 func TestVerifierPodConfiguration(t *testing.T) {
 	g := NewWithT(t)
 	image := "registry.example.com/fetch@sha256:" + strings.Repeat("a", 64)
-	objects := render(t, "controller.verifierRuntimeClassName=gvisor", "controller.verifierSource.url=https://source.example.com",
+	objects := render(t, "controller.verifierRuntimeClassName=gvisor", "controller.verifierJobTTLSeconds=600",
+		"controller.verifierSource.url=https://source.example.com",
 		"controller.verifierSource.image="+image,
 		"controller.verifierSource.serviceAccount=verifier", "controller.verifierSource.caConfigMap=source-ca")
 	g.Expect(controllerContainer(g, objects)["args"]).To(ContainElements("--verifier-runtime-class=gvisor",
+		"--verifier-job-ttl-seconds=600",
 		"--verifier-source-url=https://source.example.com", "--verifier-source-image="+image,
 		"--verifier-source-account=verifier", "--verifier-source-ca=source-ca"))
+
+	zeroTTL := render(t, "controller.verifierJobTTLSeconds=0")
+	g.Expect(controllerContainer(g, zeroTTL)["args"]).To(ContainElement("--verifier-job-ttl-seconds=0"))
 }
 
 func TestHTTPSCallbackUsesLoopbackAndRequiresAValidOrigin(t *testing.T) {
@@ -310,6 +315,7 @@ func TestDefaultRendering(t *testing.T) {
 		"--kagent-api-url=http://kagent-controller.kagent.svc.cluster.local:8083",
 		"--kagent-token-file=/var/run/secrets/kslip.dev/kagent/token",
 		"--session-resync-period=1m",
+		"--verifier-job-ttl-seconds=300",
 	))
 
 	for kind, name := range map[string]string{
@@ -623,6 +629,10 @@ func TestValuesSchemaRejectsInvalidValues(t *testing.T) {
 	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
 
 	_, stderr, err = helmTemplate("controller.telemetry.otlpProtocol=thrift")
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
+
+	_, stderr, err = helmTemplate("controller.verifierJobTTLSeconds=-1")
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(stderr).To(ContainSubstring("values don't meet the specifications"))
 }

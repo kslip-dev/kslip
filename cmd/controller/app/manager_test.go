@@ -49,6 +49,7 @@ import (
 	"github.com/kslip-dev/kslip/internal/kagent/fake"
 	"github.com/kslip-dev/kslip/internal/telemetry"
 	"github.com/kslip-dev/kslip/internal/testenv"
+	"github.com/kslip-dev/kslip/internal/workflow"
 )
 
 var cfg *rest.Config
@@ -380,6 +381,9 @@ func TestOptionsFlags(t *testing.T) {
 		HealthProbeBindAddress: ":8081",
 		SessionResyncPeriod:    time.Minute,
 		CallbackBindAddress:    ":8080",
+		VerifierPods: workflow.VerifierPodOptions{
+			JobTTLSeconds: new(workflow.DefaultVerifierJobTTLSeconds),
+		},
 	}))
 
 	parsed := NewOptions()
@@ -401,6 +405,7 @@ func TestOptionsFlags(t *testing.T) {
 		"--callback-url=http://kslip-callback.kslip-system.svc:8080",
 		"--callback-jwks-url=http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		"--callback-issuer=kagent",
+		"--verifier-job-ttl-seconds=600",
 		"--otel-metrics-exporter=prometheus,otlp",
 		"--otel-exporter-otlp-endpoint=http://otel-collector.monitoring.svc:4317",
 		"--otel-exporter-otlp-protocol=grpc",
@@ -424,6 +429,9 @@ func TestOptionsFlags(t *testing.T) {
 		CallbackURL:         "http://kslip-callback.kslip-system.svc:8080",
 		CallbackKeysURL:     "http://kagent-controller.kagent.svc:8083/.well-known/jwks.json",
 		CallbackIssuer:      "kagent",
+		VerifierPods: workflow.VerifierPodOptions{
+			JobTTLSeconds: new(int32(600)),
+		},
 		Telemetry: telemetry.Config{
 			MetricsExporter: "prometheus,otlp",
 			OTLPEndpoint:    "http://otel-collector.monitoring.svc:4317",
@@ -431,6 +439,19 @@ func TestOptionsFlags(t *testing.T) {
 			ExportInterval:  30 * time.Second,
 		},
 	}))
+
+	zeroTTL := NewOptions()
+	fs = flag.NewFlagSet("zero-ttl", flag.ContinueOnError)
+	zeroTTL.AddFlags(fs)
+	g.Expect(fs.Parse([]string{"--verifier-job-ttl-seconds=0"})).To(Succeed())
+	g.Expect(zeroTTL.VerifierPods.JobTTLSeconds).To(HaveValue(Equal(int32(0))))
+	g.Expect(zeroTTL.VerifierPods.Validate()).To(Succeed())
+
+	negTTL := NewOptions()
+	fs = flag.NewFlagSet("neg-ttl", flag.ContinueOnError)
+	negTTL.AddFlags(fs)
+	g.Expect(fs.Parse([]string{"--verifier-job-ttl-seconds=-10"})).To(Succeed())
+	g.Expect(negTTL.VerifierPods.Validate()).To(HaveOccurred())
 }
 
 func TestManagerRequiresAKagentEndpoint(t *testing.T) {

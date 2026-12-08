@@ -96,6 +96,9 @@ spec:
             {{- with .Values.controller.verifierRuntimeClassName }}
             - {{ printf "--verifier-runtime-class=%s" . | quote }}
             {{- end }}
+            {{- if ne .Values.controller.verifierJobTTLSeconds nil }}
+            - --verifier-job-ttl-seconds={{ .Values.controller.verifierJobTTLSeconds }}
+            {{- end }}
             {{- $source := .Values.controller.verifierSource }}
             {{- with $source }}
             {{- range $key, $flag := dict "url" "url" "image" "image" "serviceAccount" "account" "caConfigMap" "ca" }}

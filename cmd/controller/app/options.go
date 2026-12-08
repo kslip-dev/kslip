@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/kslip-dev/kslip/internal/kagent"
@@ -85,6 +86,9 @@ func NewOptions() Options {
 		HealthProbeBindAddress: ":8081",
 		SessionResyncPeriod:    time.Minute,
 		CallbackBindAddress:    ":8080",
+		VerifierPods: workflow.VerifierPodOptions{
+			JobTTLSeconds: new(workflow.DefaultVerifierJobTTLSeconds),
+		},
 	}
 }
 
@@ -128,7 +132,29 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 		"ServiceAccount for source delivery.")
 	fs.StringVar(&o.VerifierPods.SourceCA, "verifier-source-ca", o.VerifierPods.SourceCA,
 		"ConfigMap containing the source service ca.crt.")
+	fs.Var(&int32PtrFlag{target: &o.VerifierPods.JobTTLSeconds}, "verifier-job-ttl-seconds",
+		"Seconds after a finished verifier Job is eligible for automatic deletion. Must be zero or greater.")
 	o.Telemetry.AddFlags(fs)
+}
+
+type int32PtrFlag struct {
+	target **int32
+}
+
+func (f *int32PtrFlag) String() string {
+	if f == nil || f.target == nil || *f.target == nil {
+		return strconv.FormatInt(int64(workflow.DefaultVerifierJobTTLSeconds), 10)
+	}
+	return strconv.FormatInt(int64(**f.target), 10)
+}
+
+func (f *int32PtrFlag) Set(value string) error {
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
+		return err
+	}
+	*f.target = new(int32(parsed))
+	return nil
 }
 
 func (o Options) validateCallbacks() error {

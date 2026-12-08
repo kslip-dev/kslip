@@ -8,14 +8,22 @@ rules:
   - ""
   resources:
   - configmaps
+  - pods/log
   - secrets
   verbs:
   - get
 - apiGroups:
   - ""
   resources:
+  - events
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - pods
   verbs:
+  - get
   - list
 - apiGroups:
   - api.kagent.dev
