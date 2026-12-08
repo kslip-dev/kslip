@@ -178,7 +178,7 @@ func NewManager(cfg *rest.Config, opts Options) (_ ctrl.Manager, resultErr error
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("add readiness check: %w", err)
 	}
-	if err := addWorkControllers(mgr, opts, gateway); err != nil {
+	if err := addWorkControllers(mgr, opts, sessions, gateway); err != nil {
 		return nil, err
 	}
 	if mp := telProvider.MeterProvider(); mp != nil {
@@ -206,14 +206,14 @@ func (m *controllerManager) Start(ctx context.Context) error {
 	return errors.Join(err, m.telemetry.Shutdown(shutdownCtx), m.gateway.Close(), m.sessions.Close())
 }
 
-func addWorkControllers(mgr ctrl.Manager, opts Options, gateway *kagent.Gateway) error {
+func addWorkControllers(mgr ctrl.Manager, opts Options, sessions kagent.Sessions, gateway *kagent.Gateway) error {
 	var notices *seat.NoticeQueue
 	if opts.CallbackURL != "" {
 		notices = seat.NewNoticeQueue()
 	}
 	recorder := mgr.GetEventRecorder("kslip-controller")
 	assignments := &seat.Reconciler{
-		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway, Recorder: recorder,
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Tasks: gateway, Sessions: sessions, Recorder: recorder,
 		CallbackBaseURL: opts.CallbackURL, Notices: notices,
 	}
 	if err := assignments.SetupWithManager(mgr); err != nil {

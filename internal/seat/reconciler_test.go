@@ -18,6 +18,7 @@ package seat
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -86,7 +87,10 @@ func newSeatBench(t *testing.T) *seatBench {
 		WithStatusSubresource(&v1.AgentClaim{}, &v1.Assignment{}, &v1.Change{}, &v1.WorkflowRun{}).
 		WithInterceptorFuncs(interceptor.Funcs{List: listSeatBench}).
 		Build()
-	return &seatBench{t: t, g: g, server: server, key: key, session: session.ID, r: &Reconciler{Client: kube, Tasks: gateway}}
+	return &seatBench{
+		t: t, g: g, server: server, key: key, session: session.ID,
+		r: &Reconciler{Client: kube, Tasks: gateway, Sessions: sessions},
+	}
 }
 
 // The fake client only supports equality field selectors. The API server
@@ -828,4 +832,86 @@ func TestShortenAndSetResultHandleInvalidUTF8WithoutPanic(t *testing.T) {
 	work := &v1.Assignment{}
 	setResult(work, &kagent.Task{State: kagent.TaskCompleted, Text: "ok" + bad})
 	g.Expect(work.Status.Text).To(Equal("ok"))
+}
+
+func TestDispatchFastFailsStopWhenSessionCrashed(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("crashed-cancel", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+
+	// Simulate an ate-workers pod eviction crashing the runtime while cancellation is requested
+	// and CancelTask times out against the dead actor.
+	b.server.Crash(b.session, false)
+	b.update(work, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(work, v1.AssignmentStopping)
+	b.server.FailNext(codes.DeadlineExceeded)
+
+	b.g.Expect(b.reconcile()).To(Succeed())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.Phase).To(Equal(v1.AssignmentCanceled))
+
+	// Next reconcile must release the seat reservation so AgentClaim can rebind cleanly.
+	b.g.Expect(b.reconcile()).To(Succeed())
+	claim := &v1.AgentClaim{}
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+	// The crashed session was force-deleted so rebinding cannot block on ErrBusy.
+	b.g.Expect(b.server.Live()).NotTo(ContainElement(b.session))
+}
+
+func TestDispatchFastFailsStopWhenSessionFailed(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("failed-cancel", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+
+	b.server.Fail(b.session)
+	b.update(work, func(work *v1.Assignment) { work.Spec.Cancel = true })
+	b.phase(work, v1.AssignmentStopping)
+	b.server.FailNext(codes.Unavailable)
+
+	b.g.Expect(b.reconcile()).To(Succeed())
+	b.g.Expect(b.r.Get(t.Context(), client.ObjectKeyFromObject(work), work)).To(Succeed())
+	b.g.Expect(work.Status.Phase).To(Equal(v1.AssignmentCanceled))
+	b.g.Expect(b.server.Live()).NotTo(ContainElement(b.session))
+}
+
+type crashedActorTasks struct {
+	kagent.Tasks
+	cancelErr error
+	getErr    error
+}
+
+func (c crashedActorTasks) Cancel(ctx context.Context, sessionID, taskID string) (*kagent.Task, error) {
+	if c.cancelErr != nil {
+		return nil, c.cancelErr
+	}
+	return c.Tasks.Cancel(ctx, sessionID, taskID)
+}
+
+func (c crashedActorTasks) Get(ctx context.Context, sessionID, taskID string) (*kagent.Task, error) {
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	return c.Tasks.Get(ctx, sessionID, taskID)
+}
+
+func TestDispatchFastFailsOnCrashedActorErrorBeforeSessionStatePropagates(t *testing.T) {
+	b := newSeatBench(t)
+	work := b.create("actor-crashed", time.Now(), false)
+	b.phase(work, v1.AssignmentRunning)
+
+	crashedErr := errors.New("cancel task: rpc error: code = FailedPrecondition desc = actor in ACTOR_STATE_CRASHED")
+	b.r.Tasks = crashedActorTasks{Tasks: b.r.Tasks, cancelErr: crashedErr, getErr: crashedErr}
+
+	// Polling GetTask sees ACTOR_STATE_CRASHED -> transitions to Stopping (SessionLost).
+	b.phase(work, v1.AssignmentStopping)
+	b.g.Expect(work.Status.StopReason).To(Equal("SessionLost"))
+
+	// Stopping sees ACTOR_STATE_CRASHED on CancelTask -> settles AssignmentFailed and frees seat.
+	b.phase(work, v1.AssignmentFailed)
+	b.g.Expect(b.reconcile()).To(Succeed())
+	claim := &v1.AgentClaim{}
+	b.g.Expect(b.r.Get(t.Context(), b.key, claim)).To(Succeed())
+	b.g.Expect(claim.Status.ActiveAssignment).To(BeNil())
+	b.g.Expect(b.server.Live()).NotTo(ContainElement(b.session))
 }
