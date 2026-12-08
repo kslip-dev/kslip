@@ -82,6 +82,7 @@ type Reconciler struct {
 	// APIReader makes admission and cancellation decisions from current state.
 	APIReader       client.Reader
 	Tasks           kagent.Tasks
+	Sessions        kagent.Sessions
 	Recorder        events.EventRecorder
 	CallbackBaseURL string
 	Notices         *NoticeQueue
@@ -289,6 +290,9 @@ func (r *Reconciler) stopTask(ctx context.Context, work *kslipv1alpha1.Assignmen
 			return nil, true, nil
 		}
 		if err != nil {
+			if r.fastFailDeadSession(ctx, session, err) {
+				return nil, true, nil
+			}
 			return nil, false, err
 		}
 		if task == nil {
@@ -306,12 +310,57 @@ func (r *Reconciler) stopTask(ctx context.Context, work *kslipv1alpha1.Assignmen
 		return nil, true, nil
 	}
 	if err != nil {
+		if r.fastFailDeadSession(ctx, session, err) {
+			return nil, true, nil
+		}
 		return nil, false, err
 	}
 	if !task.State.Settled() || task.State.Waiting() {
 		return nil, false, fmt.Errorf("task %s is still %s after cancellation", id, task.State)
 	}
 	return task, true, nil
+}
+
+// fastFailDeadSession reports whether a failed stop RPC targeted a Session that
+// kagent already confirms is crashed, failed, deleted, or gone — or whose actor
+// explicitly reported ACTOR_STATE_CRASHED — so the seat does not wedge forever
+// waiting for a dead runtime to confirm cancellation. When the Session itself is
+// crashed or failed, it is best-effort force-deleted so AgentClaimReconciler can
+// rebind cleanly without blocking on ErrBusy / RebindWaitingForIdle.
+func (r *Reconciler) fastFailDeadSession(ctx context.Context, sessionID string, rpcErr error) bool {
+	crashedErr := isCrashedActorError(rpcErr)
+	dead, state := r.sessionCannotRun(ctx, sessionID)
+	if !dead && !crashedErr {
+		return false
+	}
+	if r.Sessions != nil && sessionID != "" &&
+		(crashedErr || state == kagent.SessionCrashed || state == kagent.SessionFailed) {
+		_ = r.Sessions.Delete(ctx, sessionID, true)
+	}
+	return true
+}
+
+func (r *Reconciler) sessionCannotRun(ctx context.Context, sessionID string) (bool, kagent.SessionState) {
+	if r.Sessions == nil || sessionID == "" {
+		return false, ""
+	}
+	sess, err := r.Sessions.Get(ctx, sessionID)
+	if errors.Is(err, kagent.ErrNotFound) {
+		return true, kagent.SessionDeleted
+	}
+	if err != nil {
+		return false, ""
+	}
+	switch sess.State {
+	case kagent.SessionCrashed, kagent.SessionFailed, kagent.SessionDeleted:
+		return true, sess.State
+	default:
+		return false, sess.State
+	}
+}
+
+func isCrashedActorError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "ACTOR_STATE_CRASHED")
 }
 
 func stopOutcome(reason string) (kslipv1alpha1.AssignmentPhase, string) {
@@ -381,6 +430,12 @@ func (r *Reconciler) advance(
 	}
 	if err != nil {
 		recordTaskRead(readSource, "", err)
+		if isCrashedActorError(err) {
+			return r.stop(ctx, work, now, "SessionLost")
+		}
+		if dead, state := r.sessionCannotRun(ctx, work.Status.SessionID); dead && state != kagent.SessionCrashed {
+			return r.stop(ctx, work, now, "SessionLost")
+		}
 		return ctrl.Result{}, err
 	}
 	return r.observe(ctx, work, task, readSource)
