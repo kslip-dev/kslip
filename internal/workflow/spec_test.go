@@ -192,8 +192,12 @@ func TestReadAgentResult(t *testing.T) {
 		{name: "required result is empty", status: v1.AssignmentStatus{Text: " \n"}, contract: stepContract{needsObject: true},
 			want: "agent returned no result"},
 		{name: "text with code fence", status: v1.AssignmentStatus{Text: "```json\n{}\n```"}, contract: stepContract{needsObject: true},
-			want: "complete JSON object"},
+			json: `{}`},
 		{name: "trailing text", status: v1.AssignmentStatus{Data: `{} explanation`}, want: "complete JSON object"},
+		{name: "structured data does not strip fences", status: v1.AssignmentStatus{Data: "```json\n{}\n```"}, want: "complete JSON object"},
+		{name: "uncontracted prose with embedded JSON stays plain text",
+			status: v1.AssignmentStatus{Text: `Updated config {"port":8080} in README.`},
+			text:   `Updated config {"port":8080} in README.`},
 		{name: "duplicates", status: v1.AssignmentStatus{Data: `{"x":false,"x":true}`}, want: "duplicate field"},
 		{name: "non-object", status: v1.AssignmentStatus{Data: `null`}, want: "expected a JSON object"},
 		{name: "escaped structured output too large", status: v1.AssignmentStatus{Data: `{"value":"` + strings.Repeat("&", 3000) + `"}`},
@@ -225,6 +229,290 @@ func TestReadAgentResult(t *testing.T) {
 			}
 			if raw != tc.json || text != tc.text {
 				t.Fatalf("readAgentResult() = (%q, %q), want (%q, %q)", raw, text, tc.json, tc.text)
+			}
+		})
+	}
+}
+
+func TestReadAgentResultJSONExtraction(t *testing.T) {
+	contract := stepContract{needsObject: true}
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+		err  string
+	}{
+		{
+			name: "raw JSON fast path with whitespace",
+			text: "\n  {\"candidateBranch\":\"feat/x\",\"commit\":\"abc\"} \n",
+			want: `{"candidateBranch":"feat/x","commit":"abc"}`,
+		},
+		{
+			name: "prose preamble before raw JSON",
+			text: "I have pushed branch feat/val12-schema and verified all tests.\n\n" +
+				`{"candidateBranch":"feat/val12-schema","commit":"156f8c24"}`,
+			want: `{"candidateBranch":"feat/val12-schema","commit":"156f8c24"}`,
+		},
+		{
+			name: "prose before and after raw JSON",
+			text: "Work complete:\n{\"passed\":true,\"score\":95}\nLet me know if you need anything else.",
+			want: `{"passed":true,"score":95}`,
+		},
+		{
+			name: "fenced json with prose before and after",
+			text: "I implemented the schema.\n\n```json\n" +
+				"{\n  \"candidateBranch\": \"feat/val12-schema\",\n  \"commit\": \"156f8c24\"\n}\n" +
+				"```\n\nAll checks passed.",
+			want: `{"candidateBranch":"feat/val12-schema","commit":"156f8c24"}`,
+		},
+		{
+			name: "uppercase JSON fence with CRLF",
+			text: "Done:\r\n```JSON\r\n{\"passed\":true}\r\n```\r\n",
+			want: `{"passed":true}`,
+		},
+		{
+			name: "unlabeled code fence",
+			text: "Result:\n```\n{\"passed\":true}\n```",
+			want: `{"passed":true}`,
+		},
+		{
+			name: "tilde json fence",
+			text: "Result:\n~~~json\n{\"passed\":true}\n~~~",
+			want: `{"passed":true}`,
+		},
+		{
+			name: "four-backtick fence containing triple backticks inside string",
+			text: "````json\n{\"summary\":\"ran ```sh\\ngo test\\n```\",\"passed\":true}\n````",
+			want: `{"summary":"ran ` + "```" + `sh\ngo test\n` + "```" + `","passed":true}`,
+		},
+		{
+			name: "indented json fence in list",
+			text: "- Output:\n  ```json\n  {\"ok\":true}\n  ```",
+			want: `{"ok":true}`,
+		},
+		{
+			name: "explicit json fence followed by unlabeled test log fence",
+			text: "```json\n{\"candidateBranch\":\"feat/x\",\"commit\":\"abc\"}\n```\n\nTest log:\n```\nPASS\nok ./...\n```",
+			want: `{"candidateBranch":"feat/x","commit":"abc"}`,
+		},
+		{
+			name: "explicit json fence followed by trailing inline json mention",
+			text: "```json\n{\"candidateBranch\":\"feat/x\",\"commit\":\"abc\"}\n```\n\nPreserved legacy `{\"error\":\"not found\"}` response.",
+			want: `{"candidateBranch":"feat/x","commit":"abc"}`,
+		},
+		{
+			name: "multiple json fences picks final fence",
+			text: "Updated config:\n```json\n{\"port\":8080}\n```\nFinal result:\n```json\n{\"candidateBranch\":\"feat/x\",\"commit\":\"abc\"}\n```",
+			want: `{"candidateBranch":"feat/x","commit":"abc"}`,
+		},
+		{
+			name: "non-json code fence followed by raw JSON",
+			text: "Updated code:\n```go\nfunc f() { _ = map[string]int{\"x\": 1} }\n```\n{\"candidateBranch\":\"feat/x\",\"commit\":\"abc\"}",
+			want: `{"candidateBranch":"feat/x","commit":"abc"}`,
+		},
+		{
+			name: "nested braces escaped quotes and backslashes in strings",
+			text: `Done: {"msg":"braces } { and \"quoted }\" and trail \\","nested":{"k":"v}"}}`,
+			want: `{"msg":"braces } { and \"quoted }\" and trail \\","nested":{"k":"v}"}}`,
+		},
+		{
+			name: "prose with unmatched quote and stray brace before JSON",
+			text: "Fixed escaping of \" and stray { in parser.go.\n{\"passed\":true}",
+			want: `{"passed":true}`,
+		},
+		{
+			name: "multiple raw JSON snippets picks final payload",
+			text: "Initial check returned {\"passed\":false,\"score\":20}.\nAfter fixing the bug:\n{\"passed\":true,\"score\":95}",
+			want: `{"passed":true,"score":95}`,
+		},
+		{
+			name: "inline triple backtick mention does not break extraction",
+			text: "Avoided ```json``` wrapping:\n{\"passed\":true}",
+			want: `{"passed":true}`,
+		},
+		{
+			name: "plain prose without any JSON",
+			text: "I pushed the branch and all tests passed.",
+			err:  "complete JSON object",
+		},
+		{
+			name: "only non-json code fence with map literal",
+			text: "```go\nvar m = map[string]int{\"x\": 1}\n```",
+			err:  "complete JSON object",
+		},
+		{
+			name: "truncated JSON object",
+			text: "Here is the output:\n{\"branch\":\"feat/x\",\"commit\":\"abc",
+			err:  "complete JSON object",
+		},
+		{
+			name: "truncated outer JSON does not extract nested object",
+			text: "Here is the output:\n{\"branch\":\"feat/x\",\"meta\":{\"ok\":true},\"commit\":\"abc",
+			err:  "complete JSON object",
+		},
+		{
+			name: "truncated outer JSON followed by prose does not extract nested object",
+			text: "Here is the output:\n{\"branch\":\"feat/x\",\"meta\":{\"ok\":true}\nHope this helps!",
+			err:  "complete JSON object",
+		},
+		{
+			name: "malformed outer JSON does not extract nested object",
+			text: "Here is the output:\n{\"branch\":broken,\"meta\":{\"ok\":true}}",
+			err:  "complete JSON object",
+		},
+		{
+			name: "trailing comma inside JSON",
+			text: "Result:\n{\"passed\":true,}",
+			err:  "complete JSON object",
+		},
+		{
+			name: "trailing garbage inside json fence",
+			text: "```json\n{\"passed\":true} extra\n```",
+			err:  "complete JSON object",
+		},
+		{
+			name: "trailing garbage inside unlabeled fence",
+			text: "```\n{\"passed\":true} extra\n```",
+			err:  "complete JSON object",
+		},
+		{
+			name: "duplicate keys in prose-wrapped JSON",
+			text: "Done:\n{\"x\":false,\"x\":true}",
+			err:  "duplicate field",
+		},
+		{
+			name: "duplicate keys in fenced JSON",
+			text: "```json\n{\"x\":false,\"x\":true}\n```",
+			err:  "duplicate field",
+		},
+		{
+			name: "fenced JSON array rejected",
+			text: "```json\n[1,2,3]\n```",
+			err:  "complete JSON object",
+		},
+		{
+			name: "fenced JSON null rejected",
+			text: "```json\nnull\n```",
+			err:  "expected a JSON object",
+		},
+		{
+			name: "empty json fence rejected",
+			text: "```json\n```",
+			err:  "complete JSON object",
+		},
+		{
+			name: "earlier valid JSON followed by malformed final JSON rejected",
+			text: "First check: {\"ok\":true}.\nFinal output:\n{\"passed\":broken}",
+			err:  "complete JSON object",
+		},
+		{
+			name: "earlier valid JSON followed by truncated final JSON rejected",
+			text: "First check: {\"ok\":true}.\nFinal output:\n{\"passed\":true",
+			err:  "complete JSON object",
+		},
+		{
+			name: "invalid UTF-8 rejected",
+			text: "Done:\xff{\"ok\":true}",
+			err:  "invalid UTF-8",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, plain, err := readAgentResult(v1.AssignmentStatus{Text: tc.text}, contract)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("readAgentResult() error = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("readAgentResult() unexpected error: %v", err)
+			}
+			if plain != "" {
+				t.Fatalf("readAgentResult() text = %q, want empty", plain)
+			}
+			if result == nil || string(result.Raw) != tc.want {
+				t.Fatalf("readAgentResult() = %v, want %q", result, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutputContractWithExtractedTextJSON(t *testing.T) {
+	const schema = `{
+		"$schema":"http://json-schema.org/draft-07/schema#",
+		"type":"object",
+		"properties":{"passed":{"type":"boolean"},"testedCommit":{"type":"string","minLength":2}},
+		"required":["passed","testedCommit"],
+		"additionalProperties":false
+	}`
+	contract, err := compileContract(&v1.WorkflowStepOutput{Schema: jsonValue(schema)},
+		"output.passed == true && output.testedCommit == inputs.commit", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		text      string
+		wantRead  string
+		wantEval  string
+		wantGate  bool
+		wantSaved string
+	}{
+		{
+			name:      "prose preamble passes schema and gate",
+			text:      "I pushed the fix and ran all tests.\n\n{\"passed\":true,\"testedCommit\":\"ab\"}",
+			wantSaved: `{"passed":true,"testedCommit":"ab"}`,
+		},
+		{
+			name:      "fenced JSON passes schema and gate",
+			text:      "All checks passed:\n```json\n{\"passed\": true, \"testedCommit\": \"ab\"}\n```",
+			wantSaved: `{"passed":true,"testedCommit":"ab"}`,
+		},
+		{
+			name:      "fenced JSON missing required field rejected by schema",
+			text:      "Done:\n```json\n{\"passed\":true}\n```",
+			wantEval:  "does not match its schema",
+			wantSaved: `{"passed":true}`,
+		},
+		{
+			name:      "prose JSON with additional property rejected by schema",
+			text:      "Done: {\"passed\":true,\"testedCommit\":\"ab\",\"extra\":1}",
+			wantEval:  "does not match its schema",
+			wantSaved: `{"passed":true,"testedCommit":"ab","extra":1}`,
+		},
+		{
+			name:      "fenced JSON failing gate rejected with errGateRejected",
+			text:      "```json\n{\"passed\":false,\"testedCommit\":\"ab\"}\n```",
+			wantEval:  "successWhen returned false",
+			wantGate:  true,
+			wantSaved: `{"passed":false,"testedCommit":"ab"}`,
+		},
+		{
+			name:     "truncated fenced JSON rejected before schema evaluation",
+			text:     "```json\n{\"passed\":true,\"testedCommit\":\"ab\n```",
+			wantRead: "complete JSON object",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, _, err := readAgentResult(v1.AssignmentStatus{Text: tc.text}, contract)
+			if tc.wantRead != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantRead) {
+					t.Fatalf("readAgentResult() error = %v, want %q", err, tc.wantRead)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("readAgentResult() unexpected error: %v", err)
+			}
+			if value == nil || string(value.Raw) != tc.wantSaved {
+				t.Fatalf("readAgentResult() = %v, want %q", value, tc.wantSaved)
+			}
+			err = contract.evaluate(map[string]any{"commit": "ab"}, value)
+			if tc.wantEval == "" && err != nil || tc.wantEval != "" && (err == nil || !strings.Contains(err.Error(), tc.wantEval)) {
+				t.Fatalf("evaluate() error = %v, want %q", err, tc.wantEval)
+			}
+			if tc.wantGate && !errors.Is(err, errGateRejected) {
+				t.Fatalf("evaluate() error = %v, want errGateRejected", err)
 			}
 		})
 	}

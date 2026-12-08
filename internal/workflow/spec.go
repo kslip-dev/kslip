@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -399,27 +400,320 @@ func (contract stepContract) evaluate(inputs map[string]any, result *apiextensio
 }
 
 func readAgentResult(status v1.AssignmentStatus, contract stepContract) (*apiextensionsv1.JSON, string, error) {
-	raw := status.Data
-	if raw == "" {
-		raw = status.Text
+	if status.Data != "" {
+		if strings.TrimSpace(status.Data) == "" {
+			return nil, "", errors.New("agent returned no result for a step that requires a JSON object")
+		}
+		if _, err := decodeObject([]byte(status.Data)); err != nil {
+			return nil, "", err
+		}
+		encoded, err := boundedResult(json.RawMessage(status.Data))
+		if err != nil {
+			return nil, "", err
+		}
+		return &apiextensionsv1.JSON{Raw: encoded}, "", nil
 	}
-	requiresObject := status.Data != "" || contract.needsObject
+	raw := status.Text
 	trimmed := strings.TrimSpace(raw)
-	if requiresObject && trimmed == "" {
+	if contract.needsObject && trimmed == "" {
 		return nil, "", errors.New("agent returned no result for a step that requires a JSON object")
 	}
-	if requiresObject || strings.HasPrefix(trimmed, "{") {
+	if contract.needsObject || strings.HasPrefix(trimmed, "{") {
 		if _, err := decodeObject([]byte(raw)); err == nil {
 			encoded, err := boundedResult(json.RawMessage(raw))
 			if err != nil {
 				return nil, "", err
 			}
 			return &apiextensionsv1.JSON{Raw: encoded}, "", nil
-		} else if requiresObject {
-			return nil, "", err
+		} else if contract.needsObject {
+			extracted, extractErr := extractJSONObject(raw)
+			if extractErr != nil {
+				return nil, "", extractErr
+			}
+			encoded, err := boundedResult(json.RawMessage(extracted))
+			if err != nil {
+				return nil, "", err
+			}
+			return &apiextensionsv1.JSON{Raw: encoded}, "", nil
 		}
 	}
 	return nil, resultTextPreview(status.Text), nil
+}
+
+type fencedBlock struct {
+	info  string
+	body  string
+	start int
+	end   int
+}
+
+func extractJSONObject(raw string) ([]byte, error) {
+	if !utf8.ValidString(raw) {
+		return nil, errors.New("JSON object contains invalid UTF-8")
+	}
+	blocks := extractFencedBlocks(raw)
+	if extracted, found, err := extractFencedJSONObject(blocks); found {
+		return extracted, err
+	}
+	return scanLastJSONObject(raw, blocks)
+}
+
+func extractFencedBlocks(raw string) []fencedBlock {
+	var blocks []fencedBlock
+	var inFence bool
+	var fenceChar byte
+	var fenceLen int
+	var fenceInfo string
+	var fenceStart, bodyStart int
+
+	for pos := 0; pos < len(raw); {
+		lineStart := pos
+		nextNL := strings.IndexByte(raw[pos:], '\n')
+		var lineEnd, nextPos int
+		if nextNL < 0 {
+			lineEnd = len(raw)
+			nextPos = len(raw)
+		} else {
+			lineEnd = pos + nextNL
+			nextPos = lineEnd + 1
+		}
+		line := strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
+		trimmed := strings.TrimLeft(line, " \t")
+
+		if !inFence {
+			if ch, count, info, ok := parseOpeningFence(trimmed); ok {
+				inFence = true
+				fenceChar = ch
+				fenceLen = count
+				fenceInfo = info
+				fenceStart = lineStart
+				bodyStart = nextPos
+			}
+		} else if isClosingFence(trimmed, fenceChar, fenceLen) {
+			blocks = append(blocks, fencedBlock{
+				info:  fenceInfo,
+				body:  raw[bodyStart:lineStart],
+				start: fenceStart,
+				end:   nextPos,
+			})
+			inFence = false
+		}
+		pos = nextPos
+	}
+	return blocks
+}
+
+func parseOpeningFence(trimmed string) (byte, int, string, bool) {
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, "", false
+	}
+	count := 0
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, "", false
+	}
+	rest := strings.TrimSpace(trimmed[count:])
+	if ch == '`' && strings.ContainsRune(rest, '`') {
+		return 0, 0, "", false
+	}
+	info := ""
+	if fields := strings.Fields(rest); len(fields) > 0 {
+		info = fields[0]
+	}
+	return ch, count, info, true
+}
+
+func isClosingFence(trimmed string, fenceChar byte, fenceLen int) bool {
+	count := 0
+	for count < len(trimmed) && trimmed[count] == fenceChar {
+		count++
+	}
+	if count < fenceLen {
+		return false
+	}
+	return strings.Trim(trimmed[count:], " \t") == ""
+}
+
+func extractFencedJSONObject(blocks []fencedBlock) ([]byte, bool, error) {
+	var unlabeledErr error
+	for _, block := range slices.Backward(blocks) {
+		isJSON := strings.EqualFold(block.info, "json")
+		if !isJSON && block.info != "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(block.body)
+		if !isJSON && !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		if _, err := decodeObject([]byte(trimmed)); err == nil {
+			return []byte(trimmed), true, nil
+		} else if isJSON {
+			return nil, true, err
+		} else if unlabeledErr == nil {
+			unlabeledErr = err
+		}
+	}
+	if unlabeledErr != nil {
+		return nil, true, unlabeledErr
+	}
+	return nil, false, nil
+}
+
+func scanLastJSONObject(raw string, blocks []fencedBlock) ([]byte, error) {
+	var lastValid []byte
+	var lastErr error
+	pos := 0
+	for _, block := range blocks {
+		if block.start > pos {
+			scanSegmentObjects(raw[pos:block.start], &lastValid, &lastErr)
+		}
+		pos = block.end
+	}
+	if pos < len(raw) {
+		scanSegmentObjects(raw[pos:], &lastValid, &lastErr)
+	}
+	if lastValid != nil {
+		return lastValid, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("expected a complete JSON object: no JSON object found in agent output")
+}
+
+func scanSegmentObjects(seg string, lastValid *[]byte, lastErr *error) {
+	for i := 0; i < len(seg); {
+		if seg[i] != '{' || !startsLikeJSONObject(seg[i:]) {
+			i++
+			continue
+		}
+		if end, ok := scanBalancedObject(seg, i); ok {
+			candidate := seg[i:end]
+			i = end
+			if _, err := decodeObject([]byte(candidate)); err == nil {
+				*lastValid = []byte(candidate)
+				*lastErr = nil
+				continue
+			} else if startsLikeJSONKeyValue(candidate) {
+				*lastValid = nil
+				*lastErr = err
+			} else if *lastErr == nil {
+				*lastErr = err
+			}
+			continue
+		}
+		var rawValue json.RawMessage
+		dec := json.NewDecoder(strings.NewReader(seg[i:]))
+		err := dec.Decode(&rawValue)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			*lastValid = nil
+			*lastErr = fmt.Errorf("expected a complete JSON object: %w", err)
+			return
+		}
+		if synErr, ok := errors.AsType[*json.SyntaxError](err); ok {
+			if startsLikeJSONKeyValue(seg[i:]) {
+				*lastValid = nil
+				*lastErr = fmt.Errorf("expected a complete JSON object: %w", err)
+			} else if *lastErr == nil {
+				*lastErr = fmt.Errorf("expected a complete JSON object: %w", err)
+			}
+			i += max(1, int(synErr.Offset)-1)
+			continue
+		}
+		i++
+	}
+}
+
+func startsLikeJSONObject(s string) bool {
+	if len(s) == 0 || s[0] != '{' {
+		return false
+	}
+	j := skipJSONSpace(s, 1)
+	return j < len(s) && (s[j] == '}' || s[j] == '"')
+}
+
+func startsLikeJSONKeyValue(s string) bool {
+	if len(s) == 0 || s[0] != '{' {
+		return false
+	}
+	j := skipJSONSpace(s, 1)
+	if j >= len(s) || s[j] != '"' {
+		return false
+	}
+	j++
+	escaped := false
+	for j < len(s) {
+		c := s[j]
+		j++
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			k := skipJSONSpace(s, j)
+			return k < len(s) && s[k] == ':'
+		}
+		if c < 0x20 {
+			return false
+		}
+	}
+	return false
+}
+
+func skipJSONSpace(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanBalancedObject(s string, start int) (int, bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			case c < 0x20:
+				return 0, false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func resultTextPreview(text string) string {

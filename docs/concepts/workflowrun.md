@@ -57,8 +57,10 @@ serializes their work.
 
 When a step supplies data to another step or has an output contract, have
 the agent return a strict JSON object. kslip reads structured assignment
-data first and accepts a complete JSON object from the text response when
-structured data is absent. Use `output.schemaFrom` with a ConfigMap
+data first. When structured data is absent, it accepts a complete JSON
+object from the text response directly, or extracts a JSON object from a
+Markdown code fence or the final balanced top-level JSON object in the text,
+and validates it against the step's schema and gate. Use `output.schemaFrom` with a ConfigMap
 `name` and `key` in the run's namespace to share a Draft-07 JSON Schema
 with kagent. kslip copies referenced schemas into run status before it
 dispatches any work. Edits to the ConfigMap affect the validation contract
@@ -203,4 +205,6 @@ The seat checks the owning run's identity, state, and absolute deadline before
 sending an assignment to kagent. Cancellation, timeout, failure, and deletion
 stop unfinished assignments. The run reports `Stopping` while it confirms
 those stops or reads back an uncertain Git push. A confirmed push stays on the
-target branch.
+target branch. When a run exceeds its deadline, steps that were dispatching or
+running fail with reason `TimedOut` while pending steps are canceled with reason
+`WorkflowStopped`.
