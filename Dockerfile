@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     -ldflags "-s -w -X github.com/kslip-dev/kslip/cmd/controller/app.Version=${VERSION} -X github.com/kslip-dev/kslip/cmd/controller/app.Commit=${COMMIT} -X github.com/kslip-dev/kslip/cmd/controller/app.BuildDate=${BUILD_DATE}" \
     -o /kslip-controller ./cmd/controller
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
